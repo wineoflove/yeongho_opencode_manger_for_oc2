@@ -17,8 +17,14 @@ export const system: Record<string, string> = {
   'Memory pressure': '메모리 압력',
   'Swap used / total': '스왑 사용 / 전체',
   '{count} processes · {size}': '프로세스 {count}개 · {size}',
-  'CPU: warning at 0.8 load/core, critical at 1.2. Memory: warning below 25% free, critical below 10%; reported pressure takes precedence. Linux PSI: warning at 10, critical at 40. Browsers: warning at 2 GB or 80 processes, critical at 4 GB.':
-    'CPU: 코어당 부하 0.8 이상 주의, 1.2 이상 위험. 메모리: 여유 25% 미만 주의, 10% 미만 위험이며 보고된 압력을 우선합니다. Linux PSI: 10 이상 주의, 40 이상 위험. 브라우저: 2 GB 이상 또는 프로세스 80개 이상 주의, 4 GB 이상 위험.',
+  'CPU: warning at 0.8 load/core, critical at 1.2. Memory: warning below 25% free, critical below 10%; reported pressure takes precedence. Linux PSI: warning at 10, critical at 40. Disk: warning at 85% used, critical at 95%. Browsers: warning at 2 GB or 80 processes, critical at 4 GB.':
+    'CPU: 코어당 부하 0.8 이상 주의, 1.2 이상 위험. 메모리: 여유 25% 미만 주의, 10% 미만 위험이며 보고된 압력을 우선합니다. Linux PSI: 10 이상 주의, 40 이상 위험. 디스크: 사용 85% 이상 주의, 95% 이상 위험. 브라우저: 2 GB 이상 또는 프로세스 80개 이상 주의, 4 GB 이상 위험.',
+  Disk: '디스크',
+  '{size} free': '{size} 여유',
+  'Used {used} of {total}': '전체 {total} 중 {used} 사용',
+  'Total disk': '전체 디스크',
+  'Used / free': '사용 / 여유',
+  'Disk usage': '디스크 사용률',
   '{percent}% free': '{percent}% 여유',
   '{load} / {cores} cores': '{load} / {cores}코어',
   'Load 5m {load5} · 15m {load15}': '부하 5분 {load5} · 15분 {load15}',

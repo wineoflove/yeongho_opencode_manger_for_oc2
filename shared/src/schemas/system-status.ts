@@ -31,6 +31,13 @@ export const SystemBrowsersSchema = SystemBrowserCategorySchema.extend({
     agentBrowser: SystemBrowserCategorySchema,
   }),
 })
+export const SystemDiskSchema = z.object({
+  level: SystemLevelSchema,
+  totalBytes: z.number().int().nonnegative().nullable(),
+  usedBytes: z.number().int().nonnegative().nullable(),
+  freeBytes: z.number().int().nonnegative().nullable(),
+  usedPercent: z.number().min(0).max(100).nullable(),
+})
 export const SystemStatusResponseSchema = z.object({
   collectedAt: z.number(),
   platform: z.enum(['darwin', 'linux', 'other']),
@@ -38,6 +45,7 @@ export const SystemStatusResponseSchema = z.object({
   overall: SystemLevelSchema,
   cpu: SystemCpuSchema,
   memory: SystemMemorySchema,
+  disk: SystemDiskSchema,
   browsers: SystemBrowsersSchema,
   errors: z.array(z.string().max(120)).max(10),
 })
@@ -45,6 +53,7 @@ export const SystemStatusResponseSchema = z.object({
 export type SystemLevel = z.infer<typeof SystemLevelSchema>
 export type SystemCpu = z.infer<typeof SystemCpuSchema>
 export type SystemMemory = z.infer<typeof SystemMemorySchema>
+export type SystemDisk = z.infer<typeof SystemDiskSchema>
 export type SystemBrowserCategory = z.infer<typeof SystemBrowserCategorySchema>
 export type SystemBrowsers = z.infer<typeof SystemBrowsersSchema>
 export type SystemStatusResponse = z.infer<typeof SystemStatusResponseSchema>

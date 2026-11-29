@@ -60,6 +60,7 @@ describe('system routes', () => {
       os: { cpus: () => [], loadavg: () => [], totalmem: () => 0 },
       run,
       readFile: async () => '',
+      statfs: async () => ({ bsize: 4096, blocks: 10, bfree: 5, bavail: 5 }),
       now: () => 1,
     })
     const app = new Hono()

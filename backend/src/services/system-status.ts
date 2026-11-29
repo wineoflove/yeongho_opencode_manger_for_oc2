@@ -1,8 +1,9 @@
 import { cpus, loadavg, totalmem } from 'node:os'
-import { readFile } from 'node:fs/promises'
+import { readFile, statfs } from 'node:fs/promises'
 import type {
   SystemBrowsers,
   SystemCpu,
+  SystemDisk,
   SystemLevel,
   SystemMemory,
   SystemStatusResponse,
@@ -14,6 +15,8 @@ export const SYSTEM_STATUS_THRESHOLDS = {
   cpuCritRatio: 1.2,
   memWarnFreePercent: 25,
   memCritFreePercent: 10,
+  diskWarnUsedPercent: 85,
+  diskCritUsedPercent: 95,
   browserWarnBytes: 2 * 1024 ** 3,
   browserCritBytes: 4 * 1024 ** 3,
   browserWarnProcesses: 80,
@@ -26,7 +29,15 @@ interface SystemStatusOptions {
   readonly run?: (args: string[], options: { timeout: number }) => Promise<string>
   readonly os?: { cpus: () => readonly unknown[]; loadavg: () => readonly number[]; totalmem: () => number }
   readonly readFile?: (path: string, encoding: 'utf8') => Promise<string>
+  readonly statfs?: (path: string) => Promise<DiskStats>
   readonly now?: () => number
+}
+
+interface DiskStats {
+  readonly bsize: number
+  readonly blocks: number
+  readonly bfree: number
+  readonly bavail: number
 }
 
 const thresholds = SYSTEM_STATUS_THRESHOLDS
@@ -38,6 +49,13 @@ const emptyMemory = (): SystemMemory => ({
   pressure: null,
   swapUsedBytes: null,
   swapTotalBytes: null,
+})
+const emptyDisk = (): SystemDisk => ({
+  level: 'unknown',
+  totalBytes: null,
+  usedBytes: null,
+  freeBytes: null,
+  usedPercent: null,
 })
 const emptyBrowsers = (): SystemBrowsers => ({
   level: 'unknown',
@@ -62,9 +80,9 @@ const memoryLevel = (memory: SystemMemory): SystemLevel =>
         ? 'warning'
         : 'critical')
 
-async function collectValue<Value>(
-  read: () => Promise<string>,
-  parse: (text: string) => Value | null,
+async function collectValue<Input, Value>(
+  read: () => Promise<Input>,
+  parse: (input: Input) => Value | null,
   code: string,
   errors: string[],
 ): Promise<Value | null> {
@@ -84,6 +102,7 @@ export class SystemStatusService {
   private readonly run: NonNullable<SystemStatusOptions['run']>
   private readonly os: NonNullable<SystemStatusOptions['os']>
   private readonly readFile: NonNullable<SystemStatusOptions['readFile']>
+  private readonly statfs: NonNullable<SystemStatusOptions['statfs']>
   private readonly now: () => number
   private cached: SystemStatusResponse | undefined
   private pending: Promise<SystemStatusResponse> | undefined
@@ -94,6 +113,7 @@ export class SystemStatusService {
     this.run = options.run ?? ((args, { timeout }) => executeCommand(args, { silent: true, timeout }))
     this.os = options.os ?? { cpus, loadavg, totalmem }
     this.readFile = options.readFile ?? readFile
+    this.statfs = options.statfs ?? statfs
     this.now = options.now ?? Date.now
   }
 
@@ -132,12 +152,12 @@ export class SystemStatusService {
               ? 'warning'
               : 'critical',
     }
-    const [memory, browsers] =
+    const [memory, disk, browsers] =
       this.platform === 'other'
-        ? [emptyMemory(), emptyBrowsers()]
-        : await Promise.all([this.collectMemory(errors), this.collectBrowsers(errors)])
+        ? [emptyMemory(), emptyDisk(), emptyBrowsers()]
+        : await Promise.all([this.collectMemory(errors), this.collectDisk(errors), this.collectBrowsers(errors)])
     if (this.platform === 'other') errors.push('UNSUPPORTED_PLATFORM')
-    const levels = [cpu.level, memory.level, browsers.level]
+    const levels = [cpu.level, memory.level, disk.level, browsers.level]
     const overall = (['critical', 'warning', 'normal'] as const).find((level) => levels.includes(level)) ?? 'unknown'
     return {
       collectedAt: this.now(),
@@ -146,9 +166,45 @@ export class SystemStatusService {
       overall,
       cpu,
       memory,
+      disk,
       browsers,
       errors,
     }
+  }
+
+  private async collectDisk(errors: string[]): Promise<SystemDisk> {
+    const disk = await collectValue(
+      () => this.statfs('/'),
+      ({ bsize, blocks, bfree, bavail }): SystemDisk | null => {
+        if (
+          ![bsize, blocks, bfree, bavail].every(Number.isSafeInteger) ||
+          bsize <= 0 ||
+          blocks <= 0 ||
+          bfree > blocks ||
+          bavail > bfree
+        )
+          return null
+        const usedBytes = (blocks - bfree) * bsize
+        const freeBytes = bavail * bsize
+        const capacity = usedBytes + freeBytes
+        const usedPercent = capacity === 0 ? 0 : Math.round((usedBytes / capacity) * 100)
+        return {
+          level:
+            usedPercent >= thresholds.diskCritUsedPercent
+              ? 'critical'
+              : usedPercent >= thresholds.diskWarnUsedPercent
+                ? 'warning'
+                : 'normal',
+          totalBytes: blocks * bsize,
+          usedBytes,
+          freeBytes,
+          usedPercent,
+        }
+      },
+      'STATFS_FAILED',
+      errors,
+    )
+    return disk ?? emptyDisk()
   }
 
   private async collectMemory(errors: string[]): Promise<SystemMemory> {

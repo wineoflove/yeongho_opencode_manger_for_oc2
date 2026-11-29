@@ -24,6 +24,7 @@ describe('system status formatting', () => {
   it('formats binary byte units and missing values', () => {
     expect(formatBytes(736.6 * 1024 ** 2)).toBe('736.6 MB')
     expect(formatBytes(10.1 * 1024 ** 3)).toBe('10.1 GB')
+    expect(formatBytes(1.8 * 1024 ** 4)).toBe('1.8 TB')
     expect(formatBytes(null)).toBe('n/a')
   })
 

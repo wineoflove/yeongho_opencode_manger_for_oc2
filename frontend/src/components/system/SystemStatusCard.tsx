@@ -65,7 +65,7 @@ export function SystemStatusCard({
   readonly data: SystemStatusResponse
   readonly compact?: boolean
 }) {
-  const { cpu, memory, browsers } = data
+  const { cpu, memory, disk, browsers } = data
   return (
     <section className="min-w-0 rounded-lg border border-border bg-card p-4 shadow-sm">
       <header className="mb-5 flex flex-wrap items-center justify-between gap-2">
@@ -129,6 +129,25 @@ export function SystemStatusCard({
               level: memory.pressure === null ? t('n/a') : levelLabel(memory.pressure),
               size: formatBytes(memory.swapUsedBytes),
             })}
+          </p>
+        </section>
+        <section className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+            <span className="flex items-center gap-2 font-medium">
+              {t('Disk')}
+              <Level level={disk.level} />
+            </span>
+            <span className="tabular-nums">
+              {disk.freeBytes === null ? t('n/a') : t('{size} free', { size: formatBytes(disk.freeBytes) })}
+            </span>
+          </div>
+          <SegmentedMeter
+            value={disk.usedPercent === null ? null : disk.usedPercent / 100}
+            label={t('Disk')}
+            level={disk.level}
+          />
+          <p className="text-xs text-muted-foreground tabular-nums">
+            {t('Used {used} of {total}', { used: formatBytes(disk.usedBytes), total: formatBytes(disk.totalBytes) })}
           </p>
         </section>
         <section className="space-y-2">

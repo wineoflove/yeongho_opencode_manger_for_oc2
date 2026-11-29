@@ -43,8 +43,9 @@ export function formatLiveLabel(clock: LiveClock): string {
 
 export function formatBytes(bytes: number | null): string {
   if (bytes === null) return t('n/a')
-  const unit = bytes >= 1024 ** 3 ? 'GB' : bytes >= 1024 ** 2 ? 'MB' : bytes >= 1024 ? 'KB' : 'B'
-  const divisor = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 }[unit]
+  const unit =
+    bytes >= 1024 ** 4 ? 'TB' : bytes >= 1024 ** 3 ? 'GB' : bytes >= 1024 ** 2 ? 'MB' : bytes >= 1024 ? 'KB' : 'B'
+  const divisor = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3, TB: 1024 ** 4 }[unit]
   return `${formatNumber(bytes / divisor, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ${unit}`
 }
 

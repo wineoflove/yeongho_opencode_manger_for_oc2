@@ -26,13 +26,14 @@ const readFile = vi.fn(async (path: string) =>
     ? 'MemTotal: 1000 kB\nMemAvailable: 300 kB\nSwapTotal: 200 kB\nSwapFree: 50 kB\n'
     : 'some avg10=12.00 avg60=1.00 avg300=0.00 total=10\nfull avg10=80.0',
 )
+const statfs = vi.fn(async () => ({ bsize: 4096, blocks: 1000, bfree: 400, bavail: 400 }))
 
 afterEach(() => vi.restoreAllMocks())
 
 describe('SystemStatusService', () => {
   it('collects schema-valid darwin aggregates without retaining process details', async () => {
     const run = runner()
-    const service = new SystemStatusService({ platform: 'darwin', run, os, readFile, now: () => 100 })
+    const service = new SystemStatusService({ platform: 'darwin', run, os, statfs, readFile, now: () => 100 })
     const status = SystemStatusResponseSchema.parse(await service.getStatus())
     expect(status).toMatchObject({
       collectedAt: 100,
@@ -42,6 +43,13 @@ describe('SystemStatusService', () => {
       errors: [],
       cpu: { cores: 18, ratio: 0.699, level: 'normal' },
       memory: { freePercent: 63, usedPercent: 37, level: 'normal', swapUsedBytes: 10342.25 * 1024 ** 2 },
+      disk: {
+        level: 'normal',
+        totalBytes: 1000 * 4096,
+        usedBytes: 600 * 4096,
+        freeBytes: 400 * 4096,
+        usedPercent: 60,
+      },
       browsers: {
         processes: 18,
         rssBytes: 3100 * 1024,
@@ -59,7 +67,7 @@ describe('SystemStatusService', () => {
 
   it('collects linux available memory, swap and first-line PSI', async () => {
     const run = runner('')
-    const status = await new SystemStatusService({ platform: 'linux', run, os, readFile }).getStatus()
+    const status = await new SystemStatusService({ platform: 'linux', run, os, statfs, readFile }).getStatus()
     expect(status.memory).toEqual({
       level: 'warning',
       totalBytes: 1024000,
@@ -76,7 +84,7 @@ describe('SystemStatusService', () => {
   it('shares the in-flight promise and caches for strictly less than five seconds', async () => {
     let time = 100
     const run = runner('')
-    const service = new SystemStatusService({ platform: 'linux', run, os, readFile, now: () => time })
+    const service = new SystemStatusService({ platform: 'linux', run, os, statfs, readFile, now: () => time })
     const first = service.getStatus()
     expect(service.getStatus()).toBe(first)
     const result = await first
@@ -95,7 +103,7 @@ describe('SystemStatusService', () => {
       if (args[0] === 'ps' || args[2] === 'kern.memorystatus_level') throw new Error(secret)
       return outputs[args[2] ?? ''] ?? ''
     })
-    const status = await new SystemStatusService({ platform: 'darwin', run, os, readFile }).getStatus()
+    const status = await new SystemStatusService({ platform: 'darwin', run, os, statfs, readFile }).getStatus()
     expect(status.memory.freePercent).toBeNull()
     expect(status.memory.usedPercent).toBeNull()
     expect(status.errors).toEqual(expect.arrayContaining(['SYSCTL_FAILED: kern.memorystatus_level', 'PS_FAILED']))
@@ -120,6 +128,7 @@ describe('SystemStatusService', () => {
       platform: 'darwin',
       run: runner(processes),
       os,
+      statfs,
       readFile,
     }).getStatus()
     expect(status.browsers.categories).toEqual({
@@ -141,6 +150,7 @@ describe('SystemStatusService', () => {
       platform: 'darwin',
       run: runner(''),
       os: { ...os, loadavg: () => [ratio * 18, 0, 0] },
+      statfs,
       readFile,
     }).getStatus()
     expect(status.cpu.level).toBe(level)
@@ -154,6 +164,7 @@ describe('SystemStatusService', () => {
       platform: 'darwin',
       run: runner(`${gib * 1024 ** 2} ${chrome}`),
       os,
+      statfs,
       readFile,
     }).getStatus()
     expect(status.browsers.level).toBe(level)
@@ -165,6 +176,7 @@ describe('SystemStatusService', () => {
       platform: 'darwin',
       run: runner(Array.from({ length: 80 }, () => `1 ${chrome}`).join('\n')),
       os,
+      statfs,
       readFile,
     }).getStatus()
     expect(status.browsers.level).toBe('warning')
@@ -179,7 +191,7 @@ describe('SystemStatusService', () => {
       if (path.includes('pressure')) throw new Error(secret)
       return `MemTotal: 100 kB\nMemAvailable: ${available} kB\nSwapTotal: 0 kB\nSwapFree: 0 kB`
     }
-    const status = await new SystemStatusService({ platform: 'linux', run: runner(''), os, readFile: read }).getStatus()
+    const status = await new SystemStatusService({ platform: 'linux', run: runner(''), os, statfs, readFile: read }).getStatus()
     expect(status.memory.level).toBe(level)
     expect(status.memory.pressure).toBeNull()
     expect(status.errors).toEqual(['PROC_READ_FAILED: pressure'])
@@ -190,6 +202,7 @@ describe('SystemStatusService', () => {
       platform: 'linux',
       run: runner(''),
       os,
+      statfs,
       readFile: async () => {
         throw new Error(secret)
       },
@@ -201,17 +214,26 @@ describe('SystemStatusService', () => {
   it('does not collect commands or files on unsupported platforms', async () => {
     const run = runner()
     const read = vi.fn(readFile)
-    const status = await new SystemStatusService({ platform: 'win32', run, os, readFile: read }).getStatus()
+    const stat = vi.fn(statfs)
+    const status = await new SystemStatusService({
+      platform: 'win32',
+      run,
+      os,
+      statfs: stat,
+      readFile: read,
+    }).getStatus()
     expect(status).toMatchObject({
       platform: 'other',
       overall: 'unknown',
       cpu: { load1: null, ratio: null },
       memory: { level: 'unknown' },
+      disk: { level: 'unknown', totalBytes: null, usedPercent: null },
       browsers: { level: 'unknown' },
       errors: ['UNSUPPORTED_PLATFORM'],
     })
     expect(run).not.toHaveBeenCalled()
     expect(read).not.toHaveBeenCalled()
+    expect(stat).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -223,6 +245,7 @@ describe('SystemStatusService', () => {
       platform: 'linux',
       run: runner(''),
       os,
+      statfs,
       readFile: async (path) => (path.includes('pressure') ? `some avg10=${psi} avg60=0` : readFile(path)),
     }).getStatus()
     expect(status.memory.pressure).toBe(level)
@@ -236,7 +259,7 @@ describe('SystemStatusService', () => {
   ] as const)('parses swap unit %s', async (unit, bytes) => {
     const run = async (args: string[]) =>
       args[2] === 'vm.swapusage' ? `total = 2${unit} used = 1${unit}` : runner('')(args)
-    const status = await new SystemStatusService({ platform: 'darwin', run, os, readFile }).getStatus()
+    const status = await new SystemStatusService({ platform: 'darwin', run, os, statfs, readFile }).getStatus()
     expect(status.memory.swapTotalBytes).toBe(2 * bytes)
     expect(status.memory.swapUsedBytes).toBe(bytes)
   })
@@ -246,12 +269,53 @@ describe('SystemStatusService', () => {
       platform: 'darwin',
       run: async (args) => (args[0] === 'ps' ? '' : secret),
       os: { ...os, cpus: () => [] },
+      statfs,
       readFile,
     }).getStatus()
     expect(status.cpu).toMatchObject({ cores: null, ratio: null, level: 'unknown' })
     expect(status.memory).toMatchObject({ level: 'unknown', freePercent: null, pressure: null, swapUsedBytes: null })
     expect(status.overall).toBe('normal')
     expect(status.errors).toHaveLength(3)
+    expect(JSON.stringify(status)).not.toMatch(/SECRET123|\/Users\//)
+  })
+
+  it('measures the root volume and excludes reserved blocks from free space', async () => {
+    const stat = vi.fn(async () => ({ bsize: 1024, blocks: 1000, bfree: 300, bavail: 200 }))
+    const status = await new SystemStatusService({ platform: 'linux', run: runner(''), os, statfs: stat, readFile }).getStatus()
+    expect(stat).toHaveBeenCalledWith('/')
+    expect(status.disk).toEqual({
+      level: 'normal',
+      totalBytes: 1000 * 1024,
+      usedBytes: 700 * 1024,
+      freeBytes: 200 * 1024,
+      usedPercent: 78,
+    })
+  })
+
+  it.each([
+    [84, 'normal'],
+    [85, 'warning'],
+    [95, 'critical'],
+  ] as const)('applies disk used boundary %s%%', async (used, level) => {
+    const status = await new SystemStatusService({
+      platform: 'darwin',
+      run: runner(''),
+      os,
+      statfs: async () => ({ bsize: 4096, blocks: 100, bfree: 100 - used, bavail: 100 - used }),
+      readFile,
+    }).getStatus()
+    expect(status.disk.level).toBe(level)
+    if (level !== 'normal') expect(status.overall).toBe(level)
+  })
+
+  it.each([
+    ['throws', async () => Promise.reject(new Error(secret))],
+    ['reports more free than total blocks', async () => ({ bsize: 4096, blocks: 10, bfree: 20, bavail: 20 })],
+    ['reports a zero block size', async () => ({ bsize: 0, blocks: 10, bfree: 5, bavail: 5 })],
+  ] as const)('returns unknown disk when statfs %s', async (_case, stat) => {
+    const status = await new SystemStatusService({ platform: 'darwin', run: runner(''), os, statfs: stat, readFile }).getStatus()
+    expect(status.disk).toEqual({ level: 'unknown', totalBytes: null, usedBytes: null, freeBytes: null, usedPercent: null })
+    expect(status.errors).toContain('STATFS_FAILED')
     expect(JSON.stringify(status)).not.toMatch(/SECRET123|\/Users\//)
   })
 })

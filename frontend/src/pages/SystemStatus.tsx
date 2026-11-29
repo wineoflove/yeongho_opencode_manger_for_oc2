@@ -86,17 +86,25 @@ export function SystemStatus() {
                     ],
                   ]}
                 />
+                <DetailList
+                  title={t('Disk')}
+                  rows={[
+                    [t('Total disk'), formatBytes(data.disk.totalBytes)],
+                    [t('Used / free'), `${formatBytes(data.disk.usedBytes)} / ${formatBytes(data.disk.freeBytes)}`],
+                    [t('Disk usage'), data.disk.usedPercent === null ? t('n/a') : `${systemNumber(data.disk.usedPercent)}%`],
+                  ]}
+                />
+                <DetailList
+                  title={t('Browsers')}
+                  rows={browserCategories.map((category) => [
+                    t(category.label),
+                    t('{count} processes · {size}', {
+                      count: systemNumber(data.browsers.categories[category.key].processes),
+                      size: formatBytes(data.browsers.categories[category.key].rssBytes),
+                    }),
+                  ])}
+                />
               </div>
-              <DetailList
-                title={t('Browsers')}
-                rows={browserCategories.map((category) => [
-                  t(category.label),
-                  t('{count} processes · {size}', {
-                    count: systemNumber(data.browsers.categories[category.key].processes),
-                    size: formatBytes(data.browsers.categories[category.key].rssBytes),
-                  }),
-                ])}
-              />
               <p className="text-xs text-muted-foreground tabular-nums">
                 {t('Collected {time} · {platform}', {
                   time: formatTime(data.collectedAt, { seconds: true }),
@@ -107,7 +115,7 @@ export function SystemStatus() {
           )}
           <p className="break-keep text-xs leading-relaxed text-muted-foreground">
             {t(
-              'CPU: warning at 0.8 load/core, critical at 1.2. Memory: warning below 25% free, critical below 10%; reported pressure takes precedence. Linux PSI: warning at 10, critical at 40. Browsers: warning at 2 GB or 80 processes, critical at 4 GB.',
+              'CPU: warning at 0.8 load/core, critical at 1.2. Memory: warning below 25% free, critical below 10%; reported pressure takes precedence. Linux PSI: warning at 10, critical at 40. Disk: warning at 85% used, critical at 95%. Browsers: warning at 2 GB or 80 processes, critical at 4 GB.',
             )}
           </p>
           <p className="text-xs text-muted-foreground">{t('Read-only. OCM does not stop or restart processes.')}</p>

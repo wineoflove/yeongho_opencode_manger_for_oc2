@@ -15,6 +15,13 @@ export const systemStatusFixture: SystemStatusResponse = {
     swapUsedBytes: Math.round(10.1 * 1024 ** 3),
     swapTotalBytes: 12 * 1024 ** 3,
   },
+  disk: {
+    level: 'normal',
+    totalBytes: Math.round(460.4 * 1024 ** 3),
+    usedBytes: Math.round(313.6 * 1024 ** 3),
+    freeBytes: Math.round(146.8 * 1024 ** 3),
+    usedPercent: 68,
+  },
   browsers: {
     level: 'normal',
     processes: 18,
