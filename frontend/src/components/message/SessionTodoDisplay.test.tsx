@@ -50,6 +50,21 @@ describe('SessionTodoDisplay', () => {
     expect(screen.queryByTestId('session-todo-display')).not.toBeInTheDocument()
   })
 
+  it('hides terminal-only lists and counts a cancelled todo again when it resumes', () => {
+    const cancelled: SessionTodo = { content: 'Retry the task', status: 'cancelled' }
+    const completed: SessionTodo = { content: 'Read the report', status: 'completed' }
+    const { rerender } = render(<SessionTodoDisplay todos={[cancelled]} />)
+
+    expect(screen.queryByTestId('session-todo-display')).not.toBeInTheDocument()
+
+    rerender(<SessionTodoDisplay todos={[completed, cancelled]} />)
+    expect(screen.queryByTestId('session-todo-display')).not.toBeInTheDocument()
+
+    rerender(<SessionTodoDisplay todos={[completed, { ...cancelled, status: 'pending' }]} />)
+    expect(screen.getByRole('button', { name: /Tasks: 1\/2 complete/ })).toBeInTheDocument()
+    expect(screen.getByRole('progressbar', { name: 'Tasks' })).toHaveAttribute('aria-valuenow', '50')
+  })
+
   it('renders nothing without todos', () => {
     render(<SessionTodoDisplay todos={[]} />)
     expect(screen.queryByTestId('session-todo-display')).not.toBeInTheDocument()
