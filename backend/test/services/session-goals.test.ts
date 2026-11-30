@@ -968,6 +968,36 @@ describe('SessionGoalService audit loop', () => {
     })
   })
 
+  it('resolves a global model instead of retrying an unavailable auditor model', async () => {
+    const settings = new SettingsService(db)
+    settings.updateSettings({ sessionDefaults: { permissionMode: 'ask', goalAuditorModel: 'provider/missing' } })
+    const globalModel = { providerID: 'provider', id: 'available', enabled: true }
+    Object.assign(fake.client.api, {
+      config: { get: async () => [] },
+      model: {
+        list: async () => ({ data: [globalModel] }),
+        default: async () => ({ data: globalModel }),
+      },
+    })
+    const tracked = new SessionGoalService(db, fake.client, settings, { quietMs: 0 })
+    fake.setMessages('ses_1', [fakeAssistantMessage('Done.')])
+    fake.deferNextAuditorCalls(1)
+    fake.setAuditorReplies(['{"verdict":"done","reason":"finished"}'])
+    await tracked.start({ sessionId: 'ses_1', directory: DIRECTORY, objective: 'Ship it' })
+
+    await tracked.handleEvent(DIRECTORY, executionStarted('ses_1'))
+    await tracked.handleEvent(DIRECTORY, sessionIdle('ses_1'))
+    await vi.runAllTimersAsync()
+    fake.pendingAuditorCalls[0]?.reject(Object.assign(new Error('Model not found'), { name: 'ModelNotFoundError' }))
+    await vi.runAllTimersAsync()
+
+    expect(fake.auditorCalls.map(({ model }) => model)).toEqual([
+      { providerID: 'provider', id: 'missing' },
+      { providerID: 'provider', id: 'available' },
+    ])
+    expect(tracked.getLatest('ses_1')?.status).toBe('completed')
+  })
+
   it('calls onOutcome for terminal transitions', async () => {
     const outcomes: string[] = []
     const tracked = new SessionGoalService(db, fake.client, new SettingsService(db), {

@@ -4,6 +4,7 @@ import * as fileService from '../services/files'
 import * as archiveService from '../services/archive'
 import { logger } from '../utils/logger'
 import { getErrorMessage, getStatusCode } from '../utils/error-utils'
+import { contentDisposition } from '../utils/content-disposition'
 import { isAbsolute, relative, sep } from 'node:path'
 import { getReposPath, getWorkspacePath } from '@opencode-manager/shared/config/env'
 import { createFileAccessPolicy, type RegisteredFileRoot } from '../services/file-access'
@@ -96,7 +97,7 @@ export function createFileRoutes(
           status: 200,
           headers: {
             'Content-Type': 'application/zip',
-            'Content-Disposition': `attachment; filename="${dirName}.zip"`,
+            'Content-Disposition': contentDisposition('attachment', `${dirName}.zip`),
             'Content-Length': archiveSize.toString(),
           },
         })
@@ -193,7 +194,7 @@ export function createFileRoutes(
         return new Response(content, {
           headers: {
             'Content-Type': result.mimeType || 'application/octet-stream',
-            'Content-Disposition': `attachment; filename="${result.name}"`,
+            'Content-Disposition': contentDisposition('attachment', result.name),
             'Content-Length': result.size.toString(),
           }
         })

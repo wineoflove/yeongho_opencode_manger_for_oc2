@@ -12,6 +12,7 @@ import { getEffectiveGitIdentity, setRepoGitIdentity } from '../services/git-ide
 import type { OpenCodeClient } from '../services/opencode/client'
 import { logger } from '../utils/logger'
 import { getErrorMessage, getStatusCode } from '../utils/error-utils'
+import { contentDisposition } from '../utils/content-disposition'
 import { handleOpenCodeError } from '../utils/route-helpers'
 import { ASSISTANT_REPO_ID } from '@opencode-manager/shared/utils'
 import { isWorktreeError, openCodeLocation } from '@opencode-manager/shared/opencode'
@@ -544,7 +545,7 @@ app.get('/', async (c) => {
       return new Response(archiveStream as unknown as ReadableStream, {
         headers: {
           'Content-Type': 'application/zip',
-          'Content-Disposition': `attachment; filename="${repoName}.zip"`,
+          'Content-Disposition': contentDisposition('attachment', `${repoName}.zip`),
           'Content-Length': archiveSize.toString(),
         }
       })

@@ -35,12 +35,14 @@ import {
 } from './session-goal-audit'
 import { isSessionBusy, readLatestAssistantReply, type AssistantReplyState } from './session-reply'
 import type { OpenCodeClient } from './opencode/client'
+import { generateTextWithTimeout } from './opencode/generate-text'
 import type { SettingsService } from './settings'
 import type { SSEEvent } from './sse-aggregator'
 
 const DEFAULT_QUIET_MS = 3000
 const BLOCKED_LIMIT = 3
 const AUDITOR_ATTEMPTS = 2
+const AUDITOR_FALLBACK_TIMEOUT_MS = 60_000
 const RECOVERY_RETRY_MS = 5000
 
 type PrerequisiteResult<T> = { ok: true; value: T } | { ok: false }
@@ -542,19 +544,23 @@ export class SessionGoalService {
     })
     const model = this.resolveAuditorModel()
     const localClient = this.servers.getClient(LOCAL_OPENCODE_SERVER_ID)
+    let useGlobalModel = false
 
     for (let attempt = 0; attempt < AUDITOR_ATTEMPTS; attempt += 1) {
       if (maintenanceAdmission.isClosed()) return null
       try {
-        const result = await localClient.api.generate.text(model ? { prompt, model } : { prompt })
+        const text = useGlobalModel
+          ? await generateTextWithTimeout(localClient, { prompt }, AUDITOR_FALLBACK_TIMEOUT_MS)
+          : (await localClient.api.generate.text(model ? { prompt, model } : { prompt })).text
         return (
-          parseGoalVerdict(result.text) ?? {
+          parseGoalVerdict(text) ?? {
             verdict: 'continue',
             reason: GOAL_AUDIT_UNPARSED_REASON,
           }
         )
       } catch (error) {
         logger.error(`Goal auditor call failed for goal ${goal.id} (attempt ${attempt + 1}):`, error)
+        if (error instanceof Error && error.name === 'ModelNotFoundError') useGlobalModel = true
       }
     }
 

@@ -87,6 +87,21 @@ test('retains external alias reads, ranges and nested creation', async () => {
   expect(await readFile(join(external, 'new/folder/note.txt'), 'utf8')).toBe('created')
 })
 
+test('downloads a PDF with a Korean filename and preserves its original bytes', async () => {
+  const filename = "술과-잠 (1)'%.pdf"
+  const content = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0xff])
+  await writeFile(join(getReposPath(), inside, filename), content)
+  const query = new URLSearchParams({ path: `${inside}/${filename}`, download: 'true' })
+  const response = await app.request(`/api/files?${query}`)
+
+  expect(response.status).toBe(200)
+  expect(response.headers.get('content-type')).toBe('application/pdf')
+  expect(response.headers.get('content-disposition')).toBe(
+    `attachment; filename="__-_ (1)'_.pdf"; filename*=UTF-8''${encodeURIComponent('술과-잠 ')}%281%29%27%25.pdf`,
+  )
+  expect(Buffer.from(await response.arrayBuffer())).toEqual(content)
+})
+
 test('preserves internal symlink content edits and workspace navigation', async () => {
   expect((await put(`${inside}/internal-link.txt`, 'edited')).status).toBe(200)
   expect(await readFile(join(getReposPath(), inside, 'target.txt'), 'utf8')).toBe('edited')

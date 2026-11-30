@@ -13,6 +13,7 @@ import {
   listStoredPromptAttachments,
   writePromptAttachmentMetadata,
 } from '../services/prompt-attachment-storage'
+import { contentDisposition } from '../utils/content-disposition'
 import { createPromptAttachmentChunkRoutes } from './prompt-attachment-chunks'
 
 const MAX_DIRECT_UPLOAD_BYTES = 100 * 1024 * 1024
@@ -29,11 +30,6 @@ const INLINE_TYPES: Readonly<Record<string, string>> = {
   '.log': 'text/plain; charset=utf-8',
   '.csv': 'text/plain; charset=utf-8',
   '.json': 'text/plain; charset=utf-8',
-}
-
-function contentDisposition(kind: 'inline' | 'attachment', filename: string) {
-  const fallback = filename.replace(/[^\x20-\x7e]|["\\]/g, '_')
-  return `${kind}; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`
 }
 
 export function createPromptAttachmentRoutes() {
