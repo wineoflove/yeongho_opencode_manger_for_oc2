@@ -1,6 +1,6 @@
 # OC2 새 Mac 설치 가이드
 
-맥미니에서 운영 중인 OC2 환경을 다른 Mac(Apple Silicon)에 같은 구성으로 설치하는 절차입니다. 2026-11-26 맥미니 상태를 기준으로 작성했습니다.
+맥미니에서 운영 중인 OC2 환경을 다른 Mac(Apple Silicon)에 같은 구성으로 설치하는 절차입니다. 2026-12-02 맥미니 상태를 기준으로 작성했습니다. 설치한 뒤의 개발 도구·MCP·스킬 업데이트는 [OC2 Mac 도구 업데이트 가이드](oc2-mac-tool-updates.md)를 따릅니다.
 
 설치 범위:
 
@@ -42,7 +42,10 @@ OC2 ─▶ MCP  context7 :CONTEXT7 · firecrawl :FIRECRAWL · markitdown :MARKIT
 | Bun / pnpm | `BUN_VERSION`, `PNPM_VERSION`(런타임). OC2 소스 빌드용 Bun은 `yeongho_opencode2`의 `packageManager` | npm `bun` / `oven-sh/bun` Releases |
 | Node / uv | Homebrew 최신 | |
 | MCP | npm lock·`markitdown-requirements.txt`(번들), `CODEGRAPH_VERSION`, claude-design(자체) | |
+| UI 자동화 | agent-browser·agent-desktop은 번들의 `ui-automation/package-lock.json`, Cua Driver는 `CUADRIVER_VERSION` | npm / `trycua/cua` GitHub Releases |
 | 스킬 | 전역 38개 + Manager 생성 5개 | `ocm-workspace-config` |
+
+Google Chrome 브라우저와 각 프로젝트의 의존성은 이 기준에 포함하지 않습니다. Chrome은 설치 후 사용자가 직접 업데이트하고, 프로젝트 의존성은 저장소마다 따로 관리합니다.
 
 각 파일의 SHA-256 검증 값도 `versions.env`와 `SHA256SUMS`에 들어 있어, 아래 명령이 자동으로 대조합니다.
 
@@ -244,6 +247,8 @@ bun --version; pnpm --version; node --version; uv --version
 ```
 
 새 셸이 열렸으므로 [1](#1-경로-규칙과-공통-변수)의 공통 변수를 다시 설정합니다. `bun --version`과 `pnpm --version`이 `versions.env`의 값과 같아야 합니다.
+
+`bun` 패키지는 설치 스크립트로 네이티브 실행 파일을 연결하므로 이 명령에 `--ignore-scripts`를 붙이지 않습니다. OCM 포크와 `$T/lsp`처럼 `package.json`의 `packageManager`로 pnpm 버전을 고정한 폴더에서는, pnpm 10이 그 고정 버전을 자동으로 받아 실행합니다. 따라서 그런 폴더의 pnpm 버전은 `PNPM_VERSION`과 다를 수 있으며, 이는 정상입니다.
 
 OC2를 소스에서 빌드할 때 쓰는 Bun은 4.3 B에서 따로 받습니다.
 
@@ -895,6 +900,9 @@ CODEGRAPH_VERSION="v$CODEGRAPH_VERSION" sh $S/downloads/codegraph-install.sh
 $U/.codegraph/current/bin/codegraph version      # $CODEGRAPH_VERSION
 ```
 
+- 설치 스크립트는 `$HOME/.codegraph/versions/v<버전>`에 풀고, `current`와 `$HOME/.local/bin/codegraph` 링크를 그 버전으로 맞춥니다.
+- 같은 스크립트를 다시 실행하면 **이전 버전 폴더를 지웁니다.** 이후 업데이트할 때는 롤백용 사본을 먼저 확보합니다([업데이트 가이드](oc2-mac-tool-updates.md#5-codegraph)).
+
 `opencode.jsonc`의 codegraph 명령은 `$HOME/.codegraph/current/bin/codegraph serve --mcp`입니다. 인덱스는 옮기지 않습니다. 필요한 프로젝트에서 직접 `codegraph init`을 실행하세요. 인덱싱은 영호 님이 결정하는 작업이며, 에이전트는 스스로 실행하지 않습니다. `codegraph install`(에이전트 자동 설정)은 실행하지 않습니다. OC2 설정은 이미 번들에 들어 있습니다.
 
 ### 7.4 claude-design
@@ -934,7 +942,31 @@ for t in agent-browser agent-desktop cua-driver; do ln -sf $T/ui-automation/bin/
 agent-browser --version; agent-desktop --version                          # package-lock.json과 같은 버전
 ```
 
-`cua-driver`는 `/Applications/CuaDriver.app`을 공식 배포본으로 설치한 뒤 권한을 줍니다. 맥미니 버전은 `CUADRIVER_VERSION`입니다.
+`cua-driver`는 공식 GitHub Release의 `CuaDriver.app`을 `/Applications`에 설치한 뒤 권한을 줍니다. 맥미니와 같은 `CUADRIVER_VERSION`을 받습니다. 이 프로젝트는 Cua Driver 릴리스를 모두 prerelease로 표시하므로, 표시와 상관없이 이 버전을 씁니다. 받은 파일은 GitHub가 공개한 SHA-256과 앱 서명(Team ID `YCK386LBJ7`)으로 확인합니다.
+
+```bash
+A=cua-driver-rs-$CUADRIVER_VERSION-darwin-arm64.tar.gz
+mkdir -p $S/downloads/cua && cd $S/downloads/cua
+curl -fLO "https://github.com/trycua/cua/releases/download/cua-driver-rs-v$CUADRIVER_VERSION/$A"
+D=$(gh api "repos/trycua/cua/releases/tags/cua-driver-rs-v$CUADRIVER_VERSION" \
+  -q ".assets[] | select(.name == \"$A\") | .digest" | sed 's/^sha256://')
+[ -n "$D" ] && [ "$(shasum -a 256 $A | cut -d' ' -f1)" = "$D" ] && echo "tar.gz SHA-256 OK" || echo "SHA-256 불일치" >&2
+rm -rf cua-driver-rs-$CUADRIVER_VERSION-darwin-arm64 && tar -xzf $A
+APP=$S/downloads/cua/cua-driver-rs-$CUADRIVER_VERSION-darwin-arm64/CuaDriver.app
+codesign --verify --strict --deep \
+  -R='identifier "com.trycua.driver" and anchor apple generic and certificate leaf[subject.OU] = "YCK386LBJ7"' "$APP" \
+  && echo "서명 OK"
+```
+
+**[확인]** 위 두 검사가 모두 OK일 때만 설치합니다. `/Applications/CuaDriver.app`이 이미 있으면 덮어쓰지 말고 멈춥니다. 이미 설치된 앱을 바꾸는 방법은 [업데이트 가이드](oc2-mac-tool-updates.md#7-앱-번들-claude-desktopcua-driver)를 따릅니다.
+
+```bash
+if [ -e /Applications/CuaDriver.app ]; then
+  echo "이미 설치되어 있습니다: $(/Applications/CuaDriver.app/Contents/MacOS/cua-driver --version)" >&2
+else
+  ditto "$APP" /Applications/CuaDriver.app && /Applications/CuaDriver.app/Contents/MacOS/cua-driver --version   # $CUADRIVER_VERSION
+fi
+```
 
 1. **[직접]** `cua-driver permissions grant`를 실행합니다. 시스템 설정의 **손쉬운 사용**과 **화면 기록** 스위치를 하나씩 안내하고, 마지막에 테스트 스크린샷으로 확인합니다.
 2. 권한 상태를 확인합니다.
@@ -1343,7 +1375,7 @@ grep -rlI "$(jq -r .sourceHome $S/run/new-mac-meta/manifest.json)" $S/bin $U/app
 
 ## 12. 업데이트 절차
 
-일일·주간 버전 점검 스케줄이 새 버전 유무를 알려 줍니다. 실제 업데이트는 영호 님이 승인한 뒤 진행합니다. 실행 중인 세션을 끊지 않도록 **활성 세션이 0일 때** 진행하고, 백업과 롤백 경로를 먼저 확보합니다. Assistant에게 "OC2/CLIProxy 업데이트 해 줘"라고 요청하면 같은 단순 절차(사전 확인 → idle 대기 → 정지 → 백업 → 교체 → 기동 → 검증 → 실패 시 복구)를 외부 1회성 launchd 작업으로 진행합니다.
+일일·주간 버전 점검 스케줄이 새 버전 유무를 알려 줍니다. 이 절은 핵심 4종(OCM·OC2·CLIProxy·Headroom)과 설치 기준을 다룹니다. 그 밖의 런타임·Homebrew 도구·MCP·codegraph·UI 자동화·앱·스킬은 [OC2 Mac 도구 업데이트 가이드](oc2-mac-tool-updates.md)를 따릅니다. 실제 업데이트는 영호 님이 승인한 뒤 진행합니다. 실행 중인 세션을 끊지 않도록 **활성 세션이 0일 때** 진행하고, 백업과 롤백 경로를 먼저 확보합니다. Assistant에게 "OC2/CLIProxy 업데이트 해 줘"라고 요청하면 같은 단순 절차(사전 확인 → idle 대기 → 정지 → 백업 → 교체 → 기동 → 검증 → 실패 시 복구)를 외부 1회성 launchd 작업으로 진행합니다.
 
 ### 12.1 OCM (Manager)
 
@@ -1448,11 +1480,11 @@ git --git-dir=$G diff --stat "$BASE" origin/macmini | tail -5
    ```
 
 일부 파일만 가져와도 기준은 그 시점의 `origin/macmini`로 갱신합니다. 가져오지 않기로 한 변경은 다음 비교에 다시 나타나지 않습니다.
-- MCP 패키지는 `npm install --prefix $T/npm-mcp/<이름> --save-exact <패키지>@<버전>` 후 `launchctl kickstart -k gui/$(id -u)/io.wineoflove.mcp.<이름>`으로 갱신합니다.
+- MCP 패키지는 실행 중인 폴더에 바로 설치하지 않습니다. 별도 폴더에 설치해 검증한 뒤 교체합니다([업데이트 가이드 4절](oc2-mac-tool-updates.md#4-공용-mcp-서버-context7firecrawl)).
 
 ### 12.6 설치 기준 갱신 (맥미니)
 
-맥미니에서 OC2·CLIProxy·Headroom·OCM을 업그레이드했거나 운영 스크립트·`opencode.jsonc`·plist·스케줄을 바꿨다면, 맥미니에서 다음을 실행합니다. 이후 이 가이드를 받는 Mac은 그 시점의 맥미니 버전으로 설치됩니다. 이미 설치한 Mac은 바뀌지 않습니다.
+맥미니에서 OC2·CLIProxy·Headroom·OCM을 업그레이드했거나, pnpm·codegraph·Cua Driver·MCP 패키지·UI 자동화 도구를 업데이트했거나, 운영 스크립트·`opencode.jsonc`·plist·스케줄을 바꿨다면 맥미니에서 다음을 실행합니다. 이후 이 가이드를 받는 Mac은 그 시점의 맥미니 버전으로 설치됩니다. 이미 설치한 Mac은 바뀌지 않습니다.
 
 ```bash
 S=/Users/<맥미니 사용자>/apps/ocm-v2-staging
