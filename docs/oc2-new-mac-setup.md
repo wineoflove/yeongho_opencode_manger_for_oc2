@@ -1484,6 +1484,8 @@ git --git-dir=$G diff --stat "$BASE" origin/macmini | tail -5
 
 ### 12.6 설치 기준 갱신 (맥미니)
 
+Assistant에게 OC2 또는 CLIProxy 업데이트를 요청하면 운영 배포와 런타임 검증을 먼저 마친 뒤, 관련 커밋·푸시와 이 가이드의 설치 기준(`deploy/new-mac`) 갱신까지 이어서 진행합니다. 버전 확인이나 변경 이력 조회 요청만으로는 운영이나 설치 기준을 바꾸지 않습니다.
+
 맥미니에서 OC2·CLIProxy·Headroom·OCM을 업그레이드했거나, pnpm·codegraph·Cua Driver·MCP 패키지·UI 자동화 도구를 업데이트했거나, 운영 스크립트·`opencode.jsonc`·plist·스케줄을 바꿨다면 맥미니에서 다음을 실행합니다. 이후 이 가이드를 받는 Mac은 그 시점의 맥미니 버전으로 설치됩니다. 이미 설치한 Mac은 바뀌지 않습니다.
 
 ```bash
