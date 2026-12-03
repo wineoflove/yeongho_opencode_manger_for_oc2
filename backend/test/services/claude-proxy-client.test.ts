@@ -121,6 +121,58 @@ describe("Claude proxy management boundary", () => {
       await source.close();
     }
   });
+  it("maps the renewal fields that decide whether an account needs a new sign-in", async () => {
+    const source = await fixture({
+      observed_at: "2026-12-03T14:04:46.479467Z",
+      files: [
+        {
+          ...account,
+          auth_index: "0000000000000001",
+          email: "revoked@example.test",
+          unavailable: true,
+          status: "error",
+          status_message: "unauthorized (refresh token invalid)",
+          requires_sign_in: true,
+          renewal_state: "sign_in_required",
+          recovery_stage: "sign_in_required",
+          next_action: "sign_in",
+          refresh_error: { code: "invalid_grant", message: "private", http_status: 400 },
+        },
+        { ...account, auth_index: "0000000000000002", provider: "codex" },
+        { ...account, auth_index: "0000000000000003", provider: "gemini" },
+      ],
+    });
+    try {
+      await expect(source.client.listCredentialStates()).resolves.toEqual([
+        {
+          id: "0000000000000001",
+          provider: "claude",
+          label: "revoked@example.test",
+          enabled: true,
+          unavailable: true,
+          status: "error",
+          statusMessage: "unauthorized (refresh token invalid)",
+          requiresSignIn: true,
+          renewalState: "sign_in_required",
+          recoveryStage: "sign_in_required",
+        },
+        {
+          id: "0000000000000002",
+          provider: "openai",
+          label: null,
+          enabled: true,
+          unavailable: false,
+          status: null,
+          statusMessage: null,
+          requiresSignIn: false,
+          renewalState: null,
+          recoveryStage: null,
+        },
+      ]);
+    } finally {
+      await source.close();
+    }
+  });
   it("returns only safe Claude and OpenAI metadata through the Manager route", async () => {
     const source = await fixture({
       observed_at: "2026-11-12T05:34:17Z",

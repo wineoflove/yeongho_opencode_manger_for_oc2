@@ -35,6 +35,7 @@ import { buildServerSessionPath, buildSessionPath } from "@opencode-manager/shar
 import { sessionIDFromEvent } from "@opencode-manager/shared/opencode";
 import { resolveRepoForDirectory } from "./repo";
 import type { TelegramNotificationTransport } from "./telegram-notification";
+import type { ProxyProvider } from "./claude-proxy-contract";
 import { TelegramSettingsStoreError } from "./telegram-settings";
 import type { TelegramTestNotificationResponse } from "@opencode-manager/shared/schemas";
 
@@ -248,6 +249,27 @@ export class NotificationService {
       locale
     );
     return { ok, status: ok ? "sent" : "failed" };
+  }
+
+  /** Tells the operator over Telegram that a CLIProxy account must be signed in again; false when not delivered. */
+  async notifyProxySignInRequired(account: {
+    readonly id: string;
+    readonly provider: ProxyProvider;
+    readonly label: string | null;
+  }): Promise<boolean> {
+    const transport = this.resolveTelegram();
+    if (!transport) return false;
+    const locale = this.operatorLocale();
+    const text = NOTIFICATION_TEXT[locale];
+    return transport.send(
+      {
+        title: text.proxySignInTitle,
+        body: text.proxySignInBody(account.provider, account.label),
+        tag: `proxy-sign-in-${account.id}`,
+        data: { eventType: "proxy.sign_in_required", url: "/?settings=open&settingsTab=providers" },
+      },
+      locale
+    );
   }
 
   /** Delivers one payload to the user's push subscriptions and to Telegram, combining the delivery counts. */

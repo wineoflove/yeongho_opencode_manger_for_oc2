@@ -34,6 +34,7 @@ async function getAppVersion(): Promise<string> {
 import { createProvidersRoutes } from "./routes/providers";
 import { loadClaudeProxyClient } from "./services/claude-proxy-config";
 import { CliproxyUsageCollector } from "./services/cliproxy-usage-collector";
+import { CliproxyCredentialAlertMonitor } from "./services/cliproxy-credential-alerts";
 import {
   listUsageEventsAfter,
   USAGE_EVENT_RETENTION_MS,
@@ -460,6 +461,14 @@ const notificationService = new NotificationService(
   opencodeServerRegistry,
   () => telegramSettings.getTransport(),
 );
+const cliproxyCredentialAlerts = claudeProxyClient
+  ? new CliproxyCredentialAlertMonitor({
+      client: claudeProxyClient,
+      notify: (account) => notificationService.notifyProxySignInRequired(account),
+      intervalMs: 60_000,
+    })
+  : null;
+cliproxyCredentialAlerts?.start();
 const sessionPermissionModeService = new SessionPermissionModeService(
   db,
   opencodeServerRegistry,
@@ -969,6 +978,11 @@ const shutdown = async (signal: string) => {
     await cliproxyUsageCollector?.stop();
   } catch (error) {
     logger.error("Error stopping CLIProxy usage collector:", error);
+  }
+  try {
+    await cliproxyCredentialAlerts?.stop();
+  } catch (error) {
+    logger.error("Error stopping CLIProxy credential alerts:", error);
   }
   try {
     await messageSearch.stop();

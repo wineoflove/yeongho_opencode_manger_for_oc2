@@ -35,6 +35,10 @@ export const credentialListSchema = z.object({
       failed: z.number().int().nonnegative(),
       last_refresh: z.string().datetime({ offset: true }).optional(),
       next_retry_after: z.string().datetime({ offset: true }).optional(),
+      status: z.string().optional(),
+      status_message: z.string().optional(),
+      requires_sign_in: z.boolean().optional(),
+      recovery_stage: z.string().optional(),
     }).merge(usageCredentialFieldsSchema),
   ),
 });

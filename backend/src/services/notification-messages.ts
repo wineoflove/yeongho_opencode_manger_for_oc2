@@ -2,6 +2,9 @@ import { getGoalOutcomeTitle, getGoalStopReasonLabel } from '@opencode-manager/s
 import { DEFAULT_USER_PREFERENCES } from '@opencode-manager/shared/schemas'
 import type { SessionGoalStatus, SessionGoalStopReason } from '@opencode-manager/shared/schemas'
 import type { UserPreferences } from '@opencode-manager/shared/types'
+import type { ProxyProvider } from './claude-proxy-contract'
+
+const PROVIDER_NAMES: Readonly<Record<ProxyProvider, string>> = { claude: 'Claude', openai: 'OpenAI' }
 
 export type NotificationLocale = NonNullable<UserPreferences['locale']>
 
@@ -17,6 +20,8 @@ export interface NotificationText {
   readonly pushTestBody: string
   readonly telegramTestBody: string
   readonly openInManager: string
+  readonly proxySignInTitle: string
+  readonly proxySignInBody: (provider: ProxyProvider, account: string | null) => string
   readonly permission: (label: string) => string
   readonly goalTitle: (status: SessionGoalStatus) => string
   readonly stopReason: (reason: SessionGoalStopReason) => string
@@ -70,6 +75,9 @@ export const NOTIFICATION_TEXT: Readonly<Record<NotificationLocale, Notification
     pushTestBody: 'Push notifications are working correctly',
     telegramTestBody: 'Telegram notifications are working correctly',
     openInManager: 'Open in Manager',
+    proxySignInTitle: 'Account sign-in required',
+    proxySignInBody: (provider, account) =>
+      `The ${PROVIDER_NAMES[provider]} account ${account ?? '(unnamed)'} needs a new sign-in because its token was revoked or expired.`,
     permission: (label) => label,
     goalTitle: getGoalOutcomeTitle,
     stopReason: getGoalStopReasonLabel,
@@ -86,6 +94,9 @@ export const NOTIFICATION_TEXT: Readonly<Record<NotificationLocale, Notification
     pushTestBody: '푸시 알림이 정상적으로 작동합니다',
     telegramTestBody: '텔레그램 알림이 정상적으로 작동합니다',
     openInManager: 'Manager에서 열기',
+    proxySignInTitle: '계정 재로그인 필요',
+    proxySignInBody: (provider, account) =>
+      `${PROVIDER_NAMES[provider]} 계정 ${account ?? '(이름 없음)'}의 토큰이 취소되었거나 만료되어 다시 로그인이 필요합니다.`,
     permission: (label) => KOREAN_PERMISSION_LABELS[label] ?? label,
     goalTitle: (status) => KOREAN_GOAL_TITLES[status],
     stopReason: (reason) => KOREAN_STOP_REASONS[reason],

@@ -26,6 +26,19 @@ export type ClaudeProxyAccount = {
   readonly nextRetryAt: string | null;
 };
 
+export type ProxyCredentialState = {
+  readonly id: string;
+  readonly provider: ProxyProvider;
+  readonly label: string | null;
+  readonly enabled: boolean;
+  readonly unavailable: boolean;
+  readonly status: string | null;
+  readonly statusMessage: string | null;
+  readonly requiresSignIn: boolean;
+  readonly renewalState: string | null;
+  readonly recoveryStage: string | null;
+};
+
 export type ClaudeProxyAccounts = {
   readonly observedAt: string;
   readonly accounts: readonly ClaudeProxyAccount[];
@@ -104,6 +117,23 @@ export class ClaudeProxyClient {
         (left.label ?? "").localeCompare(right.label ?? ""),
     );
     return { observedAt: data.observedAt, accounts };
+  }
+
+  /** Lists the renewal and availability fields that show whether each account needs a new sign-in. */
+  async listCredentialStates(): Promise<readonly ProxyCredentialState[]> {
+    const data = await this.credentials();
+    return data.files.map((entry) => ({
+      id: entry.auth_index,
+      provider: entry.provider === "claude" ? "claude" : "openai",
+      label: entry.email?.trim() || entry.label?.trim() || null,
+      enabled: !entry.disabled,
+      unavailable: entry.unavailable,
+      status: entry.status ?? null,
+      statusMessage: entry.status_message ?? null,
+      requiresSignIn: entry.requires_sign_in === true,
+      renewalState: entry.renewal_state ?? null,
+      recoveryStage: entry.recovery_stage ?? null,
+    }));
   }
 
   async listAccountUsageSources() {
