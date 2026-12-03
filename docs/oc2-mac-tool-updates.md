@@ -281,7 +281,7 @@ find $U/apps -maxdepth 6 -name .codegraph 2>/dev/null   # 인덱스가 있는 �
 
 - Cua Driver는 모든 릴리스를 prerelease로 표시합니다. "최신 안정판"은 따로 없으므로, 새 버전으로 올릴지는 사람이 판단합니다.
 - Cua Driver를 올린 뒤에는 `cua-driver permissions status --json`으로 권한이 유지됐는지 봅니다. macOS가 권한을 다시 물으면 설치 가이드 7.6의 권한 절차를 반복합니다.
-- 업데이트 후 `ui-automation` 스킬에 적힌 고정 버전·알려진 결함 설명이 맞는지 확인합니다.
+- 스킬·지침에는 도구 버전을 고정해 적지 않습니다(2026-12-03 `ui-automation` 스킬과 Assistant 지침에서 제거). 업데이트 후에는 스킬에 적힌 동작 설명(예: 이동 후 이전 ref 처리)이 새 버전에서도 맞는지 확인하고, 달라졌으면 그 설명만 고칩니다.
 
 ---
 
