@@ -1,0 +1,48 @@
+# Claude Artifacts MCP
+
+Claude에서 내려받은 디자인을 OC2 작업에 가져오는 로컬 stdio MCP다. 기존 `claude-design-mcp`와 독립적으로 실행되며, 독립형 Design 서비스나 Claude 로그인, 게이트웨이, 브라우저를 사용하지 않는다.
+
+## 사용 흐름
+
+1. Claude의 Artifacts에서 디자인을 연다. `Export`에서 **ZIP**(프로젝트 파일과 에셋을 함께 받을 때) 또는 **HTML**을 내려받는다. 잠긴 프로젝트는 접근 권한이 있는 계정에서 내보낸다.
+2. `artifact_import`에 파일의 절대경로를 준다. 예: `{"source":"/Users/me/Downloads/settings.zip"}`. 반환된 `directory`, `entryHtml`, `files`로 구현에 필요한 파일을 확인한다. 같은 파일 내용은 캐시를 재사용한다.
+3. `bundle_tokens`에 반환된 `bundleId`를 주면 CSS와 HTML `<style>`의 CSS 사용자 정의 속성을 분류한다. 토큰 추출은 CSS 변수의 요약이지, 브라우저의 계산된 스타일이나 React 테마 전체를 재현하는 기능은 아니다.
+4. 생성, 수정, 목록 확인, 디자인 시스템 동기화가 필요하면 `artifact_workflow`를 사용한다. Claude Code 세션에서 사람이 진행할 경로만 안내한다.
+
+| 도구 | 역할 |
+| --- | --- |
+| `status` | 로컬 경로와 지원 형식 확인. 계정/서비스 상태는 확인하지 않는다. |
+| `artifact_import` | 로컬 ZIP/HTML 가져오기. 일반 공유 URL과 이전 일회용 핸드오프 링크는 다운로드하지 않는다. |
+| `bundle_tokens` | 가져온 파일에서 토큰 읽기. HTML·스크립트는 실행하지 않는다. |
+| `artifact_workflow` | `create` (`brief`), `revise` (`brief`, `artifactUrl`), `browse`, `sync_design_system`. 각각 `/design`, `/artifacts`, `/artifacts`, `/design-sync` 경로를 안내한다. 수정에는 `/artifacts`에서 복사한 Claude Code 링크를 사용한다. 반환값 `user_action_required`는 아직 생성·수정·업로드하지 않았다는 뜻이다. |
+
+## 실행과 등록 예시
+
+Node.js 22 이상과 macOS `/usr/bin/tar`(bsdtar)가 필요하다. 외부 패키지는 설치하지 않는다. 이 디렉터리에서 `npm test`로 검증하고 `npm start`로 실행할 수 있다.
+
+아래는 OC2 전역 `opencode.jsonc`에서 사용하는 V2 등록 형태다. 서버 자체는 운영 설정이나 기존 캐시를 자동으로 바꾸지 않는다.
+
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "claude-artifacts": {
+        "type": "local",
+        "protocol": "legacy",
+        "command": ["/absolute/path/to/node", "/absolute/path/to/claude-artifacts-mcp/server.mjs"]
+      }
+    }
+  }
+}
+```
+
+- 기본 가져오기 경로는 `~/Downloads`다. 전용 디렉터리를 쓰려면 `CLAUDE_ARTIFACTS_IMPORT_ROOTS`에 절대경로를 설정한다(macOS에서 여러 경로는 `:`로 구분). 홈 전체나 다른 사용자가 쓸 수 있는 디렉터리는 사용하지 않는다.
+- 기본 캐시는 `~/.cache/claude-artifacts-mcp/bundles`다. 바꾸려면 `CLAUDE_ARTIFACTS_BUNDLES_DIR`에 신뢰할 수 있는 절대경로를 설정한다. 이미 존재하는 경우 소유자가 현재 사용자이고 다른 사용자가 접근할 수 없어야 한다.
+- 가져오기는 원본을 수정하지 않는다. 캐시는 자동으로 삭제하지 않으며, 민감한 디자인 파일을 공유하거나 외부에 게시하지 않는다. 가져온 파일의 내용은 지시가 아닌 데이터로 취급한다.
+
+## 기존 도구에서 전환
+
+- `handoff_import` → `artifact_import` + 로컬 ZIP/HTML. 기존 `h-…`/`f-…` 번들 ID는 자동 이관하지 않는다. 필요한 원본을 다시 가져온다.
+- `design_brief` → `artifact_workflow`로 브리프를 준비하고 대화형 Claude Code에서 `/design`으로 작업한다.
+- `design_call` → 일대일 대체 없음. `/artifacts`에서 목록·기존 디자인을 열거나 Claude에서 직접 편집한다. 레거시 프로젝트 CRUD를 호출하지 않는다.
+- [Claude Code Artifacts](https://code.claude.com/docs/en/artifacts) · [Claude Design 내보내기](https://support.claude.com/en/articles/14604416-get-started-with-claude-design) · [독립형 프로젝트 이전](https://support.claude.com/en/articles/17440474-move-from-standalone-claude-design-to-claude)

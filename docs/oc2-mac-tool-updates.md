@@ -4,6 +4,7 @@
 
 - 핵심 4종(OCM·OC2·CLIProxy·Headroom)은 설치 가이드의 [12절](oc2-new-mac-setup.md#12-업데이트-절차)을 따릅니다.
 - 이 문서는 주간 버전 점검에 나오는 나머지 항목을 다룹니다.
+- 기존 `claude-design`을 교체하거나 Claude Artifacts MCP만 설치하려면 [10절](#10-claude-artifacts-mcp-전환)을 따릅니다.
 
 ---
 
@@ -12,6 +13,7 @@
 | 구분 | 대상 | 이 문서에서 |
 | --- | --- | --- |
 | 업데이트함 | Homebrew 도구, bun·pnpm, uv Python, 공용 MCP, codegraph, UI 자동화 도구, TypeScript LSP, Claude Desktop·Cua Driver 앱, 스킬 | 아래 절차 |
+| 전환 | Claude Artifacts 로컬 MCP | 10절 |
 | 제외 | **Google Chrome 브라우저** | 사용자가 직접 업데이트합니다. 주간 점검에서도 뺍니다 |
 | 제외 | **프로젝트별 의존성**(각 저장소의 `package.json`·lockfile·`node_modules`) | 저장소마다 그 프로젝트 작업으로 업데이트합니다 |
 | 제외 | OpenClaw, 다른 서비스 | 이 Mac의 OC2 범위가 아닙니다 |
@@ -328,3 +330,62 @@ git --git-dir=$G --work-tree=$W status --short -- .config/opencode/skills    # �
 - 업데이트 전후 버전·PID·백업 위치를 기록합니다. 재시작하지 않아 아직 이전 버전으로 실행 중인 항목은 "설치 완료, 실행 반영 대기"로 따로 적습니다.
 - 백업은 다음 업데이트까지 보관합니다. 지울 때는 그 백업을 만든 작업의 경로만 지정해서 지웁니다.
 - 주간 점검에서 제외한 항목(Chrome, 프로젝트 의존성)은 이 문서의 대상이 아닙니다.
+
+## 10. Claude Artifacts MCP 전환
+
+Anthropic의 [독립형 Claude Design](https://support.claude.com/en/articles/17440474-move-from-standalone-claude-design-to-claude)은 2026-12-14에 닫힙니다. 보관할 디자인은 Claude로 이전하거나 ZIP을 내려받으세요. 기존 채팅·댓글은 이전되지 않습니다. 새 로컬 MCP는 기존 서버나 구독 토큰을 사용하지 않고 **Claude에서 내려받은 ZIP·HTML만** 가져옵니다.
+
+### 10.1 소스 설치
+
+1절 변수를 설정한 **같은 Mac의 터미널**에서 실행합니다. Apple Silicon의 `/opt/homebrew/bin/node`가 22 이상이어야 합니다. 새 Mac 번들로 이미 설치했다면 이 단계는 건너뜁니다. 기존 디렉터리는 덮어쓰지 않습니다. `npm install`은 필요하지 않습니다.
+
+```bash
+(
+  set -eu
+  umask 077
+  NODE=/opt/homebrew/bin/node
+  "$NODE" -e 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'
+  REPO="$S/port"
+  PACKAGE=deploy/new-mac/claude-artifacts-mcp
+  DEST="$T/claude-artifacts-mcp"
+  git -C "$REPO" fetch origin main
+  REV=$(git -C "$REPO" rev-parse FETCH_HEAD)
+  git -C "$REPO" cat-file -e "$REV:$PACKAGE/server.mjs"
+  test ! -e "$DEST" && test ! -L "$DEST" || { echo "이미 설치됨: $DEST" >&2; exit 1; }
+  mkdir -p "$T"
+  STAGE=$(mktemp -d "$T/.claude-artifacts-install.XXXXXX")
+  set -o pipefail
+  git -C "$REPO" archive "$REV" "$PACKAGE" | tar -xf - -C "$STAGE"
+  (cd "$STAGE/$PACKAGE" && "$NODE" --test test/*.test.mjs)
+  mkdir "$DEST"
+  /usr/bin/rsync -a "$STAGE/$PACKAGE/" "$DEST/"
+  printf '설치 준비 사본: %s\n' "$STAGE"
+  printf '설치 소스: %s\n' "$REV"
+)
+```
+
+`$S/port`가 없다면 먼저 [OCM 포크](https://github.com/wineoflove/yeongho_opencode_manger_for_oc2)를 빈 경로인 `$S/port`에 clone하세요. 기존 체크아웃의 브랜치는 바꾸지 않습니다. 테스트나 복사가 실패하면 등록하기 전에 원인을 확인하세요. 설치를 확인한 후 출력된 이번 작업의 준비 사본은 지워도 됩니다.
+
+### 10.2 기존 등록 제거 및 새 등록 추가
+
+1. `$W/.config/opencode/opencode.jsonc`를 비공개 위치에 백업합니다. JSONC의 `mcp.servers`에서 **`claude-design` 항목만** 제거합니다. 프로젝트별 `opencode.json(c)`나 `.opencode/opencode.json(c)`에 같은 등록이 있으면 그 항목도 제거합니다. 이전 형식의 파일에서는 `mcp` 바로 아래에 있을 수 있습니다. 다른 MCP 설정은 그대로 둡니다.
+2. 같은 전역 파일의 `mcp.servers` 안에 아래 항목을 추가합니다. `/Users/<계정>`은 1절의 `U` 값으로 바꿉니다. 기본값과 다른 경로에 설치했다면 마지막 인수도 실제 `server.mjs` 절대경로로 바꿉니다. JSONC 문자열 안에서 `$U`, `$T`, `~`는 사용하지 않습니다.
+
+   ```jsonc
+   "claude-artifacts": {
+     "type": "local",
+     "protocol": "legacy",
+     "command": [
+       "/usr/bin/env",
+       "HOME=/Users/<계정>",
+       "/opt/homebrew/bin/node",
+       "/Users/<계정>/apps/ocm-v2-staging/data/workspace/.opencode/tooling/claude-artifacts-mcp/server.mjs"
+     ],
+     "environment": { "NODE_OPTIONS": "" }
+   }
+   ```
+
+3. `AGENTS.md`와 프로젝트 지침에 남은 `handoff_import`는 **로컬 내보내기 → `artifact_import` → `bundle_tokens`**로 바꿉니다. `design_brief`·`design_call`을 자동 호출하라는 지침은 제거합니다. `artifact_workflow`는 대화형 Claude Code의 `/design`, `/artifacts`, `/design-sync`를 안내할 뿐 실행하지 않습니다. 일반 공유 링크만 받았다면 내보낸 파일을 요청합니다.
+4. 저장한 뒤 대상 프로젝트의 MCP 목록에서 `claude-artifacts`가 `connected`이고 `claude-design`이 없는지 확인합니다. 실제 `status`를 호출하고, `~/Downloads`에 있는 테스트용 ZIP·HTML로 `artifact_import`와 `bundle_tokens`를 확인합니다. 목록이 그대로라면 설정 파일과 프로젝트별 덮어쓰기를 먼저 확인하고, 실행 중인 작업을 중단하거나 서버를 강제로 재시작하지 않습니다.
+
+**롤백:** 새 등록에 문제가 있으면 이번에 바꾼 항목만 되돌립니다. 기존 `$T/claude-design-mcp` 코드, 번들, 로그인은 설치 과정에서 삭제하지 않습니다. 독립형 서비스가 닫힌 뒤에는 이전 등록을 복원해도 서비스가 돌아오지 않습니다.

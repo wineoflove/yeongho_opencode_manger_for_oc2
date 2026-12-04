@@ -31,7 +31,6 @@ files=(
   "$REL_S/bin/build-oc2.sh" "$REL_S/bin/deploy-oc2-code.sh"
   "$REL_S/bin/oc2-active.mjs" "$REL_S/bin/cleanup-rr-sessions.mjs"
   apps/mcp-shared/README.md apps/mcp-shared/bin
-  "$REL_T/claude-design-mcp/package.json" "$REL_T/claude-design-mcp/server.mjs" "$REL_T/claude-design-mcp/src"
   "$REL_T/playwright-mcp"
   "$REL_T/ui-automation/package.json" "$REL_T/ui-automation/package-lock.json" "$REL_T/ui-automation/bin"
   "$REL_T/npm-mcp/context7/package.json" "$REL_T/npm-mcp/context7/package-lock.json"
@@ -45,18 +44,30 @@ files=(
 )
 (cd "$U" && for f in "${files[@]}"; do [ -e "$f" ] || { echo "missing: $U/$f" >&2; exit 1; }; done)
 (cd "$U" && /usr/bin/rsync -aR "${files[@]}" "$STAGE/home/")
+ARTIFACTS_DEST="$STAGE/home/$REL_T/claude-artifacts-mcp"
+mkdir -p "$ARTIFACTS_DEST"
+(cd "$OUT_DIR/claude-artifacts-mcp" &&
+  /usr/bin/rsync -aR README.md package.json server.mjs src test "$ARTIFACTS_DEST/")
 find "$STAGE/home" -name .DS_Store -delete
 
 # The target Mac uses fixed locations for the parts that live in dated run/ directories here.
 PROXY_NOW=$(grep '^OCM_CLAUDE_PROXY_API_KEY_FILE=' "$S/env/staging.env" | cut -d= -f2- | sed 's#/keys/upstream.key$##')
 STAGE="$STAGE" U="$U" S="$S" W="$W" PROXY_NOW="$PROXY_NOW" /usr/bin/python3 - <<'EOF'
-import json, os, plistlib
+import json, os, plistlib, sys
 stage, U, S, W = (os.environ[k] for k in ("STAGE", "U", "S", "W"))
 home = os.path.join(stage, "home")
 cfg_path = os.path.join(home, os.path.relpath(f"{W}/.config/opencode/opencode.jsonc", U))
 text = open(cfg_path).read().replace(os.environ["PROXY_NOW"], f"{S}/cliproxy/package")
 cfg = json.loads(text)
-codegraph = cfg["mcp"]["servers"]["codegraph"]
+servers = cfg["mcp"]["servers"]
+expected_artifacts = ["/usr/bin/env", f"HOME={U}", "/opt/homebrew/bin/node",
+                      f"{W}/.opencode/tooling/claude-artifacts-mcp/server.mjs"]
+artifacts = servers.get("claude-artifacts", {})
+if ("claude-design" in servers or "claude-design" in cfg["mcp"] or
+        artifacts.get("type") != "local" or artifacts.get("protocol") != "legacy" or
+        artifacts.get("disabled") or artifacts.get("command") != expected_artifacts):
+    sys.exit("Claude Artifacts MCP does not match the install baseline")
+codegraph = servers["codegraph"]
 codegraph["command"] = [f"{U}/.codegraph/current/bin/codegraph", "serve", "--mcp"]
 codegraph["environment"]["CODEGRAPH_INSTALL_DIR"] = f"{U}/.codegraph"
 open(cfg_path, "w").write(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")

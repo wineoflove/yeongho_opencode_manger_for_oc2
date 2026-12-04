@@ -17,7 +17,7 @@ oc2_targets() {
     "$W/repos/assistant/.opencode/schedule-reports.json" \
     "$W/.opencode/learnings/README.md" "$W/.opencode/learnings/review-config.json" \
     "$W/.opencode/learnings/application-config.json" \
-    "$T/playwright-mcp" "$T/ui-automation/bin" "$T/claude-design-mcp" \
+    "$T/playwright-mcp" "$T/ui-automation/bin" "$T/claude-artifacts-mcp" \
     "$T/lsp/README.md" "$T/lsp/typescript-language-server" \
     "$home/Library/LaunchAgents/io.wineoflove.ocm2.backend.plist" \
     "$home/Library/LaunchAgents/io.wineoflove.ocm2.headroom.plist"

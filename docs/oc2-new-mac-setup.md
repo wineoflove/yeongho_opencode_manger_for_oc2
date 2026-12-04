@@ -24,7 +24,7 @@
 
 OC2 ─▶ MCP  context7 :CONTEXT7 · firecrawl :FIRECRAWL · markitdown :MARKITDOWN · exa :EXA   (launchd 공용 서버, ~/apps/mcp-shared)
             ref (원격 https://ref.theseeker.io/mcp)
-            playwright · codegraph · claude-design   (OC2가 띄우는 로컬 프로세스)
+            playwright · codegraph · claude-artifacts   (OC2가 띄우는 로컬 프로세스)
 ```
 
 포트는 이 Mac에 맞게 정합니다([1.1](#11-포트-정하기)). 맥미니 기본값은 Manager `5106`, OC2 `5107`, preview `5108`, CLIProxy `5117`, Headroom `18788`, MCP `5121`~`5124`입니다.
@@ -41,7 +41,7 @@ OC2 ─▶ MCP  context7 :CONTEXT7 · firecrawl :FIRECRAWL · markitdown :MARKIT
 | Headroom | `HEADROOM_VERSION`(Python 3.12, 의존성은 번들의 `headroom-requirements.txt`) | PyPI |
 | Bun / pnpm | `BUN_VERSION`, `PNPM_VERSION`(런타임). OC2 소스 빌드용 Bun은 `yeongho_opencode2`의 `packageManager` | npm `bun` / `oven-sh/bun` Releases |
 | Node / uv | Homebrew 최신 | |
-| MCP | npm lock·`markitdown-requirements.txt`(번들), `CODEGRAPH_VERSION`, claude-design(자체) | |
+| MCP | npm lock·`markitdown-requirements.txt`(번들), `CODEGRAPH_VERSION`, `claude-artifacts`(자체) | |
 | UI 자동화 | agent-browser·agent-desktop은 번들의 `ui-automation/package-lock.json`, Cua Driver는 `CUADRIVER_VERSION` | npm / `trycua/cua` GitHub Releases |
 | 스킬 | 전역 38개 + Manager 생성 5개 | `ocm-workspace-config` |
 
@@ -575,7 +575,7 @@ fi
 | `home/apps/ocm-v2-staging/bin/` | `launchd-backend.sh`, `start/stop/restart/status.sh`, `build-oc2.sh`, `deploy-oc2-code.sh`, `oc2-active.mjs`, `cleanup-rr-sessions.mjs` |
 | `home/apps/mcp-shared/` | 공용 MCP 서버 스크립트(`write-plists.py`, `exa-proxy.mjs`, `firecrawl.sh`, `loopback-guard.mjs`, smoke 테스트) |
 | `home/…/.config/opencode/opencode.jsonc` | OC2 전역 설정. CLIProxy 키 경로는 `cliproxy/package`, codegraph는 `~/.codegraph`로 이미 맞춰져 있음 |
-| `home/…/.opencode/tooling/` | claude-design-mcp 소스, playwright·ui-automation wrapper, MCP npm `package.json`·lock |
+| `home/…/.opencode/tooling/` | claude-artifacts-mcp 소스, playwright·ui-automation wrapper, MCP npm `package.json`·lock |
 | `home/…/repos/assistant/.opencode/` | `bin/schedule-report.mjs`, `schedule-reports.json`(맥미니 ID, [10](#10-학습점검-스케줄-범위-3)에서 교체) |
 | `home/Library/LaunchAgents/` | Manager 백엔드·Headroom plist. Headroom은 새 venv 위치로 맞춰져 있음 |
 | `meta/` | `schedules.json`(Assistant 스케줄 정의), `headroom-requirements.txt`, `markitdown-requirements.txt`, `manifest.json`(원본 HOME·OC2 버전·해시·맥미니 포트) |
@@ -653,7 +653,7 @@ ls $W/.config/opencode $W/repos/assistant/.opencode/agents
 "apiKey": "{file:<HOME>/apps/ocm-v2-staging/cliproxy/package/keys/ingress.key}"
 ```
 
-전역 모델은 `openai/gpt-6.1-sol`입니다. MCP 8개(`ref`, `context7`, `markitdown`, `playwright`, `firecrawl`, `codegraph`, `claude-design`, `websearch`)와 TypeScript LSP도 같은 파일에 정의되어 있습니다. 키 값은 파일에 직접 쓰지 않고 `{file:…}`로만 참조합니다.
+전역 모델은 `openai/gpt-6.1-sol`입니다. MCP 8개(`ref`, `context7`, `markitdown`, `playwright`, `firecrawl`, `codegraph`, `claude-artifacts`, `websearch`)와 TypeScript LSP도 같은 파일에 정의되어 있습니다. 키 값은 파일에 직접 쓰지 않고 `{file:…}`로만 참조합니다.
 
 ### 4.7 전용 브랜치 첫 커밋
 
@@ -905,11 +905,11 @@ $U/.codegraph/current/bin/codegraph version      # $CODEGRAPH_VERSION
 
 `opencode.jsonc`의 codegraph 명령은 `$HOME/.codegraph/current/bin/codegraph serve --mcp`입니다. 인덱스는 옮기지 않습니다. 필요한 프로젝트에서 직접 `codegraph init`을 실행하세요. 인덱싱은 영호 님이 결정하는 작업이며, 에이전트는 스스로 실행하지 않습니다. `codegraph install`(에이전트 자동 설정)은 실행하지 않습니다. OC2 설정은 이미 번들에 들어 있습니다.
 
-### 7.4 claude-design
+### 7.4 Claude Artifacts MCP
 
-소스는 번들로 복원됩니다(`$T/claude-design-mcp`). Node 22 이상과 **Claude Code CLI 로그인**이 필요합니다. 일반 셸에서 `claude`를 설치하고 로그인해 두세요. MCP 명령은 `HOME=<사용자 HOME>`으로 실행되므로 Manager의 HOME이 아니라 사용자 HOME의 로그인을 사용합니다. Claude Desktop 앱(`/Applications/Claude.app`)에 번들된 CLI도 자동으로 찾습니다.
+소스(`$T/claude-artifacts-mcp`)와 전역 MCP 등록이 번들로 복원됩니다. Node.js 22 이상이 필요하며, 이 MCP의 로컬 ZIP·HTML 가져오기에는 `npm install`, API 키, Claude Code 로그인이 필요 없습니다.
 
-**[직접]** 일반 터미널에서 `claude auth login`으로 로그인합니다. 완료 확인: `claude auth status`가 로그인 상태를 보여 줍니다. MCP 연결은 Manager를 띄운 뒤 Assistant에서 claude-design의 `status` 도구로 확인합니다.
+Manager를 띄운 뒤 `claude-artifacts`의 `status`를 호출합니다. Claude Artifacts에서 내보낸 테스트 ZIP·HTML을 `~/Downloads`에 둔 뒤 `artifact_import`로 가져올 수 있습니다. 기존 설치를 전환하거나 이전 MCP 등록이 남아 있다면 [도구 업데이트 가이드 10절](oc2-mac-tool-updates.md#10-claude-artifacts-mcp-전환)을 따릅니다. 이 MCP는 디자인 생성·수정을 자동 실행하지 않습니다.
 
 ### 7.5 ref, websearch
 
