@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { Database } from 'bun:sqlite'
 import { migrate } from '../../src/db/migration-runner'
 import { allMigrations } from '../../src/db/migrations'
@@ -8,7 +8,8 @@ import { getSessionPermissionMode, setSessionPermissionMode } from '../../src/db
 import { SettingsService } from '../../src/services/settings'
 import { SessionPermissionModeService } from '../../src/services/session-permission-modes'
 import { SessionAncestry } from '../../src/services/session-ancestry'
-import type { OpenCodeClient } from '../../src/services/opencode/client'
+import { FetchOpenCodeClient, type OpenCodeClient } from '../../src/services/opencode/client'
+import { parseOpenCodeEvent } from '../../src/services/opencode-event-routing'
 import type { SSEEvent } from '../../src/services/sse-aggregator'
 import {
   createFakeSessionPermissionClient,
@@ -57,14 +58,16 @@ function createMultiServerService(
   )
 }
 
-function permissionAskedEvent(sessionID: string, id: string): SSEEvent {
-  return {
+function permissionAskedEvent(sessionID: string, id: string, metadata?: unknown): SSEEvent {
+  const routed = parseOpenCodeEvent(JSON.stringify({
     id: `evt_${id}`,
     created: Date.now(),
     type: 'permission.asked',
     location: { directory: DIRECTORY },
-    data: { id, sessionID, action: 'shell', resources: ['ls'] },
-  } as unknown as SSEEvent
+    data: { id, sessionID, action: 'shell', resources: ['ls'], metadata },
+  }), new Map())
+  if (!routed) throw new Error('Permission event did not parse')
+  return routed.event
 }
 
 function sessionCreatedEvent(sessionID: string, parentID?: string): SSEEvent {
@@ -115,6 +118,7 @@ describe('SessionPermissionModeService', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     db.close()
   })
 
@@ -278,6 +282,103 @@ describe('SessionPermissionModeService', () => {
       requestID: 'perm-2',
       decision: 'once',
     })
+  })
+
+  describe.each(['local', 'srv_remote'])('required approval on %s', (serverId) => {
+    it.each([
+      { metadata: { required: true }, manual: true },
+      { metadata: { required: 'true' }, manual: true },
+      { metadata: { required: 'false' }, manual: true },
+      { metadata: { required: null }, manual: true },
+      { metadata: { required: 0 }, manual: true },
+      { metadata: { required: {} }, manual: true },
+      { metadata: null, manual: true },
+      { metadata: [], manual: true },
+      { metadata: 'required', manual: true },
+      { metadata: { required: false }, manual: false },
+      { metadata: { command: 'ls' }, manual: false },
+      { metadata: undefined, manual: false },
+    ])('preserves event approval and notification for $metadata', async ({ metadata, manual }) => {
+      setSessionPermissionMode(db, 'ses_root', 'auto', serverId)
+      const client = createFakeSessionPermissionClient({ parents: { ses_root: null, ses_child: 'ses_root' } })
+      const service = createMultiServerService(db, { local: client, srv_remote: client }, new SettingsService(db))
+
+      for (const sessionId of ['ses_root', 'ses_child']) {
+        const event = permissionAskedEvent(sessionId, `perm-${sessionId}`, metadata)
+        await service.handleEvent(DIRECTORY, event, serverId)
+        await expect(service.suppressesPermissionNotification(event, sessionId, serverId)).resolves.toBe(!manual)
+      }
+
+      expect(client.replyPermission).toHaveBeenCalledTimes(manual ? 0 : 2)
+    })
+
+    it.each(['switch', 'default', 'reconnect'] as const)(
+      'keeps required and malformed pending requests manual during %s through the actual SDK adapter',
+      async (entry) => {
+        const requests = [
+          { id: 'perm-required', sessionID: 'ses_root', metadata: { required: true } },
+          { id: 'perm-child-required', sessionID: 'ses_child', metadata: { required: true } },
+          { id: 'perm-malformed', sessionID: 'ses_root', metadata: { required: 'false' } },
+          { id: 'perm-null', sessionID: 'ses_root', metadata: null },
+          { id: 'perm-optional', sessionID: 'ses_root', metadata: { required: false } },
+          { id: 'perm-legacy', sessionID: 'ses_child' },
+          { id: 'perm-other', sessionID: 'ses_other' },
+        ].map(request => ({ ...request, action: 'shell', resources: ['ls'] }))
+        const replies: unknown[] = []
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : input.toString())
+          if (url.pathname === '/api/permission/request') {
+            expect(url.searchParams.get('location[directory]')).toBe(DIRECTORY)
+            return Response.json({ location: { directory: DIRECTORY }, data: requests })
+          }
+          if (url.pathname === '/api/session/active') {
+            return Response.json({ data: { ses_root: { type: 'running' } } })
+          }
+          if (url.pathname === '/api/session/ses_root' || url.pathname === '/api/session/ses_child' || url.pathname === '/api/session/ses_other') {
+            return Response.json({ data: {
+              id: url.pathname.split('/').pop(),
+              parentID: url.pathname.endsWith('ses_child') ? 'ses_root' : null,
+              location: { directory: DIRECTORY },
+            } })
+          }
+          const replyPath = /^\/api\/session\/([^/]+)\/permission\/([^/]+)\/reply$/.exec(url.pathname)
+          if (replyPath) {
+            replies.push({
+              sessionID: replyPath[1],
+              requestID: replyPath[2],
+              ...JSON.parse(String(init?.body)),
+            })
+            return new Response(null, { status: 204 })
+          }
+          throw new Error(`Unexpected SDK request: ${url.pathname}`)
+        })
+        const client = new FetchOpenCodeClient({
+          baseUrl: 'http://permission-test.invalid',
+          basicAuth: null,
+          defaultDirectory: false,
+          fetchFn: globalThis.fetch,
+        })
+        const settings = new SettingsService(db)
+        const service = createMultiServerService(db, { local: client, srv_remote: client }, settings)
+
+        const decoded = await client.api.permission.request.list({ location: { directory: DIRECTORY } })
+        expect(decoded.data).toEqual(requests)
+        if (entry === 'switch') await service.setMode('ses_root', 'auto', DIRECTORY, serverId)
+        if (entry === 'default') {
+          settings.updateSettings({ sessionDefaults: { permissionMode: 'auto' } })
+          await service.applyDefaultMode('ses_root', DIRECTORY, serverId)
+        }
+        if (entry === 'reconnect') {
+          setSessionPermissionMode(db, 'ses_root', 'auto', serverId)
+          await service.acceptPendingRequestsForActiveSessions(serverId)
+        }
+
+        expect(replies).toEqual([
+          { sessionID: 'ses_root', requestID: 'perm-optional', decision: 'once' },
+          { sessionID: 'ses_child', requestID: 'perm-legacy', decision: 'once' },
+        ])
+      },
+    )
   })
 
   it('leaves an ask session permission request unanswered', async () => {

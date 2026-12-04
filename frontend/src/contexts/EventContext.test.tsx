@@ -719,9 +719,10 @@ describe('EventProvider permissions and forms', () => {
     })
   })
 
-  it('retains genuinely pending actions on an upstream resync', async () => {
+  it.each([undefined, { required: true }])('retains genuinely pending actions with metadata %j on an upstream resync', async (metadata) => {
+    const request = { ...pendingPermission, metadata }
     mocks.listRepos.mockResolvedValue([{ id: 123, fullPath: '/repo' }])
-    mocks.listPendingPermissions.mockResolvedValue([pendingPermission])
+    mocks.listPendingPermissions.mockResolvedValue([request])
     mocks.listPendingForms.mockResolvedValue([pendingForm])
 
     render(<Harness />, { wrapper: createWrapper() })
@@ -738,7 +739,7 @@ describe('EventProvider permissions and forms', () => {
     act(() => {
       onEvent({
         type: 'permission.asked',
-        data: pendingPermission,
+        data: request,
         directory: '/repo',
       })
       onEvent({
@@ -761,6 +762,7 @@ describe('EventProvider permissions and forms', () => {
       expect(screen.getByTestId('permission-count')).toHaveTextContent('1')
       expect(screen.getByTestId('count')).toHaveTextContent('1')
     })
+    expect(mocks.replyPermission).not.toHaveBeenCalled()
   })
 
   it('reconciles tracked worktree session directories on an upstream resync', async () => {

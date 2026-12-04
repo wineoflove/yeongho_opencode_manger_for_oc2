@@ -118,6 +118,25 @@ describe('PermissionRequestDialog', () => {
     expect(screen.queryByText(/This will always allow/)).not.toBeInTheDocument()
   })
 
+  it.each([
+    { label: 'Allow Once', decision: 'once' },
+    { label: 'Deny', decision: 'reject' },
+  ])('keeps required requests pending until the user selects $label', async ({ label, decision }) => {
+    const onRespond = vi.fn().mockResolvedValue(undefined)
+    render(
+      <PermissionRequestDialog
+        permission={{ ...permission, metadata: { required: true }, save: undefined }}
+        pendingCount={1}
+        onRespond={onRespond}
+      />,
+    )
+
+    expect(screen.queryByRole('button', { name: 'Allow Always' })).not.toBeInTheDocument()
+    expect(onRespond).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: label }))
+    expect(onRespond).toHaveBeenCalledWith('perm-1', 'session-1', decision, undefined)
+  })
+
   it('renders an open session control that triggers the handler', async () => {
     const onOpenSession = vi.fn()
     render(

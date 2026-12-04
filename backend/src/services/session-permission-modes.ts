@@ -25,6 +25,13 @@ export interface SessionClientProvider {
 
 export type SessionClientSource = OpenCodeClient | SessionClientProvider
 
+function requiresManualApproval(request: Pick<PermissionRequest, 'metadata'>): boolean {
+  const metadata: unknown = request.metadata
+  if (metadata === undefined) return false
+  if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) return true
+  return 'required' in metadata && metadata.required !== false
+}
+
 function isClientProvider(source: SessionClientSource): source is SessionClientProvider {
   return typeof (source as SessionClientProvider).getClient === 'function'
 }
@@ -75,8 +82,7 @@ export class SessionPermissionModeService {
         return
       }
       case 'permission.asked': {
-        const { sessionID, id } = event.data
-        await this.autoAcceptRequest(sessionID, id, serverId)
+        await this.autoAcceptRequest(event.data, serverId)
         return
       }
       case 'session.deleted': {
@@ -191,7 +197,7 @@ export class SessionPermissionModeService {
     sessionId: string | undefined,
     serverId: string = LOCAL_OPENCODE_SERVER_ID,
   ): Promise<boolean> {
-    if (event.type !== 'permission.asked' || !sessionId) {
+    if (event.type !== 'permission.asked' || !sessionId || requiresManualApproval(event.data)) {
       return false
     }
     return (await this.getEffectiveMode(sessionId, serverId)).mode === 'auto'
@@ -245,7 +251,7 @@ export class SessionPermissionModeService {
     }
 
     for (const request of requests) {
-      await this.autoAcceptRequest(request.sessionID, request.id, serverId, expectedRootSessionId)
+      await this.autoAcceptRequest(request, serverId, expectedRootSessionId)
     }
   }
 
@@ -260,11 +266,12 @@ export class SessionPermissionModeService {
   }
 
   private async autoAcceptRequest(
-    sessionID: string,
-    requestID: string,
+    request: Pick<PermissionRequest, 'id' | 'sessionID' | 'metadata'>,
     serverId: string,
     expectedRootSessionId?: string,
   ): Promise<void> {
+    if (requiresManualApproval(request)) return
+    const { sessionID, id: requestID } = request
     const rootSessionId = await this.resolveRootSessionIdOrNull(sessionID, serverId)
     if (!rootSessionId) {
       return

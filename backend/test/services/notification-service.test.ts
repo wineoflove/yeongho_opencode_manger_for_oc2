@@ -6,6 +6,10 @@ import { createRepo } from '../../src/db/queries'
 import { createScheduleRun, updateScheduleRunMetadata } from '../../src/db/schedules'
 import { NotificationService, type NotificationServerRegistry } from '../../src/services/notification'
 import { SettingsService } from '../../src/services/settings'
+import { setSessionPermissionMode } from '../../src/db/session-permission-modes'
+import { SessionPermissionModeService } from '../../src/services/session-permission-modes'
+import { SessionAncestry } from '../../src/services/session-ancestry'
+import { createFakeSessionPermissionClient } from '../helpers/fake-session-permission-client'
 import { sseAggregator, type SSEEvent } from '../../src/services/sse-aggregator'
 import type { PushNotificationPayload } from '@opencode-manager/shared/types'
 import type { SessionGoal } from '@opencode-manager/shared/schemas'
@@ -184,6 +188,33 @@ describe('NotificationService.handleSSEEvent session routing', () => {
     await service.handleSSEEvent(DIRECTORY, permissionAskedEvent('ses_perm'))
 
     expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { required: true, notifications: 1 },
+    { required: 'false', notifications: 1 },
+    { required: false, notifications: 0 },
+  ])('preserves auto-session notification delivery for required=$required', async ({ required, notifications }) => {
+    const db = new Database(':memory:')
+    try {
+      const service = createService(db)
+      const client = createFakeSessionPermissionClient()
+      const modes = new SessionPermissionModeService(db, client, new SettingsService(db), new SessionAncestry(client))
+      setSessionPermissionMode(db, 'ses_perm', 'auto')
+      service.addEventSuppressor((event, sessionId, serverId) =>
+        modes.suppressesPermissionNotification(event, sessionId, serverId),
+      )
+      const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
+      const event = permissionAskedEvent('ses_perm')
+      if (event.type !== 'permission.asked') throw new Error('Expected permission event')
+      event.data.metadata = { required }
+
+      await service.handleSSEEvent(DIRECTORY, event)
+
+      expect(send).toHaveBeenCalledTimes(notifications)
+    } finally {
+      db.close()
+    }
   })
 })
 
