@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { useSyncExternalStore } from 'react'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { userEvent } from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { PromptInput } from './PromptInput'
 import { useComposerDraftStore } from '@/stores/composerDraftStore'
@@ -235,6 +236,32 @@ describe('PromptInput composer layout', () => {
       await waitFor(() => expect(promptInput()).toHaveValue(''))
       const [variables] = mocks.useSendPrompt.mock.calls[0] as [{ text: string }]
       expect(variables.text).toBe('row send')
+    })
+
+    it.each([
+      ['Ctrl+Enter', 'first line'],
+      ['Send button', 'unmatched /command'],
+    ])('keeps mobile Enter as a newline and sends using %s', async (method, firstLine) => {
+      mocks.useMobile.mockReturnValue(true)
+      const user = userEvent.setup()
+      renderComponent()
+
+      const input = promptInput()
+      await user.type(input, `${firstLine}{Enter}second line`)
+
+      expect(input).toHaveAttribute('enterkeyhint', 'enter')
+      expect(input).toHaveValue(`${firstLine}\nsecond line`)
+      expect(input).toHaveFocus()
+      expect(mocks.useSendPrompt).not.toHaveBeenCalled()
+
+      if (method === 'Ctrl+Enter') {
+        await user.keyboard('{Control>}{Enter}{/Control}')
+      } else {
+        await user.click(screen.getByTitle('Send'))
+      }
+
+      await waitFor(() => expect(mocks.useSendPrompt).toHaveBeenCalledTimes(1))
+      expect(mocks.useSendPrompt).toHaveBeenCalledWith(expect.objectContaining({ text: `${firstLine}\nsecond line` }))
     })
 
     it('queues from the row button while a response streams', () => {

@@ -1,6 +1,7 @@
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useSettings } from '@/hooks/useSettings'
+import { isMobileViewport } from '@/hooks/useMobile'
 import type { KeyboardShortcutAction } from '@/api/types/settings'
 import { findShortcutAction, formatShortcutEvent, hasCommandModifier, resolveShortcutBindings } from '@/lib/keyboardShortcuts'
 import { isPromptInput, isTextEntryElement } from '@/lib/domTargets'
@@ -33,9 +34,9 @@ function typesCharacter(shortcut: string): boolean {
 /**
  * Whether a direct shortcut may run for this focus target. Prompt-only actions (agent cycling, prompt clearing) run only
  * from the prompt and never on a key that types a character. `submit` runs only from the prompt, so a submit bound to
- * plain Enter sends the prompt without hijacking Enter on buttons or other fields. Half-page scrolling runs only from the
- * prompt or a non-text target, so it never hijacks Ctrl+U/Ctrl+D inside another text field. `abort` runs from the prompt
- * or with no text field focused; other text inputs only accept modified shortcuts.
+ * plain Enter sends from the desktop prompt without hijacking Enter on buttons or other fields. Half-page scrolling runs
+ * only from the prompt or a non-text target, so it never hijacks Ctrl+U/Ctrl+D inside another text field. `abort` runs
+ * from the prompt or with no text field focused; other text inputs only accept modified shortcuts.
  */
 function isDirectActionAllowed(action: string, shortcut: string, target: HTMLElement): boolean {
   if (PROMPT_ONLY_DIRECT_ACTIONS.has(action)) return isPromptInput(target) && !typesCharacter(shortcut)
@@ -86,8 +87,9 @@ export function KeyboardShortcutsProvider({ children }: { children: ReactNode })
     }, LEADER_TIMEOUT)
   }, [])
 
-  const runAction = useCallback((action: string | undefined, e: KeyboardEvent): boolean => {
+  const runAction = useCallback((action: string | undefined, e: KeyboardEvent, shortcut: string): boolean => {
     if (!action) return false
+    if (action === 'submit' && shortcut === 'Return' && e.target instanceof Element && isPromptInput(e.target) && isMobileViewport()) return false
     if (action === 'abort' && hasOpenOverlay()) return false
     const handler = findHandler(registryRef.current, action)
     if (!handler) return false
@@ -109,7 +111,7 @@ export function KeyboardShortcutsProvider({ children }: { children: ReactNode })
 
       if (leaderActiveRef.current) {
         setLeader(false)
-        return runAction(findShortcutAction(bindings, shortcut, false), e)
+        return runAction(findShortcutAction(bindings, shortcut, false), e, shortcut)
       }
 
       if (shortcut === bindings.leaderKey && (!isTextEntryElement(target) || hasCommandModifier(shortcut))) {
@@ -122,7 +124,7 @@ export function KeyboardShortcutsProvider({ children }: { children: ReactNode })
       if (!directAction) return false
       if (isTerminalTarget(e.target) && directAction !== 'toggleTerminal') return false
       if (!isDirectActionAllowed(directAction, shortcut, target)) return false
-      return runAction(directAction, e)
+      return runAction(directAction, e, shortcut)
     }
 
     const handleTerminalKeyDown = (e: KeyboardEvent) => {

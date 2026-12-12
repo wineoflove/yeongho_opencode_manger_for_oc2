@@ -99,24 +99,26 @@ describe('KeyboardShortcutsProvider', () => {
     expect(abort).toHaveBeenCalledTimes(1)
   })
 
-  it('submits from the prompt on plain Enter when submit is bound to Enter, leaving Enter alone elsewhere', () => {
+  it.each([1024, 390])('honors a plain Enter submit binding only on desktop (%ipx)', (width) => {
     const original = preferences.keyboardShortcuts
     preferences.keyboardShortcuts = { ...original, submit: 'Return' }
+    vi.stubGlobal('innerWidth', width)
     try {
       const submit = vi.fn()
       renderProvider(<ActionLayer actions={{ submit }} />)
       const prompt = mountElement('textarea', { 'data-prompt-input': '' })
       const button = mountElement('button')
 
-      expect(pressKey(prompt, { key: 'Enter' }).defaultPrevented).toBe(true)
-      expect(submit).toHaveBeenCalledTimes(1)
+      const isDesktop = width === 1024
+      expect(pressKey(prompt, { key: 'Enter' }).defaultPrevented).toBe(isDesktop)
 
       expect(pressKey(prompt, { key: 'Enter', shiftKey: true }).defaultPrevented).toBe(false)
       expect(pressKey(prompt, { key: 'Enter', isComposing: true }).defaultPrevented).toBe(false)
       expect(pressKey(button, { key: 'Enter' }).defaultPrevented).toBe(false)
       expect(pressKey(document.body, { key: 'Enter' }).defaultPrevented).toBe(false)
-      expect(submit).toHaveBeenCalledTimes(1)
+      expect(submit).toHaveBeenCalledTimes(isDesktop ? 1 : 0)
     } finally {
+      vi.unstubAllGlobals()
       preferences.keyboardShortcuts = original
     }
   })

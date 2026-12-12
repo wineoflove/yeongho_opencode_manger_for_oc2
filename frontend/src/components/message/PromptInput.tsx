@@ -719,6 +719,11 @@ if (isIOS && isSecureContext && navigator.clipboard && navigator.clipboard.read)
       return
     }
 
+    const isEnter = e.key === 'Enter'
+    if (isEnter && e.nativeEvent.isComposing) return
+
+    const hasSubmitModifier = e.metaKey || e.ctrlKey
+    const selectsSuggestion = isEnter && !(isMobile && hasSubmitModifier)
     const suggestionStep = isMobile ? -1 : 1
 
     if (showMentionSuggestions && mentionSuggestions.length > 0) {
@@ -740,7 +745,7 @@ if (isIOS && isSecureContext && navigator.clipboard && navigator.clipboard.read)
         return
       }
       
-      if (e.key === 'Enter') {
+      if (selectsSuggestion) {
         e.preventDefault()
         const selectedMention = mentionSuggestions[selectedMentionIndex]
         if (selectedMention) {
@@ -771,7 +776,7 @@ if (isIOS && isSecureContext && navigator.clipboard && navigator.clipboard.read)
         return
       }
       
-      if (e.key === 'Enter') {
+      if (selectsSuggestion && commandSuggestions.length > 0) {
         e.preventDefault()
         const selectedCommand = commandSuggestions[selectedCommandIndex]
         if (selectedCommand) {
@@ -789,7 +794,7 @@ if (isIOS && isSecureContext && navigator.clipboard && navigator.clipboard.read)
       }
     }
     
-    if (e.key === 'Enter' && !e.nativeEvent.isComposing && (e.metaKey || e.ctrlKey || (!e.shiftKey && (isMobile || isExactCommandPrompt(prompt))))) {
+    if (isEnter && (hasSubmitModifier || (!isMobile && !e.shiftKey && isExactCommandPrompt(prompt)))) {
       e.preventDefault()
       if (isMobile) {
         textareaRef.current?.blur()
@@ -1217,6 +1222,7 @@ return (
         <textarea
           ref={textareaRef}
           data-prompt-input
+          enterKeyHint="enter"
           value={prompt}
           onChange={handleInput}
           onFocus={handlePromptFocus}

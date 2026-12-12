@@ -380,6 +380,19 @@ describe('PromptInput command submission', () => {
     await waitFor(() => expect(defaultProps.commandActions.askSideQuestion).toHaveBeenCalledWith('first line\nsecond line'))
   })
 
+  it('uses Ctrl+Enter instead of plain Enter for a known command on mobile', async () => {
+    mocks.useMobile.mockReturnValue(true)
+    renderComponent()
+
+    const input = await screen.findByPlaceholderText('Send a message...')
+    fireEvent.change(input, { target: { value: '/btw hi' } })
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(true)
+    expect(defaultProps.commandActions.askSideQuestion).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(defaultProps.commandActions.askSideQuestion).toHaveBeenCalledWith('hi'))
+  })
+
   it('does not submit a known command on Shift+Enter', async () => {
     renderComponent()
 
