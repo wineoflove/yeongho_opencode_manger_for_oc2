@@ -653,7 +653,7 @@ ls $W/.config/opencode $W/repos/assistant/.opencode/agents
 "apiKey": "{file:<HOME>/apps/ocm-v2-staging/cliproxy/package/keys/ingress.key}"
 ```
 
-전역 모델은 `openai/gpt-6.1-sol`입니다. MCP 8개(`ref`, `context7`, `markitdown`, `playwright`, `firecrawl`, `codegraph`, `claude-artifacts`, `websearch`)와 TypeScript LSP도 같은 파일에 정의되어 있습니다. 키 값은 파일에 직접 쓰지 않고 `{file:…}`로만 참조합니다.
+전역 모델은 `openai/gpt-6.1-sol`입니다. MCP 7개(`ref`, `context7`, `markitdown`, `firecrawl`, `codegraph`, `claude-artifacts`, `websearch`)와 TypeScript LSP도 같은 파일에 정의되어 있습니다. `playwright`는 등록만 유지하고 비활성화합니다. 키 값은 파일에 직접 쓰지 않고 `{file:…}`로만 참조합니다.
 
 ### 4.7 전용 브랜치 첫 커밋
 
@@ -909,7 +909,7 @@ $U/.codegraph/current/bin/codegraph version      # $CODEGRAPH_VERSION
 
 소스(`$T/claude-artifacts-mcp`)와 전역 MCP 등록이 번들로 복원됩니다. Node.js 22 이상이 필요하며, 이 MCP의 로컬 ZIP·HTML 가져오기에는 `npm install`, API 키, Claude Code 로그인이 필요 없습니다.
 
-Manager를 띄운 뒤 `claude-artifacts`의 `status`를 호출합니다. Claude Artifacts에서 내보낸 테스트 ZIP·HTML을 `~/Downloads`에 둔 뒤 `artifact_import`로 가져올 수 있습니다. 기존 설치를 전환하거나 이전 MCP 등록이 남아 있다면 [도구 업데이트 가이드 10절](oc2-mac-tool-updates.md#10-claude-artifacts-mcp-전환)을 따릅니다. 이 MCP는 디자인 생성·수정을 자동 실행하지 않습니다.
+Manager를 띄운 뒤 `claude-artifacts`의 `status`를 호출합니다. Claude Artifacts에서 내보낸 테스트 ZIP·HTML을 `~/Downloads`에 둔 뒤 `artifact_import`로 가져올 수 있습니다. 기존 설치를 전환하거나 이전 MCP 등록이 남아 있다면 [도구 업데이트 가이드 10절](oc2-mac-tool-updates.md#10-claude-artifacts-mcp-전환)을 따릅니다. 새 Mac 번들은 가져오기 모드로 시작합니다. Claude Code 로그인과 전용 작업 폴더 승인이 필요한 선택 생성 기능은 [MCP README](../deploy/new-mac/claude-artifacts-mcp/README.md)를 따릅니다.
 
 ### 7.5 ref, websearch
 

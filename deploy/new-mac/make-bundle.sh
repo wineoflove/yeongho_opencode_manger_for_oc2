@@ -60,13 +60,20 @@ cfg_path = os.path.join(home, os.path.relpath(f"{W}/.config/opencode/opencode.js
 text = open(cfg_path).read().replace(os.environ["PROXY_NOW"], f"{S}/cliproxy/package")
 cfg = json.loads(text)
 servers = cfg["mcp"]["servers"]
-expected_artifacts = ["/usr/bin/env", f"HOME={U}", "/opt/homebrew/bin/node",
-                      f"{W}/.opencode/tooling/claude-artifacts-mcp/server.mjs"]
+tooling = f"{W}/.opencode/tooling"
+bundled_artifacts = os.path.join(home, os.path.relpath(tooling, U), "claude-artifacts-mcp")
+with open(os.path.join(bundled_artifacts, "package.json")) as package:
+    bundled_version = json.load(package)["version"]
+command_prefix = ["/usr/bin/env", f"HOME={U}", "/opt/homebrew/bin/node"]
+expected_artifacts = command_prefix + [f"{tooling}/claude-artifacts-mcp/server.mjs"]
+versioned_artifacts = command_prefix + [f"{tooling}/claude-artifacts-mcp-{bundled_version}/server.mjs"]
 artifacts = servers.get("claude-artifacts", {})
 if ("claude-design" in servers or "claude-design" in cfg["mcp"] or
         artifacts.get("type") != "local" or artifacts.get("protocol") != "legacy" or
-        artifacts.get("disabled") or artifacts.get("command") != expected_artifacts):
+        artifacts.get("disabled") or artifacts.get("command") not in (expected_artifacts, versioned_artifacts)):
     sys.exit("Claude Artifacts MCP does not match the install baseline")
+artifacts["command"] = expected_artifacts
+artifacts["environment"] = {"NODE_OPTIONS": ""}
 codegraph = servers["codegraph"]
 codegraph["command"] = [f"{U}/.codegraph/current/bin/codegraph", "serve", "--mcp"]
 codegraph["environment"]["CODEGRAPH_INSTALL_DIR"] = f"{U}/.codegraph"

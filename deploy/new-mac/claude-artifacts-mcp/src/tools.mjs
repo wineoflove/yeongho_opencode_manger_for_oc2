@@ -2,6 +2,7 @@ import { isAbsolute } from 'node:path'
 import { exportConfig, importArtifact, resolveContent } from './exports.mjs'
 import { collectTokens } from './tokens.mjs'
 import { ToolError } from './tool-error.mjs'
+import { createDesignRunner } from './runner.mjs'
 
 const DOCS = 'https://code.claude.com/docs/en/artifacts'
 const GALLERY = 'https://claude.ai/code/artifacts'
@@ -68,15 +69,17 @@ function tool(name, description, properties, required, annotations, handler) {
   }
 }
 
-export function createTools(config = exportConfig()) {
+export function createTools(config = exportConfig(), runner = process.env.CLAUDE_ARTIFACTS_ENABLE_GENERATION === '1' ? createDesignRunner() : null) {
   const { importRoots, bundlesRoot } = config
   if (![bundlesRoot, ...importRoots].every(isAbsolute)) throw new ToolError('Import and bundle directories must be absolute paths.')
   return [
     tool('status', 'Show local export configuration and supported Claude Artifacts workflows. Does not check a Claude account.',
       {}, [], readOnly, () => json({
         service: 'claude-artifacts',
-        providerConnection: 'not used',
-        cloudActions: 'interactive-user-action-required',
+        providerConnection: runner ? 'Claude Code subscription login (not checked)' : 'not used',
+        cloudActions: runner ? 'background-design-generation-configured' : 'interactive-user-action-required',
+        ...(runner && { generationMode: 'start-then-status' }),
+        ...(runner && { runnerDirectory: runner.root }),
         exportFormats: ['zip', 'html'],
         importRoots, bundlesRoot, docs: DOCS,
       })),
@@ -90,6 +93,15 @@ export function createTools(config = exportConfig()) {
         const directory = await resolveContent(bundlesRoot, bundleId)
         return json({ bundleId, directory, ...(await collectTokens(directory)) })
       }),
+    ...(runner ? [
+      tool('artifact_generate', 'Start an editable Claude Design Artifact in the background using the existing Claude Code login. Only for an explicitly requested design. Sends the brief to Anthropic and returns a jobId, not a completed artifact. Use artifact_job_status with the same ID; never launch twice for the same request after an uncertain result.',
+        { brief: str('The user-approved visual requirements. No secrets or private repository contents.') }, ['brief'],
+        { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+        async (args, ctx) => json(await runner.generate(requiredString(args, 'brief', 8000), ctx))),
+      tool('artifact_job_status', 'Check an existing Claude Design job once without stopping it. A published result includes a verified link and local files. Save the jobId to resume the check later; never restart a working or unconfirmed job.',
+        { jobId: str('Exact jobId returned by artifact_generate.') }, ['jobId'],
+        readOnly, async (args, ctx) => json(await runner.status(requiredString(args, 'jobId', 43), ctx))),
+    ] : []),
     tool('artifact_workflow', 'Prepare a manual handoff to interactive Claude Code. Does not run Claude Code, send a prompt, or change any artifact.',
       {
         action: { type: 'string', enum: ['create', 'revise', 'browse', 'sync_design_system'] },

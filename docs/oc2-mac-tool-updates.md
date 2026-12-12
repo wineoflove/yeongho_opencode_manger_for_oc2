@@ -333,7 +333,7 @@ git --git-dir=$G --work-tree=$W status --short -- .config/opencode/skills    # �
 
 ## 10. Claude Artifacts MCP 전환
 
-Anthropic의 [독립형 Claude Design](https://support.claude.com/en/articles/17440474-move-from-standalone-claude-design-to-claude)은 2026-12-14에 닫힙니다. 보관할 디자인은 Claude로 이전하거나 ZIP을 내려받으세요. 기존 채팅·댓글은 이전되지 않습니다. 새 로컬 MCP는 기존 서버나 구독 토큰을 사용하지 않고 **Claude에서 내려받은 ZIP·HTML만** 가져옵니다.
+독립형 Claude Design 대신 Claude Artifacts를 사용합니다. 보관할 기존 디자인은 [Anthropic 이전 안내](https://support.claude.com/en/articles/17440474-move-from-standalone-claude-design-to-claude)에 따라 이전하거나 ZIP으로 내려받으세요. 새 로컬 MCP는 독립형 Design 서버에 연결하지 않습니다. ZIP·HTML 가져오기에는 로그인이 필요 없고, 선택 생성 기능은 해당 Mac의 Claude Code 로그인을 사용합니다.
 
 ### 10.1 소스 설치
 
@@ -389,3 +389,5 @@ Anthropic의 [독립형 Claude Design](https://support.claude.com/en/articles/17
 4. 저장한 뒤 대상 프로젝트의 MCP 목록에서 `claude-artifacts`가 `connected`이고 `claude-design`이 없는지 확인합니다. 실제 `status`를 호출하고, `~/Downloads`에 있는 테스트용 ZIP·HTML로 `artifact_import`와 `bundle_tokens`를 확인합니다. 목록이 그대로라면 설정 파일과 프로젝트별 덮어쓰기를 먼저 확인하고, 실행 중인 작업을 중단하거나 서버를 강제로 재시작하지 않습니다.
 
 **롤백:** 새 등록에 문제가 있으면 이번에 바꾼 항목만 되돌립니다. 기존 `$T/claude-design-mcp` 코드, 번들, 로그인은 설치 과정에서 삭제하지 않습니다. 독립형 서비스가 닫힌 뒤에는 이전 등록을 복원해도 서비스가 돌아오지 않습니다.
+
+새 Mac의 생성 기능은 기본으로 꺼져 있습니다. [MCP README](../deploy/new-mac/claude-artifacts-mcp/README.md)대로 기기에서 준비한 경우에만 `artifact_generate`를 사용합니다. 반환된 `jobId`를 보관하고 `artifact_job_status`로 확인하며, 진행 중이거나 게시 결과가 불명확하면 중복 요청하지 않습니다.
