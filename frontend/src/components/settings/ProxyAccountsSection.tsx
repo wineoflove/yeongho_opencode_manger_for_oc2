@@ -8,10 +8,15 @@ import type { ClaudeProxyState } from '@/hooks/useClaudeProxy'
 import { t } from '@/i18n/translate'
 import { cn } from '@/lib/utils'
 import { ProxyAccountCard } from './ProxyAccountCard'
-import { ProxyAddAccountDialog } from './ProxyAddAccountDialog'
+import { ProxyAccountLoginDialog } from './ProxyAccountLoginDialog'
 import { PROXY_PROVIDERS, PROXY_PROVIDER_NAMES, proxyErrorMessage } from './proxyAccountMessages'
 
 const gridClassName = 'grid gap-4 @min-[720px]:grid-cols-2'
+
+type AccountLogin = {
+  readonly provider: ClaudeProxyProvider
+  readonly target?: { readonly id: string; readonly name: string }
+}
 
 function SectionAlert({ message }: { readonly message: string }) {
   return (
@@ -43,11 +48,11 @@ function LoadingCards() {
 
 /**
  * The CLIProxy accounts that serve Claude and OpenAI requests in rotation, one card per provider,
- * with the dialog that adds an account.
+ * with the shared dialog for adding an account or signing in again.
  */
 export function ProxyAccountsSection({ proxy }: { readonly proxy: ClaudeProxyState }) {
   const titleId = useId()
-  const [adding, setAdding] = useState<ClaudeProxyProvider | null>(null)
+  const [login, setLogin] = useState<AccountLogin | null>(null)
   const { ownership, status, accounts } = proxy
   const loaded = accounts.data
   const refreshing = status.isFetching || accounts.isFetching
@@ -97,13 +102,14 @@ export function ProxyAccountsSection({ proxy }: { readonly proxy: ClaudeProxySta
                 key={provider}
                 provider={provider}
                 accounts={loaded.accounts.filter((account) => account.provider === provider)}
-                onAdd={() => setAdding(provider)}
+                onAdd={() => setLogin({ provider })}
+                onRelogin={(id, name) => setLogin({ provider, target: { id, name } })}
               />
             ))}
           </div>
         </>
       )}
-      {adding && <ProxyAddAccountDialog provider={adding} onClose={() => setAdding(null)} />}
+      {login && <ProxyAccountLoginDialog {...login} onClose={() => setLogin(null)} />}
     </section>
   )
 }

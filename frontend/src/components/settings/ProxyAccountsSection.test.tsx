@@ -28,6 +28,8 @@ function account(fields: Pick<ClaudeProxyAccount, 'id' | 'label'> & Partial<Clau
     provider: 'claude',
     enabled: true,
     available: true,
+    needsSignIn: false,
+    canRelogin: false,
     successCount: 4,
     failureCount: 1,
     lastRefreshedAt: null,
@@ -225,5 +227,26 @@ describe('ProxyAccountsSection', () => {
     await user.click(within(openai).getByRole('button', { name: 'Add account' }))
 
     expect(await screen.findByRole('dialog', { name: 'Add OpenAI account' })).toBeInTheDocument()
+  })
+
+  it('shows the required sign-in and opens the selected account without changing the rotation', async () => {
+    serverAccounts = [
+      account({ id: WORK, label: 'work@example.com', needsSignIn: true, canRelogin: true, available: false }),
+      account({ id: HOME, label: 'home@example.com' }),
+    ]
+    const user = renderSection()
+    const rowAction = await screen.findByRole('button', { name: 'Sign in again: work@example.com' })
+    expect(screen.getByText('Sign-in required')).toBeInTheDocument()
+    expect(screen.getByText('1/2 available')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sign in again: home@example.com' })).not.toBeInTheDocument()
+    await user.click(rowAction)
+    expect(await screen.findByRole('dialog', { name: 'Sign in again to Claude' })).toHaveAccessibleDescription(
+      /Sign in as work@example.com/,
+    )
+    expect(claudeProxyApi.startLogin).not.toHaveBeenCalled()
+    expect(claudeProxyApi.setAccountEnabled).not.toHaveBeenCalled()
+    expect(claudeProxyApi.deleteAccount).not.toHaveBeenCalled()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(rowAction).toHaveFocus())
   })
 })

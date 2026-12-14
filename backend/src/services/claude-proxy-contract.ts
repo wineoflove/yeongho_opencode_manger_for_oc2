@@ -5,7 +5,7 @@ export const proxyProviderSchema = z.enum(["claude", "openai"]);
 export type ProxyProvider = z.infer<typeof proxyProviderSchema>;
 export const proxyAccountIdSchema = z.string().regex(/^[a-f0-9]{16}$/);
 export const proxyLoginSchema = z
-  .object({ provider: proxyProviderSchema })
+  .object({ provider: proxyProviderSchema, accountId: proxyAccountIdSchema.optional() })
   .strict();
 export const proxyCompleteSchema = proxyLoginSchema
   .extend({ state: z.string().min(1), redirectUrl: z.string().min(1) })
@@ -16,8 +16,16 @@ export const proxyAuthUrlSchema = proxyOkSchema.extend({
   url: z.string().url(),
   state: z.string().min(1),
 });
+export const proxyReloginUrlSchema = proxyAuthUrlSchema.extend({
+  target_auth_id: z.string().min(1),
+});
 export const proxyAuthStatusSchema = z.object({
   status: z.enum(["ok", "wait", "error"]),
+  error: z.string().optional(),
+  auth_id: z.string().optional(),
+  saved: z.boolean().optional(),
+  adopted: z.boolean().optional(),
+  requires_sign_in: z.boolean().optional(),
 });
 export const credentialListSchema = z.object({
   observed_at: z.string().datetime({ offset: true }),
@@ -25,8 +33,11 @@ export const credentialListSchema = z.object({
   files: z.array(
     z.object({
       auth_index: proxyAccountIdSchema,
+      id: z.string().min(1).optional(),
       provider: z.string(),
       name: z.string().min(1),
+      source: z.string().optional(),
+      account_type: z.string().optional(),
       email: z.string().optional(),
       label: z.string().optional(),
       disabled: z.boolean(),
@@ -65,7 +76,10 @@ export class ClaudeProxyError extends Error {
       | "LOGIN_DENIED"
       | "LOGIN_EXPIRED"
       | "LOGIN_FAILED"
-      | "LOGIN_PENDING",
+      | "LOGIN_PENDING"
+      | "RELOGIN_UNSUPPORTED"
+      | "RELOGIN_ACCOUNT_MISMATCH"
+      | "RELOGIN_NOT_CONFIRMED",
   ) {
     super(code);
     this.name = "ClaudeProxyError";
@@ -79,6 +93,9 @@ export class ClaudeProxyError extends Error {
       case "LOGIN_DENIED":
         return 400;
       case "LOGIN_EXPIRED":
+      case "RELOGIN_UNSUPPORTED":
+      case "RELOGIN_ACCOUNT_MISMATCH":
+      case "RELOGIN_NOT_CONFIRMED":
         return 409;
       case "LOGIN_PENDING":
         return 504;

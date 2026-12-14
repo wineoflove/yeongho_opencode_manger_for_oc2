@@ -40,7 +40,7 @@ export async function proxyRequest<T>(
     if (response.status === 401 || response.status === 403)
       throw new ClaudeProxyError("ACCESS_DENIED");
     if (
-      path === "/v0/management/oauth-callback" &&
+      (path === "/v0/management/oauth-callback" || path === "/v8/management/oauth/callback") &&
       [404, 409].includes(response.status)
     )
       throw new ClaudeProxyError("LOGIN_EXPIRED");

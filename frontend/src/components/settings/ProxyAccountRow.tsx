@@ -1,4 +1,4 @@
-import { Trash2 } from 'lucide-react'
+import { LogIn, Trash2 } from 'lucide-react'
 import type { ClaudeProxyAccount } from '@/api/claudeProxy'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
@@ -6,7 +6,7 @@ import { formatMonthDayTime, formatNumber, formatTime } from '@/i18n/format'
 import { msg, t } from '@/i18n/translate'
 import { cn } from '@/lib/utils'
 
-type AccountState = 'available' | 'waiting' | 'off'
+type AccountState = 'available' | 'waiting' | 'signIn' | 'off'
 
 const states: Readonly<Record<AccountState, { readonly label: string; readonly tone: string; readonly dot: string }>> =
   {
@@ -20,6 +20,11 @@ const states: Readonly<Record<AccountState, { readonly label: string; readonly t
       tone: 'bg-warning/10 text-foreground',
       dot: 'bg-warning',
     },
+    signIn: {
+      label: msg('Sign-in required'),
+      tone: 'bg-warning/10 text-foreground',
+      dot: 'bg-warning',
+    },
     off: {
       label: msg('Inactive'),
       tone: 'bg-muted text-muted-foreground',
@@ -29,6 +34,7 @@ const states: Readonly<Record<AccountState, { readonly label: string; readonly t
 
 function accountState(account: ClaudeProxyAccount): AccountState {
   if (!account.enabled) return 'off'
+  if (account.needsSignIn) return 'signIn'
   return account.available ? 'available' : 'waiting'
 }
 
@@ -43,12 +49,17 @@ interface ProxyAccountRowProps {
   readonly busy: boolean
   readonly onCheckedChange: (enabled: boolean) => void
   readonly onDelete: () => void
+  readonly onRelogin: () => void
 }
 
-/** One CLIProxy account with its rotation status, request counts, on/off switch and delete action. */
-export function ProxyAccountRow({ account, name, checked, busy, onCheckedChange, onDelete }: ProxyAccountRowProps) {
+export function ProxyAccountRow({
+  account, name, checked, busy, onCheckedChange, onDelete, onRelogin,
+}: ProxyAccountRowProps) {
   const state = states[accountState(account)]
-  const retryAt = account.enabled && !account.available && account.nextRetryAt ? Date.parse(account.nextRetryAt) : null
+  const retryAt = account.enabled && !account.available && !account.needsSignIn && account.nextRetryAt
+    ? Date.parse(account.nextRetryAt)
+    : null
+  const reloginLabel = t('Sign in again: {name}', { name })
   return (
     <li className="flex items-center gap-3 py-3">
       <div className="min-w-0 flex-1 space-y-1.5">
@@ -80,6 +91,20 @@ export function ProxyAccountRow({ account, name, checked, busy, onCheckedChange,
         aria-label={t('Include {name} in rotation', { name })}
         className="relative after:absolute after:-inset-x-2 after:-inset-y-2.5 after:content-['']"
       />
+      {account.canRelogin && (
+        <Button
+          type="button"
+          variant={account.needsSignIn ? 'outline' : 'ghost'}
+          size="icon"
+          disabled={busy}
+          aria-label={reloginLabel}
+          title={reloginLabel}
+          onClick={onRelogin}
+          className="size-11 shrink-0"
+        >
+          <LogIn aria-hidden="true" />
+        </Button>
+      )}
       <Button
         type="button"
         variant="ghost"
@@ -87,7 +112,7 @@ export function ProxyAccountRow({ account, name, checked, busy, onCheckedChange,
         disabled={busy}
         aria-label={t('Delete {name}', { name })}
         onClick={onDelete}
-        className="size-11 text-destructive hover:bg-destructive/10 hover:text-destructive"
+        className="size-11 shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
       >
         <Trash2 aria-hidden="true" />
       </Button>

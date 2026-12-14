@@ -14,13 +14,14 @@ interface ProxyAccountCardProps {
   readonly provider: ClaudeProxyProvider
   readonly accounts: readonly ClaudeProxyAccount[]
   readonly onAdd: () => void
+  readonly onRelogin: (id: string, name: string) => void
 }
 
 /**
  * The CLIProxy accounts of one provider. Turning off or deleting the provider's last enabled account
  * goes through a confirmation that says its requests will fail.
  */
-export function ProxyAccountCard({ provider, accounts, onAdd }: ProxyAccountCardProps) {
+export function ProxyAccountCard({ provider, accounts, onAdd, onRelogin }: ProxyAccountCardProps) {
   const titleId = useId()
   const providerName = PROXY_PROVIDER_NAMES[provider]
   const update = useClaudeProxyAccountUpdate()
@@ -82,6 +83,7 @@ export function ProxyAccountCard({ provider, accounts, onAdd }: ProxyAccountCard
                   }
                   busy={update.isPending}
                   onCheckedChange={(enabled) => toggle(target(account, name), enabled)}
+                  onRelogin={() => onRelogin(account.id, name)}
                   onDelete={() => setDeleting(target(account, name))}
                 />
               )

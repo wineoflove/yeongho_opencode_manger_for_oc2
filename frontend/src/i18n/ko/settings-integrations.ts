@@ -21,6 +21,8 @@ export const settingsIntegrations: Record<string, string> = {
   'No {provider} accounts are registered yet.': '등록된 {provider} 계정이 없습니다.',
   'Account {number}': '계정 {number}',
   'Temporarily unavailable': '일시 사용 불가',
+  'Sign-in required': '다시 로그인 필요',
+  'Sign in again: {name}': '다시 로그인: {name}',
   Inactive: '비활성',
   'Next retry: {time}': '다음 재시도 {time}',
   '{success} succeeded · {failure} failed': '성공 {success} · 실패 {failure}',
@@ -37,6 +39,22 @@ export const settingsIntegrations: Record<string, string> = {
   'This is the last enabled {provider} account. After it is deleted, {provider} requests fail until you add or enable another account.':
     '사용 중인 마지막 {provider} 계정입니다. 삭제하면 다른 계정을 추가하거나 켤 때까지 {provider} 요청이 실패합니다.',
   'Sign in to {provider}': '{provider}에 로그인',
+  'Sign in again to {provider}': '{provider}에 다시 로그인',
+  'Sign in as {name}. If the browser is signed in to another account, open the link in a private window.':
+    '{name} 계정으로 로그인하세요. 브라우저에 다른 계정이 로그인되어 있다면 시크릿 창에서 링크를 여세요.',
+  'Confirm sign-in': '로그인 확인',
+  'Confirming sign-in…': '로그인 확인 중…',
+  '{name} signed in again': '{name} 계정에 다시 로그인했습니다',
+  'This account no longer exists in CLIProxy. Refresh the account list.':
+    '이 계정은 CLIProxy에 더 이상 없습니다. 계정 목록을 새로 고치세요.',
+  'This credential does not support sign-in. Refresh the account list.':
+    '이 인증 정보는 로그인을 지원하지 않습니다. 계정 목록을 새로 고치세요.',
+  'The sign-in does not match this account. Create a new link and use the account shown above.':
+    '로그인한 계정이 선택한 계정과 다릅니다. 새 링크를 만들어 위에 표시된 계정으로 로그인하세요.',
+  'Could not confirm the new sign-in. Refresh the account list before trying again.':
+    '재로그인 적용을 확인하지 못했습니다. 다시 시도하기 전에 계정 목록을 새로 고치세요.',
+  'Could not sign in again. Create a new link and try again.':
+    '다시 로그인하지 못했습니다. 새 링크를 만들어 다시 시도하세요.',
   'Open sign-in page': '로그인 페이지 열기',
   'Open sign-in page again': '로그인 페이지 다시 열기',
   'Copy link': '링크 복사',

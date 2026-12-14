@@ -36,7 +36,7 @@ export const settingsEnforced: readonly string[] = [
   'src/components/settings/ProxyAccountCard.tsx',
   'src/components/settings/ProxyAccountRow.tsx',
   'src/components/settings/ProxyAccountDialogs.tsx',
-  'src/components/settings/ProxyAddAccountDialog.tsx',
+  'src/components/settings/ProxyAccountLoginDialog.tsx',
   'src/components/settings/proxyAccountMessages.ts',
   'src/components/settings/ClaudeAgentConnection.tsx',
   'src/components/settings/ProviderAccounts.tsx',

@@ -11,6 +11,8 @@ const account = {
   label: 'work@example.com',
   enabled: true,
   available: true,
+  needsSignIn: true,
+  canRelogin: true,
   successCount: 12,
   failureCount: 1,
   lastRefreshedAt: null,
@@ -59,6 +61,22 @@ describe('Claude proxy response boundary', () => {
       state: 'state-1',
       redirectUrl: 'http://localhost:54545/callback?code=one-time',
     })
+  })
+  it('sends the same account index in re-login start and completion', async () => {
+    vi.mocked(fetchWrapper)
+      .mockResolvedValueOnce({
+        provider: 'claude', state: 's', url: 'https://claude.ai/authorize', expiresAt: '2026-11-12T08:10:00Z',
+      })
+      .mockResolvedValueOnce({ status: 'ok' })
+    await claudeProxyApi.startLogin('claude', account.id)
+    await claudeProxyApi.completeLogin({
+      provider: 'claude', accountId: account.id, state: 's', redirectUrl: 'http://localhost/callback?state=s&code=x',
+    })
+    const calls = vi.mocked(fetchWrapper).mock.calls.map(([, options]) => JSON.parse(String(options?.body)))
+    expect(calls).toEqual([
+      { provider: 'claude', accountId: account.id },
+      { provider: 'claude', accountId: account.id, state: 's', redirectUrl: 'http://localhost/callback?state=s&code=x' },
+    ])
   })
   it.each([
     ['PATCH', () => claudeProxyApi.setAccountEnabled('aa47ac1b75dc0765', false), { enabled: false }],

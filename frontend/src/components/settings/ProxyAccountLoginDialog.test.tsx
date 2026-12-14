@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { FetchError } from '@opencode-manager/shared'
 import { claudeProxyApi, type ClaudeProxyLogin } from '@/api/claudeProxy'
 import { showToast } from '@/lib/toast'
-import { ProxyAddAccountDialog } from './ProxyAddAccountDialog'
+import { ProxyAccountLoginDialog } from './ProxyAccountLoginDialog'
 
 vi.mock('@/api/claudeProxy', () => ({
   claudeProxyApi: {
@@ -27,24 +27,26 @@ function signIn(state: string, expiresAt: number): ClaudeProxyLogin {
   }
 }
 
-function renderDialog() {
+const TARGET = { id: 'aa47ac1b75dc0765', name: 'work@example.test' }
+
+function renderDialog(target?: typeof TARGET) {
   const onClose = vi.fn()
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
   const view = render(
     <QueryClientProvider client={client}>
-      <ProxyAddAccountDialog provider="claude" onClose={onClose} />
+      <ProxyAccountLoginDialog provider="claude" target={target} onClose={onClose} />
     </QueryClientProvider>,
   )
   return { client, onClose, unmount: view.unmount }
 }
 
-describe('ProxyAddAccountDialog', () => {
+describe('ProxyAccountLoginDialog', () => {
   let openWindow: MockInstance<typeof window.open>
 
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
     openWindow = vi.spyOn(window, 'open').mockReturnValue(null)
   })
 
@@ -124,6 +126,46 @@ describe('ProxyAddAccountDialog', () => {
     expect(onClose).not.toHaveBeenCalled()
     expect(showToast.success).not.toHaveBeenCalled()
     expect(screen.queryByText(/private-upstream-detail/)).not.toBeInTheDocument()
+  })
+
+  it('binds re-login to the selected account and requires a fresh link after a mismatch', async () => {
+    vi.mocked(claudeProxyApi.startLogin)
+      .mockResolvedValueOnce(signIn('state-1', Date.now() + 300_000))
+      .mockResolvedValueOnce(signIn('state-2', Date.now() + 300_000))
+    vi.mocked(claudeProxyApi.completeLogin)
+      .mockRejectedValueOnce(new FetchError('private-upstream-detail', 409, 'RELOGIN_ACCOUNT_MISMATCH'))
+      .mockResolvedValueOnce({ status: 'ok' })
+    const { onClose } = renderDialog(TARGET)
+    const user = userEvent.setup()
+    expect(screen.getByRole('dialog', { name: 'Sign in again to Claude' })).toHaveAccessibleDescription(
+      /Sign in as work@example.test/,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Open sign-in page' }))
+    const address = screen.getByLabelText('Address after sign-in')
+    await waitFor(() => expect(address).toBeEnabled())
+    expect(claudeProxyApi.startLogin).toHaveBeenCalledExactlyOnceWith('claude', TARGET.id)
+    await user.type(address, REDIRECT)
+    await user.click(screen.getByRole('button', { name: 'Confirm sign-in' }))
+
+    expect(claudeProxyApi.completeLogin).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(claudeProxyApi.completeLogin).mock.calls[0]?.[0]).toEqual({
+      provider: 'claude', accountId: TARGET.id, state: 'state-1', redirectUrl: REDIRECT,
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent('The sign-in does not match this account')
+    expect(screen.getByRole('button', { name: 'Confirm sign-in' })).toBeDisabled()
+    expect(showToast.success).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.queryByText(/private-upstream-detail/)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Create a new link' }))
+    await waitFor(() => expect(address).toBeEnabled())
+    expect(address).toHaveValue('')
+    expect(claudeProxyApi.startLogin).toHaveBeenNthCalledWith(2, 'claude', TARGET.id)
+    await user.type(address, REDIRECT.replace('state-1', 'state-2'))
+    await user.click(screen.getByRole('button', { name: 'Confirm sign-in' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(showToast.success).toHaveBeenCalledExactlyOnceWith('work@example.test signed in again')
   })
 
   it('counts down to the link expiry, then blocks registration until a new link is made', async () => {

@@ -48,7 +48,7 @@ export function createClaudeProxyRoutes(
   app.post("/claude-proxy/logins", async (c) => {
     if (!client) return c.json({ code: "CLAUDE_PROXY_NOT_CONFIGURED" }, 503);
     const body = proxyLoginSchema.parse(await c.req.json());
-    return c.json(await client.startLogin(body.provider));
+    return c.json(await client.startLogin(body.provider, body.accountId));
   });
   app.post("/claude-proxy/logins/complete", async (c) => {
     if (!client) return c.json({ code: "CLAUDE_PROXY_NOT_CONFIGURED" }, 503);
@@ -56,6 +56,7 @@ export function createClaudeProxyRoutes(
     const code = proxyCallbackCode(body);
     await client.completeLogin({
       provider: body.provider,
+      accountId: body.accountId,
       state: body.state,
       code,
     });

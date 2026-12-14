@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { claudeProxyApi } from '@/api/claudeProxy'
+import { claudeProxyApi, type ClaudeProxyLoginRequest } from '@/api/claudeProxy'
 
 const accountsQueryKey = ['claude-proxy', 'accounts'] as const
 
@@ -67,7 +67,8 @@ export function useClaudeProxyAccountRemoval() {
 export function useClaudeProxyLogin() {
   const refresh = useAccountsRefresh()
   const start = useMutation({
-    mutationFn: claudeProxyApi.startLogin,
+    mutationFn: ({ provider, accountId }: ClaudeProxyLoginRequest) =>
+      accountId === undefined ? claudeProxyApi.startLogin(provider) : claudeProxyApi.startLogin(provider, accountId),
     gcTime: 0,
   })
   const complete = useMutation({

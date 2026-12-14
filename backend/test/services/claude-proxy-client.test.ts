@@ -89,6 +89,8 @@ describe("Claude proxy management boundary", () => {
           label: "a",
           enabled: true,
           available: false,
+          needsSignIn: false,
+          canRelogin: false,
           successCount: 7,
           failureCount: 2,
           lastRefreshedAt: "2026-11-15T00:00:00Z",
@@ -100,6 +102,8 @@ describe("Claude proxy management boundary", () => {
           label: "b",
           enabled: false,
           available: false,
+          needsSignIn: false,
+          canRelogin: false,
           successCount: 7,
           failureCount: 2,
           lastRefreshedAt: null,
@@ -111,6 +115,8 @@ describe("Claude proxy management boundary", () => {
           label: "z@example.test",
           enabled: true,
           available: true,
+          needsSignIn: false,
+          canRelogin: false,
           successCount: 7,
           failureCount: 2,
           lastRefreshedAt: null,
@@ -173,6 +179,29 @@ describe("Claude proxy management boundary", () => {
       await source.close();
     }
   });
+
+  it("does not count an active account requiring a new OAuth sign-in as available", async () => {
+    const source = await fixture({
+      observed_at: "2026-12-14T11:39:57Z",
+      files: [{
+        ...account,
+        id: "internal-path.json",
+        source: "file",
+        account_type: "oauth",
+        status: "active",
+        unavailable: false,
+        requires_sign_in: true,
+        renewal_state: "sign_in_required",
+      }],
+    });
+    try {
+      const result = await source.client.listAccounts();
+      expect(result.accounts[0]).toMatchObject({ enabled: true, available: false, canRelogin: true, needsSignIn: true });
+      expect(JSON.stringify(result)).not.toContain("internal-path.json");
+    } finally {
+      await source.close();
+    }
+  });
   it("returns only safe Claude and OpenAI metadata through the Manager route", async () => {
     const source = await fixture({
       observed_at: "2026-11-12T05:34:17Z",
@@ -204,6 +233,8 @@ describe("Claude proxy management boundary", () => {
             failureCount: 2,
             enabled: true,
             available: true,
+            needsSignIn: false,
+            canRelogin: false,
             lastRefreshedAt: null,
             nextRetryAt: null,
           },
@@ -215,6 +246,8 @@ describe("Claude proxy management boundary", () => {
             failureCount: 2,
             enabled: true,
             available: true,
+            needsSignIn: false,
+            canRelogin: false,
             lastRefreshedAt: null,
             nextRetryAt: null,
           },

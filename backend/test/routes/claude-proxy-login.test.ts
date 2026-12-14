@@ -6,6 +6,122 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+const accountId = "aa47ac1b75dc0765";
+const otherAccountId = "bb47ac1b75dc0765";
+const authId = "accounts/claude-work.json";
+const account = {
+  id: authId, auth_index: accountId, provider: "claude", name: "claude-work.json",
+  source: "file", account_type: "oauth", disabled: false, unavailable: false, success: 1, failed: 0,
+};
+
+function reloginFixture(entry = account, target = authId) {
+  const fixture = proxyFixture();
+  fixture.wire
+    .mockResolvedValueOnce(Response.json({ observed_at: "2026-12-14T11:39:57Z", files: [entry] }))
+    .mockResolvedValueOnce(Response.json({
+      status: "ok", state: "targeted-state", url: `https://${entry.provider === "codex" ? "auth.openai.com" : "claude.ai"}/authorize`,
+      target_auth_id: target,
+    }));
+  return fixture;
+}
+
+const reloginStart = { provider: "claude", accountId };
+const reloginComplete = {
+  ...reloginStart,
+  state: "targeted-state",
+  redirectUrl: "http://localhost:54545/callback?state=targeted-state&code=abc",
+};
+
+describe("account-targeted OAuth at the HTTP boundary", () => {
+  it.each(["claude", "openai"] as const)("binds %s to the exact index and confirms runtime adoption", async (provider) => {
+    vi.useFakeTimers();
+    const upstream = provider === "claude" ? "claude" : "codex";
+    const { request, wire } = reloginFixture({ ...account, provider: upstream });
+    const started = await request("logins", { provider, accountId });
+    expect(started.status).toBe(200);
+    expect(await started.json()).toEqual({
+      provider, state: "targeted-state", expiresAt: new Date(Date.now() + 300000).toISOString(),
+      url: `https://${provider === "claude" ? "claude.ai" : "auth.openai.com"}/authorize`,
+    });
+    expect(wire).toHaveBeenNthCalledWith(2, new URL("http://127.0.0.1:1/v8/management/oauth/auth-url"),
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ provider: upstream, auth_index: accountId }) }));
+    wire
+      .mockResolvedValueOnce(Response.json({ status: "ok" }))
+      .mockResolvedValueOnce(Response.json({ status: "wait" }))
+      .mockResolvedValueOnce(Response.json({ status: "ok", auth_id: authId, saved: true, adopted: false }))
+      .mockResolvedValueOnce(Response.json({ status: "ok", auth_id: authId, saved: true, adopted: true, requires_sign_in: false }));
+    const path = provider === "claude" ? "/callback" : "/auth/callback";
+    const complete = {
+      ...reloginComplete, provider, redirectUrl: `http://localhost${path}?state=targeted-state&code=abc`,
+    };
+    const pending = request("logins/complete", complete);
+    await vi.advanceTimersByTimeAsync(3);
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "ok" });
+    expect(wire).toHaveBeenNthCalledWith(3, new URL("http://127.0.0.1:1/v8/management/oauth/callback"), expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ provider: provider === "claude" ? "anthropic" : "codex", state: "targeted-state", code: "abc" }),
+    }));
+    expect(wire).toHaveBeenCalledTimes(6);
+    expect(wire).toHaveBeenLastCalledWith(new URL("http://127.0.0.1:1/v8/management/oauth/status?state=targeted-state"), expect.anything());
+    expect((await request("logins/complete", complete)).status).toBe(409);
+    expect(wire).toHaveBeenCalledTimes(6);
+  });
+
+  it.each([
+    [{ ...account, account_type: "api-key" }, authId, "RELOGIN_UNSUPPORTED", 1],
+    [{ ...account, source: "memory" }, authId, "RELOGIN_UNSUPPORTED", 1],
+    [{ ...account, provider: "codex" }, authId, "ACCOUNT_NOT_FOUND", 1],
+    [{ ...account, auth_index: otherAccountId }, authId, "ACCOUNT_NOT_FOUND", 1],
+    [account, "other.json", "INVALID_RESPONSE", 2],
+  ] as const)("fails closed for an unsupported or mismatched target: %s", async (entry, target, code, calls) => {
+    const { request, wire } = reloginFixture(entry, target);
+    const response = await request("logins", reloginStart);
+    expect(await response.json()).toEqual({ code });
+    expect(wire).toHaveBeenCalledTimes(calls);
+  });
+
+  it("does not submit a targeted state against another row or the add flow", async () => {
+    const { request, wire } = reloginFixture();
+    expect((await request("logins", reloginStart)).status).toBe(200);
+    for (const accountId of [otherAccountId, undefined]) {
+      const response = await request("logins/complete", { ...reloginComplete, accountId });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ code: "RELOGIN_ACCOUNT_MISMATCH" });
+    }
+    expect(wire).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects unknown and expired re-login states without sending the code", async () => {
+    vi.useFakeTimers();
+    const { request, wire } = reloginFixture();
+    expect((await request("logins/complete", reloginComplete)).status).toBe(409);
+    expect(wire).not.toHaveBeenCalled();
+    expect((await request("logins", reloginStart)).status).toBe(200);
+    vi.setSystemTime(Date.now() + 300000);
+    const expired = await request("logins/complete", reloginComplete);
+    expect(await expired.json()).toEqual({ code: "LOGIN_EXPIRED" });
+    expect(wire).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [{ status: "error", error: "Authenticated account does not match target credential" }, "RELOGIN_ACCOUNT_MISMATCH"],
+    [{ status: "error", error: "private upstream detail" }, "LOGIN_FAILED"],
+    [{ status: "ok" }, "RELOGIN_NOT_CONFIRMED"],
+    [{ status: "ok", auth_id: "other.json", saved: true, adopted: true, requires_sign_in: false }, "RELOGIN_NOT_CONFIRMED"],
+    [{ status: "ok", auth_id: authId, saved: true, adopted: true, requires_sign_in: true }, "RELOGIN_NOT_CONFIRMED"],
+  ] as const)("does not report unconfirmed or rejected outcomes as a successful sign-in", async (outcome, code) => {
+    const { request, wire } = reloginFixture();
+    expect((await request("logins", reloginStart)).status).toBe(200);
+    wire.mockResolvedValueOnce(Response.json({ status: "ok" })).mockResolvedValueOnce(Response.json(outcome));
+    const response = await request("logins/complete", reloginComplete);
+    expect(response.status).not.toBe(200);
+    expect(await response.json()).toEqual({ code });
+    expect(wire).toHaveBeenCalledTimes(4);
+  });
+});
+
 describe("proxy OAuth at the HTTP boundary", () => {
   it.each(["claude", "openai"] as const)(
     "starts %s login with a validated authorization URL",

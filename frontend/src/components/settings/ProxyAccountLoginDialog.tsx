@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { AlertTriangle, Check, Copy, ExternalLink, Loader2, RefreshCw } from 'lucide-react'
 import type { ClaudeProxyLogin, ClaudeProxyProvider } from '@/api/claudeProxy'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useClaudeProxyLogin } from '@/hooks/useClaudeProxy'
@@ -38,19 +38,20 @@ function StepNumber({ value }: { readonly value: number }) {
   )
 }
 
-interface ProxyAddAccountDialogProps {
+interface ProxyAccountLoginDialogProps {
   readonly provider: ClaudeProxyProvider
+  readonly target?: { readonly id: string; readonly name: string }
   readonly onClose: () => void
 }
 
 /**
- * Adds a CLIProxy account in two steps: open the provider's sign-in page, then paste the localhost
- * address the browser lands on. The pasted address lives only in this dialog and is dropped on close.
+ * Adds or reconnects a CLIProxy account with a provider sign-in link and its localhost redirect.
  */
-export function ProxyAddAccountDialog({ provider, onClose }: ProxyAddAccountDialogProps) {
+export function ProxyAccountLoginDialog({ provider, target, onClose }: ProxyAccountLoginDialogProps) {
   const providerName = PROXY_PROVIDER_NAMES[provider]
   const inputId = useId()
   const hintId = useId()
+  const targetId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
   const { start, complete } = useClaudeProxyLogin()
   const [login, setLogin] = useState<ClaudeProxyLogin | null>(null)
@@ -60,14 +61,15 @@ export function ProxyAddAccountDialog({ provider, onClose }: ProxyAddAccountDial
   const remaining = login ? Date.parse(login.expiresAt) - now : 0
   const expired = login !== null && (remaining <= 0 || proxyErrorCode(complete.error) === 'LOGIN_EXPIRED')
   const failure = start.isError ? start.error : complete.isError && !expired ? complete.error : null
-  const ready = login !== null && !expired && !complete.isPending
+  const needsNewLink = Boolean(target && complete.isError && proxyErrorCode(complete.error) !== 'INVALID_REDIRECT')
+  const ready = login !== null && !expired && !needsNewLink && !start.isPending && !complete.isPending
 
   useEffect(() => {
     if (login) inputRef.current?.focus()
   }, [login])
 
   const openSignIn = () => {
-    start.mutate(provider, {
+    start.mutate({ provider, accountId: target?.id }, {
       onSuccess: (created) => {
         complete.reset()
         setLogin(created)
@@ -84,10 +86,12 @@ export function ProxyAddAccountDialog({ provider, onClose }: ProxyAddAccountDial
     event.preventDefault()
     if (!login || !ready || !redirectUrl.trim()) return
     complete.mutate(
-      { provider, state: login.state, redirectUrl: redirectUrl.trim() },
+      { provider, ...(target ? { accountId: target.id } : {}), state: login.state, redirectUrl: redirectUrl.trim() },
       {
         onSuccess: () => {
-          showToast.success(t('{provider} account added', { provider: providerName }))
+          showToast.success(target
+            ? t('{name} signed in again', { name: target.name })
+            : t('{provider} account added', { provider: providerName }))
           onClose()
         },
       },
@@ -104,9 +108,22 @@ export function ProxyAddAccountDialog({ provider, onClose }: ProxyAddAccountDial
         if (!open) close()
       }}
     >
-      <DialogContent className="max-h-[90vh] overflow-y-auto break-keep sm:max-w-lg">
+      <DialogContent
+        aria-describedby={target ? targetId : undefined}
+        hideCloseButton={complete.isPending}
+        className="max-h-[90vh] min-w-0 overflow-y-auto break-keep sm:max-w-lg"
+      >
         <DialogHeader>
-          <DialogTitle>{t('Add {provider} account', { provider: providerName })}</DialogTitle>
+          <DialogTitle>
+            {target
+              ? t('Sign in again to {provider}', { provider: providerName })
+              : t('Add {provider} account', { provider: providerName })}
+          </DialogTitle>
+          {target && (
+            <DialogDescription id={targetId} className="break-all">
+              {t('Sign in as {name}. If the browser is signed in to another account, open the link in a private window.', { name: target.name })}
+            </DialogDescription>
+          )}
         </DialogHeader>
         <form onSubmit={submit} className="space-y-5">
           <ol role="list" className="space-y-6">
@@ -116,12 +133,14 @@ export function ProxyAddAccountDialog({ provider, onClose }: ProxyAddAccountDial
                 <h3 className="text-sm font-medium leading-6 text-foreground">
                   {t('Sign in to {provider}', { provider: providerName })}
                 </h3>
-                {login && expired ? (
+                {login && (expired || needsNewLink) ? (
                   <div className="space-y-3">
-                    <p role="alert" className="flex items-center gap-2 text-sm text-foreground">
-                      <AlertTriangle className="size-4 shrink-0 text-warning" aria-hidden="true" />
-                      {t('This sign-in link has expired.')}
-                    </p>
+                    {expired && (
+                      <p role="alert" className="flex items-center gap-2 text-sm text-foreground">
+                        <AlertTriangle className="size-4 shrink-0 text-warning" aria-hidden="true" />
+                        {t('This sign-in link has expired.')}
+                      </p>
+                    )}
                     <Button type="button" className="min-h-11" disabled={start.isPending} onClick={openSignIn}>
                       {start.isPending ? (
                         <Loader2 className="animate-spin" aria-hidden="true" />
@@ -164,9 +183,11 @@ export function ProxyAddAccountDialog({ provider, onClose }: ProxyAddAccountDial
                     {t('Open sign-in page')}
                   </Button>
                 )}
-                <p className="text-xs text-muted-foreground">
-                  {t('To add a different account, use a private window or another browser profile.')}
-                </p>
+                {!target && (
+                  <p className="text-xs text-muted-foreground">
+                    {t('To add a different account, use a private window or another browser profile.')}
+                  </p>
+                )}
               </div>
             </li>
             <li className="flex gap-3">
@@ -199,7 +220,7 @@ export function ProxyAddAccountDialog({ provider, onClose }: ProxyAddAccountDial
           </ol>
           {failure && (
             <p role="alert" className="text-sm text-destructive">
-              {proxyErrorMessage(failure, 'login')}
+              {proxyErrorMessage(failure, target ? 'relogin' : 'login')}
             </p>
           )}
           {complete.isPending && (
@@ -219,7 +240,9 @@ export function ProxyAddAccountDialog({ provider, onClose }: ProxyAddAccountDial
             </Button>
             <Button type="submit" className="min-h-11 flex-1 sm:flex-none" disabled={!ready || !redirectUrl.trim()}>
               {complete.isPending && <Loader2 className="animate-spin" aria-hidden="true" />}
-              {complete.isPending ? t('Registering account…') : t('Register account')}
+              {target
+                ? complete.isPending ? t('Confirming sign-in…') : t('Confirm sign-in')
+                : complete.isPending ? t('Registering account…') : t('Register account')}
             </Button>
           </DialogFooter>
         </form>

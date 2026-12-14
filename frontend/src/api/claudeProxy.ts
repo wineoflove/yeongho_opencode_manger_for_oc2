@@ -17,6 +17,8 @@ const accountSchema = z.object({
   label: z.string().nullable(),
   enabled: z.boolean(),
   available: z.boolean(),
+  needsSignIn: z.boolean().default(false),
+  canRelogin: z.boolean().default(false),
   successCount: z.number().int().nonnegative(),
   failureCount: z.number().int().nonnegative(),
   lastRefreshedAt: timestampSchema.nullable(),
@@ -44,9 +46,13 @@ export type ClaudeProxyAccount = z.infer<typeof accountSchema>
 /** A started CLIProxy sign-in whose redirect must be submitted before `expiresAt`. */
 export type ClaudeProxyLogin = z.infer<typeof loginSchema>
 
-/** The redirect address that finishes a started sign-in. */
-export interface ClaudeProxyLoginCompletion {
+export interface ClaudeProxyLoginRequest {
   readonly provider: ClaudeProxyProvider
+  readonly accountId?: string
+}
+
+/** The redirect address that finishes a started sign-in. */
+export interface ClaudeProxyLoginCompletion extends ClaudeProxyLoginRequest {
   readonly state: string
   readonly redirectUrl: string
 }
@@ -70,8 +76,8 @@ export const claudeProxyApi = {
   async accounts() {
     return accountsSchema.parse(await fetchWrapper(`${PROXY_URL}/accounts`))
   },
-  async startLogin(provider: ClaudeProxyProvider) {
-    return loginSchema.parse(await fetchWrapper(`${PROXY_URL}/logins`, jsonRequest('POST', { provider })))
+  async startLogin(provider: ClaudeProxyProvider, accountId?: string) {
+    return loginSchema.parse(await fetchWrapper(`${PROXY_URL}/logins`, jsonRequest('POST', { provider, accountId })))
   },
   async completeLogin(completion: ClaudeProxyLoginCompletion) {
     return confirmationSchema.parse(

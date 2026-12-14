@@ -165,6 +165,8 @@ function proxyAccount(
     label: null,
     enabled: true,
     available: true,
+    needsSignIn: false,
+    canRelogin: false,
     successCount: 0,
     failureCount: 0,
     lastRefreshedAt: null,
