@@ -78,6 +78,7 @@ vi.mock('@/lib/toast', () => ({
 }))
 vi.mock('@/stores/uiStateStore', () => ({ useUIState: vi.fn(() => false) }))
 vi.mock('@/stores/sessionStatusStore', () => ({ useSessionStatus: mocks.useSessionStatus }))
+vi.mock('@/hooks/useSessionViews', () => ({ useMarkSessionViewedWhileOpen: vi.fn() }))
 vi.mock('@/contexts/EventContext', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/contexts/EventContext')>()
   return { ...actual, usePermissions: mocks.usePermissions, useForms: mocks.useForms }

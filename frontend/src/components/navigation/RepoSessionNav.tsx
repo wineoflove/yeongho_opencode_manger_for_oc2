@@ -7,6 +7,8 @@ import { useForms, usePermissions } from '@/contexts/EventContext'
 import { useCreateSession } from '@/hooks/useOpenCode'
 import { useRepoSiblings } from '@/hooks/useRepoSiblings'
 import { useSidebarRepoGroups } from '@/hooks/useSidebarRepoGroups'
+import { isSessionUnviewed, useSessionViews } from '@/hooks/useSessionViews'
+import { useSessionStatus, useSessionStatusForSession } from '@/stores/sessionStatusStore'
 import { buildWorktreeActivity, type ActiveWorktree } from '@/lib/activeWork'
 import { cn, formatShortRelativeTime, getRepoBranchLabel, getRepoDisplayName } from '@/lib/utils'
 import { getRepoPath, getSessionPath } from '@/lib/navigation'
@@ -118,9 +120,16 @@ interface SessionNavRowProps {
   repoLabel?: string
 }
 
+function UnviewedDot({ label }: { label: string }) {
+  return <span role="img" aria-label={label} className="block h-[7px] w-[7px] rounded-full bg-warning" />
+}
+
 export function SessionNavRow({ item, isCurrent, onSelect, repoLabel }: SessionNavRowProps) {
   const { hasForSession: hasPermission } = usePermissions()
   const { hasForSession: hasForm } = useForms()
+  const { data: sessionViews } = useSessionViews()
+  const isIdle = useSessionStatusForSession(item.session.id).type === 'idle'
+  const isUnviewed = !isCurrent && isIdle && isSessionUnviewed(item.session, sessionViews)
   const branchLabel = item.worktreeBranch ?? item.branchLabel
 
   return (
@@ -134,10 +143,16 @@ export function SessionNavRow({ item, isCurrent, onSelect, repoLabel }: SessionN
         isCurrent && 'bg-primary/25 font-semibold',
       )}
     >
-      <span className="w-3 shrink-0">
-        {item.isPinned && <Pin className="h-3 w-3" aria-label={t('Pinned')} />}
+      <span className="flex w-3 shrink-0 items-center justify-center">
+        {isUnviewed ? (
+          <UnviewedDot label={t('New reply')} />
+        ) : (
+          item.isPinned && <Pin className="h-3 w-3" aria-label={t('Pinned')} />
+        )}
       </span>
-      <span className="min-w-0 flex-1 truncate">{item.session.title || t('Untitled Session')}</span>
+      <span className={cn('min-w-0 flex-1 truncate', isUnviewed && 'font-bold')}>
+        {item.session.title || t('Untitled Session')}
+      </span>
       {repoLabel && (
         <span className="max-w-24 shrink-0 truncate text-xs text-highlight">{repoLabel}</span>
       )}
@@ -194,7 +209,7 @@ interface RepoSessionListProps {
   onSelectSession: (path: string) => void
 }
 
-function RepoSessionList({ repo, onSelectSession }: RepoSessionListProps) {
+function useRepoSessionWorktrees(repo: Repo) {
   const siblings = useRepoSiblings(repo.isWorktree ? undefined : repo.id)
   const worktrees = useMemo(
     () =>
@@ -205,6 +220,31 @@ function RepoSessionList({ repo, onSelectSession }: RepoSessionListProps) {
           ),
     [repo, siblings.data],
   )
+  return { siblings, worktrees }
+}
+
+/** Marks a collapsed repo whose listed sessions include an idle session with an unviewed reply. */
+function RepoUnviewedIndicator({ repo }: { repo: Repo }) {
+  const location = useLocation()
+  const { worktrees } = useRepoSessionWorktrees(repo)
+  const repos = useMemo(() => [repo], [repo])
+  const { groups } = useSidebarRepoGroups({ repos, worktrees })
+  const { data: sessionViews } = useSessionViews()
+  const items = groups[0]?.items
+  const hasUnviewed = useSessionStatus((state) =>
+    (items ?? []).some(
+      (item) =>
+        !isCurrentSessionItem(item, location.pathname) &&
+        (state.statuses.get(item.session.id)?.type ?? 'idle') === 'idle' &&
+        isSessionUnviewed(item.session, sessionViews),
+    ),
+  )
+
+  return hasUnviewed ? <UnviewedDot label={t('New reply')} /> : null
+}
+
+function RepoSessionList({ repo, onSelectSession }: RepoSessionListProps) {
+  const { siblings, worktrees } = useRepoSessionWorktrees(repo)
 
   if (siblings.isLoading) return <SessionNavStatus>{t('Loading sessions...')}</SessionNavStatus>
   if (siblings.isError && siblings.data === undefined)
@@ -284,7 +324,12 @@ export function RepoSessionNavList({
             isCurrent={repo.id === activeRepoId}
             onOpenRepo={() => onOpenRepo(repo.id)}
             onToggle={() => setExpandedRepoId((current) => (current === repo.id ? null : repo.id))}
-            indicator={<RepoActivityIndicator repo={repo} />}
+            indicator={
+              <>
+                <RepoActivityIndicator repo={repo} />
+                {!isExpanded && ready && <RepoUnviewedIndicator repo={repo} />}
+              </>
+            }
             actions={ready ? renderActions?.(repo) : undefined}
           >
             {ready ? (

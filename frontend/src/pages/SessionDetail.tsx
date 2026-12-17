@@ -16,6 +16,7 @@ import { FileBrowserSheet } from "@/components/file-browser/FileBrowserSheet";
 import { NotFoundState } from "@/components/ui/not-found-state";
 import { useSession, useInterruptSession, useUpdateSession, useCreateSession } from "@/hooks/useOpenCode";
 import { useSessionTranscript } from "@/hooks/useSessionTranscript";
+import { useMarkSessionViewedWhileOpen } from "@/hooks/useSessionViews";
 import { useAutoOpenWalkthrough } from "@/hooks/useAutoOpenWalkthrough";
 import { useRepoActivity } from "@/hooks/useRepoActivity";
 import { useRepoSiblings } from "@/hooks/useRepoSiblings";
@@ -136,6 +137,7 @@ export function SessionDetail() {
   const serverId = useOpenCodeServerId();
   const isRemoteServer = !isLocalOpenCodeServer(serverId);
   const { id, sessionId } = useParams<{ id: string; sessionId: string }>();
+  useMarkSessionViewedWhileOpen(sessionId);
   const navigate = useNavigate();
   const location = useLocation();
   const swipeNav = useSwipeNavigation();

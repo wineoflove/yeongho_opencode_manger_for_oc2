@@ -28,6 +28,7 @@ export const sessions: Record<string, string> = {
   "Retry #{attempt}": "재시도 #{attempt}",
   "retry #{attempt}": "재시도 #{attempt}",
   "Edit message": "메시지 편집",
+  "New reply": "새 응답",
   QUEUED: "대기 중",
   "No messages yet. Start a conversation below.":
     "아직 메시지가 없습니다. 아래에서 대화를 시작할 수 있습니다.",

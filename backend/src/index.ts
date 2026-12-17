@@ -79,6 +79,7 @@ import { createAuth } from "./auth";
 import { createAuthMiddleware } from "./auth/middleware";
 import { createPromptTemplateRoutes } from "./routes/prompt-templates";
 import { createSessionPinRoutes } from "./routes/session-pins";
+import { createSessionViewRoutes } from "./routes/session-views";
 import { createSessionPermissionModeRoutes } from "./routes/session-permission-modes";
 import { createSessionSandboxRoutes } from "./routes/session-sandbox";
 import { createSessionGoalRoutes } from "./routes/session-goals";
@@ -802,6 +803,7 @@ protectedApi.route(
   createGlobalSecretRoutes(secretsService, "variable"),
 );
 protectedApi.route("/session-pins", createSessionPinRoutes(db));
+protectedApi.route("/session-views", createSessionViewRoutes(db));
 protectedApi.route(
   "/opencode-servers/:serverId/schedules",
   createServerScheduleRoutes(scheduleService),

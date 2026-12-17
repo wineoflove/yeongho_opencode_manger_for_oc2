@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
@@ -9,6 +9,8 @@ import { LOCAL_OPENCODE_SERVER_ID } from '@opencode-manager/shared/schemas'
 import { DesktopSessionTree } from './DesktopSessionTree'
 import { useSidebarServerStore } from '@/stores/sidebarServerStore'
 import type { Repo } from '@/api/types'
+import type { SessionViews } from '@opencode-manager/shared/schemas'
+import { SIDEBAR_SESSIONS_PER_REPO } from './sidebar-session-tree'
 
 type SessionFixture = {
   id: string
@@ -38,6 +40,7 @@ const {
   sessionPinsData,
   sessionsHasNextPage,
   searchError,
+  sessionViewsData,
 } = vi.hoisted(() => ({
   listReposMock: vi.fn(),
   getRepoSiblingsMock: vi.fn(),
@@ -51,6 +54,7 @@ const {
   sessionPinsData: { current: [] as SessionPinFixture[] },
   sessionsHasNextPage: { current: false },
   searchError: { current: false },
+  sessionViewsData: { current: undefined as SessionViews | undefined },
 }))
 
 vi.mock('@/api/repos', async (importOriginal) => {
@@ -92,6 +96,11 @@ vi.mock('@/hooks/useSessionPins', () => ({
   SESSION_PINS_QUERY_KEY: ['session-pins'],
   useSessionPins: () => ({ data: sessionPinsData.current }),
 }))
+
+vi.mock('@/hooks/useSessionViews', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/useSessionViews')>()
+  return { ...actual, useSessionViews: () => ({ data: sessionViewsData.current }) }
+})
 
 vi.mock('@/hooks/useOpenCodeServers', () => ({
   useOpenCodeServers: () => ({ servers: [], isLoading: false }),
@@ -160,6 +169,8 @@ function createWrapper(initialEntries: string[]) {
 
 const toggleFor = (name: string) => screen.getByRole('button', { name: `Show sessions in ${name}` })
 
+const betaHeader = () => screen.getByRole('button', { name: /^Beta/ })
+
 const fetchedDirectories = () => new Set(sessionsHookCalls.flatMap((call) => call.directories))
 
 describe('DesktopSessionTree', () => {
@@ -187,6 +198,7 @@ describe('DesktopSessionTree', () => {
     sessionPinsData.current = []
     sessionsHasNextPage.current = false
     searchError.current = false
+    sessionViewsData.current = undefined
   })
 
   it('lists every repo by last access, even inside a repo, with no Recent section', async () => {
@@ -201,14 +213,42 @@ describe('DesktopSessionTree', () => {
     expect(screen.queryByText('Recent')).toBeNull()
   })
 
-  it('opens the active repo by default and lazily fetches only its sessions', async () => {
+  it('opens the active repo by default and renders only its sessions', async () => {
     render(<DesktopSessionTree />, { wrapper: createWrapper(['/repos/1']) })
 
     expect(await screen.findByRole('button', { name: /^Session a1/ })).toBeTruthy()
     expect(toggleFor('Alpha')).toHaveAttribute('aria-expanded', 'true')
     expect(toggleFor('Beta')).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('button', { name: /^Session b1/ })).toBeNull()
-    expect(fetchedDirectories()).toEqual(new Set(['/repos/a']))
+    expect(fetchedDirectories()).toEqual(new Set(['/repos/a', '/repos/b', '/repos/c']))
+    expect(sessionsHookCalls.every((call) => call.options?.limit === SIDEBAR_SESSIONS_PER_REPO)).toBe(true)
+  })
+
+  it('marks an unviewed idle session and the collapsed repo that holds one', async () => {
+    sessionViewsData.current = { trackingStartedAt: 0, views: { a1: Date.now() + 60_000 } }
+    render(<DesktopSessionTree />, { wrapper: createWrapper(['/repos/1']) })
+
+    const viewedRow = await screen.findByRole('button', { name: /^Session a1/ })
+    expect(within(viewedRow).queryByRole('img', { name: 'New reply' })).toBeNull()
+    expect(within(betaHeader()).getByRole('img', { name: 'New reply' })).toBeTruthy()
+
+    await userEvent.setup().click(toggleFor('Beta'))
+    const unviewedRow = await screen.findByRole('button', { name: /Session b1/ })
+    expect(within(unviewedRow).getByRole('img', { name: 'New reply' })).toBeTruthy()
+    expect(within(betaHeader()).queryByRole('img', { name: 'New reply' })).toBeNull()
+  })
+
+  it('does not mark the current session or any session while view state is unknown', async () => {
+    sessionViewsData.current = { trackingStartedAt: 0, views: {} }
+    const { unmount } = render(<DesktopSessionTree />, { wrapper: createWrapper(['/repos/1/sessions/a1']) })
+    const currentRow = await screen.findByRole('button', { name: /^Session a1/ })
+    expect(within(currentRow).queryByRole('img', { name: 'New reply' })).toBeNull()
+    unmount()
+
+    sessionViewsData.current = undefined
+    render(<DesktopSessionTree />, { wrapper: createWrapper(['/repos/2']) })
+    await screen.findByRole('button', { name: /^Session b1/ })
+    expect(screen.queryByRole('img', { name: 'New reply' })).toBeNull()
   })
 
   it('shows a worktree session under its repo with the worktree branch tag', async () => {
@@ -229,7 +269,6 @@ describe('DesktopSessionTree', () => {
     await screen.findByText('Alpha')
 
     expect(screen.queryByRole('button', { name: /^Session / })).toBeNull()
-    expect(sessionsHookCalls).toHaveLength(0)
   })
 
   it('keeps only one repo open at a time', async () => {
