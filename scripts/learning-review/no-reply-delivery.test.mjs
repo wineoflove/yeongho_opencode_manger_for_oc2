@@ -88,3 +88,44 @@ test("an older server without report support fails closed instead of submitting 
     await server.stop(true);
   }
 });
+
+test("noReply refuses a saved report with extra text after a successful write", async () => {
+  const report = "ultrawork 결과 보고";
+  const messageID = "msg_report";
+  const sessionID = "ses_fixture";
+  let saved;
+  const calls = [];
+  const api = {
+    session: {
+      message: {
+        async get(input) {
+          calls.push("get");
+          expect(input).toEqual({ sessionID, messageID });
+          if (!saved)
+            throw Object.assign(new Error("fixture message not found"), {
+              _tag: "MessageNotFoundError",
+            });
+          return saved;
+        },
+      },
+      async report(input) {
+        calls.push("report");
+        expect(input).toEqual({ sessionID, messageID, text: report });
+        saved = {
+          type: "synthetic",
+          metadata: { source: "manager-report" },
+          text: `${report}\n추가된 문구`,
+        };
+      },
+    },
+  };
+  await expect(
+    publishExactReport(
+      { delivery: "noReply", feedbackSession: sessionID },
+      messageID,
+      report,
+      api,
+    ),
+  ).rejects.toThrow("Report delivery not verified");
+  expect(calls).toEqual(["get", "report", "get"]);
+});
