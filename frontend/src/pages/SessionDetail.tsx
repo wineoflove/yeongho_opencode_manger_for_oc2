@@ -17,6 +17,7 @@ import { NotFoundState } from "@/components/ui/not-found-state";
 import { useSession, useInterruptSession, useUpdateSession, useCreateSession } from "@/hooks/useOpenCode";
 import { useSessionTranscript } from "@/hooks/useSessionTranscript";
 import { useMarkSessionViewedWhileOpen } from "@/hooks/useSessionViews";
+import { QuoteSelectionToolbar } from "@/components/message/QuoteSelectionToolbar";
 import { useAutoOpenWalkthrough } from "@/hooks/useAutoOpenWalkthrough";
 import { useRepoActivity } from "@/hooks/useRepoActivity";
 import { useRepoSiblings } from "@/hooks/useRepoSiblings";
@@ -981,6 +982,7 @@ export function SessionDetail() {
             />
           ) : null}
         </div>
+        {sessionId && <QuoteSelectionToolbar sessionID={sessionId} container={messageContainer} />}
         {sessionDirectory && !isEditingMessage && (
           <div
             data-testid="prompt-overlay"

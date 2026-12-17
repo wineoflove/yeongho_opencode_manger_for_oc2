@@ -660,7 +660,11 @@ const MessageRow = memo(function MessageRow({
 
     return (
       <div className="group py-2" data-message-id={message.id}>
-        <div className="space-y-2">
+        <div
+          className="space-y-2"
+          data-quote-source={message.id}
+          data-quote-time={message.time.completed ?? message.time.created}
+        >
           {contentItems.map((item, itemIndex) => (
             <div
               key={`${message.id}-${item.type === "exploration" ? `exploration-${item.parts[0].id}` : `${item.part.type}-${itemIndex}`}`}

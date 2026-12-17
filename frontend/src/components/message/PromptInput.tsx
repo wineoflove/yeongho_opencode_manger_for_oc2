@@ -50,6 +50,9 @@ import type { CommandInfo } from '@opencode-manager/shared/opencode'
 import type { FileAttachmentInfo, ImageAttachment } from '@/api/types'
 import { isBuiltinCommand, type CommandActions, type PageCommandActions } from '@/lib/builtinCommands'
 import { t } from '@/i18n/translate'
+import { EMPTY_QUOTES, useComposerQuoteStore } from '@/stores/composerQuoteStore'
+import { formatQuotedPrompt } from '@/lib/quotes'
+import { ComposerQuoteChips } from './ComposerQuoteChips'
 
 const ACCEPTED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/heif"]
 
@@ -259,6 +262,8 @@ export const PromptInput = memo(forwardRef<PromptInputHandle, PromptInputProps>(
   const currentMode = localMode ?? sessionAgent.agent
   const setStoredAgent = useSessionAgentStore((s) => s.setAgent)
   const sendPrompt = useSendPrompt(directory)
+  const quotes = useComposerQuoteStore((state) => state.quotes[sessionID] ?? EMPTY_QUOTES)
+  const removeQuotes = useComposerQuoteStore((state) => state.removeQuotes)
   const sendShell = useSendShell(directory)
   const startGoal = useStartSessionGoal()
   const isPromptSubmitPending = sendPrompt.isPending || sendShell.isPending || startGoal.isPending
@@ -390,21 +395,23 @@ export const PromptInput = memo(forwardRef<PromptInputHandle, PromptInputProps>(
   const handleSubmit = async () => {
     if (!isModelReady) return
     if (hasPendingUploads()) return
-    if (!prompt.trim() && imageAttachments.length === 0) return
+    if (!prompt.trim() && imageAttachments.length === 0 && quotes.length === 0) return
     if (startGoal.isPending) return
+    const sentQuoteIds = quotes.map((quote) => quote.id)
 
     if (isStreamingResponse) {
       onScrollToBottom()
       const parsed = parsePromptToInput(prompt, attachedFiles, agentNames, skillIds, imageAttachments)
+      const text = formatQuotedPrompt(quotes, parsed.text)
       const submitted: ComposerDraft = { prompt, isBashMode, attachedFiles, imageAttachments }
       if (isGoalArmed && !isBashMode && !isExactCommandPrompt(prompt)) {
-        const goalStarted = await startArmedGoal(parsed.text)
+        const goalStarted = await startArmedGoal(text)
         if (!goalStarted) return
       }
       void runAfterSend(
         sendPrompt.mutateAsync({
           sessionID,
-          text: parsed.text,
+          text,
           files: parsed.files,
           agents: parsed.agents,
           skills: parsed.skills,
@@ -412,7 +419,10 @@ export const PromptInput = memo(forwardRef<PromptInputHandle, PromptInputProps>(
           agent: currentMode,
           delivery: 'queue',
         }),
-        () => completeSubmittedDraft(submitted),
+        () => {
+          completeSubmittedDraft(submitted)
+          removeQuotes(sessionID, sentQuoteIds)
+        },
       )
       setStoredAgent(sessionID, currentMode)
       return
@@ -468,10 +478,11 @@ export const PromptInput = memo(forwardRef<PromptInputHandle, PromptInputProps>(
     }
 
     const parsed = parsePromptToInput(prompt, attachedFiles, agentNames, skillIds, imageAttachments)
+    const text = formatQuotedPrompt(quotes, parsed.text)
     const submitted: ComposerDraft = { prompt, isBashMode, attachedFiles, imageAttachments }
 
     if (isGoalArmed) {
-      const goalStarted = await startArmedGoal(parsed.text)
+      const goalStarted = await startArmedGoal(text)
       if (!goalStarted) return
     }
 
@@ -484,7 +495,7 @@ export const PromptInput = memo(forwardRef<PromptInputHandle, PromptInputProps>(
     void runAfterSend(
       sendPrompt.mutateAsync({
         sessionID,
-        text: parsed.text,
+        text,
         files: parsed.files,
         agents: parsed.agents,
         skills: parsed.skills,
@@ -494,6 +505,7 @@ export const PromptInput = memo(forwardRef<PromptInputHandle, PromptInputProps>(
       () => {
         pendingConfirmClearRef.current = null
         completeSubmittedDraft(submitted)
+        removeQuotes(sessionID, sentQuoteIds)
       },
       () => {
         pendingConfirmClearRef.current = null
@@ -506,6 +518,14 @@ export const PromptInput = memo(forwardRef<PromptInputHandle, PromptInputProps>(
   }
 
   handleSubmitRef.current = handleSubmit
+
+  const quoteSubmitRequest = useComposerQuoteStore((state) => state.submitRequests[sessionID] ?? 0)
+  const handledQuoteSubmitRef = useRef(quoteSubmitRequest)
+  useEffect(() => {
+    if (quoteSubmitRequest === handledQuoteSubmitRef.current) return
+    handledQuoteSubmitRef.current = quoteSubmitRequest
+    void handleSubmitRef.current()
+  }, [quoteSubmitRequest])
 
   const interruptTurn = useCallback(
     (): Promise<void> =>
@@ -1111,7 +1131,7 @@ if (isIOS && isSecureContext && navigator.clipboard && navigator.clipboard.read)
     setShowDialog(true)
   }, [setShowDialog])
 
-  const hasPromptContent = prompt.trim().length > 0 || imageAttachments.length > 0
+  const hasPromptContent = prompt.trim().length > 0 || imageAttachments.length > 0 || quotes.length > 0
   const showVoiceMic = sttAvailability.isEnabled && sttAvailability.isSupported && !hasPendingPermissionForSession
   const showMobileKeys = isMobile && isPromptFocused && !hasPendingPermissionForSession
 
@@ -1218,6 +1238,7 @@ return (
 
       {!isVoiceActive && (
         <>
+      {!isBashMode && <ComposerQuoteChips sessionID={sessionID} />}
       <div className="flex items-end gap-1.5 md:gap-2 mb-1.5 md:mb-2">
         <textarea
           ref={textareaRef}

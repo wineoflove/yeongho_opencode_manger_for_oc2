@@ -6,6 +6,7 @@ import { useMobile } from '@/hooks/useMobile'
 import { useSessionAgent } from '@/hooks/useSessionAgent'
 import { t } from '@/i18n/translate'
 import { tr } from '@/i18n/rich'
+import { QuotedMessageText } from './QuotedMessageText'
 
 interface EditableUserMessageProps {
   sessionId: string
@@ -140,11 +141,7 @@ export const ClickableUserMessage = memo(function ClickableUserMessage({
   const isMobile = useMobile()
   
   if (!isEditable) {
-    return (
-      <div className="text-sm whitespace-pre-wrap break-words">
-        {content}
-      </div>
-    )
+    return <QuotedMessageText content={content} />
   }
 
   return (

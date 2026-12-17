@@ -628,3 +628,13 @@ input:-webkit-autofill:active {
   --error-border: var(--color-destructive);
   --error-text: var(--color-destructive);
 }
+
+::highlight(composer-quote) {
+  background-color: color-mix(in oklab, var(--color-warning) 22%, transparent);
+  text-decoration: underline 2px var(--color-warning);
+  text-underline-offset: 3px;
+}
+
+::highlight(quote-source) {
+  background-color: color-mix(in oklab, var(--color-warning) 40%, transparent);
+}
