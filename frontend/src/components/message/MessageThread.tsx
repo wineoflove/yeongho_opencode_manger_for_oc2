@@ -1,5 +1,6 @@
 import { memo, useCallback, useMemo, useState } from "react";
-import { Pencil, Loader2, User as UserIcon } from "lucide-react";
+import { Pencil, Loader2, User as UserIcon, Zap } from "lucide-react";
+import { usePendingInboxActions } from "@/hooks/usePendingInbox";
 import {
   assistantText,
   formatOpenCodeModelRef,
@@ -417,10 +418,22 @@ function CompactionBanner({ message }: { message: SessionMessageCompaction }) {
   );
 }
 
-function QueuedPromptRow({ item }: { item: SessionInboxUser }) {
+function QueuedPromptRow({ item, sessionID }: { item: SessionInboxUser; sessionID: string }) {
+  const { setDelivery, cancel, isPending } = usePendingInboxActions(sessionID);
+  const isQueued = item.delivery === "queue";
+  const actionClass =
+    "rounded-md px-2 py-0.5 text-xs transition-colors disabled:opacity-50";
+
   return (
     <div className="py-2">
-      <div className="border-l-[3px] border-dashed border-muted-foreground bg-muted/60 px-4 py-3 text-muted-foreground">
+      <div
+        className={cn(
+          "border-l-[3px] px-4 py-3",
+          isQueued
+            ? "border-dashed border-muted-foreground bg-muted/60 text-muted-foreground"
+            : "border-info bg-info/10 text-foreground",
+        )}
+      >
         <ClickableUserMessage
           content={item.payload.text}
           onClick={() => {}}
@@ -435,8 +448,49 @@ function QueuedPromptRow({ item }: { item: SessionInboxUser }) {
           <span>
             {new Date(item.time.created).toLocaleTimeString(intlLocale())}
           </span>
-          <span className="font-mono text-[11px] font-semibold tracking-wider text-warning">
-            {item.delivery === "queue" ? t("QUEUED") : t("STEERING")}
+          <span
+            className={cn(
+              "font-mono text-[11px] font-semibold tracking-wider",
+              isQueued ? "text-warning" : "text-info",
+            )}
+          >
+            {isQueued ? t("QUEUED") : t("STEERING")}
+          </span>
+          <span className="ml-auto flex items-center gap-1.5">
+            {isQueued ? (
+              <>
+                <button
+                  type="button"
+                  disabled={isPending}
+                  onClick={() => setDelivery(item.id, "steer")}
+                  title={t("Apply to the running task now")}
+                  className={cn(
+                    actionClass,
+                    "flex items-center gap-1 border border-info/60 bg-info/10 font-semibold text-info hover:bg-info/20",
+                  )}
+                >
+                  <Zap className="h-3 w-3" />
+                  {t("Steer now")}
+                </button>
+                <button
+                  type="button"
+                  disabled={isPending}
+                  onClick={() => cancel(item.id)}
+                  className={cn(actionClass, "hover:bg-accent hover:text-foreground")}
+                >
+                  {t("Cancel")}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={isPending}
+                onClick={() => setDelivery(item.id, "queue")}
+                className={cn(actionClass, "text-muted-foreground hover:bg-accent hover:text-foreground")}
+              >
+                {t("Back to queue")}
+              </button>
+            )}
           </span>
         </div>
       </div>
@@ -953,7 +1007,7 @@ export const MessageThread = memo(function MessageThread({
       ))}
       {pending.map((item) =>
         item.type === "user" ? (
-          <QueuedPromptRow key={item.id} item={item} />
+          <QueuedPromptRow key={item.id} item={item} sessionID={sessionID} />
         ) : null,
       )}
     </div>

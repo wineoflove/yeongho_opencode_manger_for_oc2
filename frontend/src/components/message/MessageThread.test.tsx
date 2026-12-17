@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render as rtlRender, screen, fireEvent } from "@testing-library/react";
+import { render as rtlRender, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { MessageThread } from "./MessageThread";
@@ -60,10 +60,17 @@ vi.mock("@/hooks/useTTS", () => ({
   }),
 }));
 
+const inboxMocks = vi.hoisted(() => ({
+  updateInboxDelivery: vi.fn(() => Promise.resolve()),
+  cancelInbox: vi.fn(() => Promise.resolve()),
+}));
+
 vi.mock("@/api/opencode", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/api/opencode")>()),
   getSession: () => new Promise(() => {}),
   listShells: () => Promise.resolve([]),
+  updateInboxDelivery: inboxMocks.updateInboxDelivery,
+  cancelInbox: inboxMocks.cancelInbox,
 }));
 
 interface MockSettingsReturn {
@@ -925,6 +932,55 @@ describe("MessageThread", () => {
 
     expect(screen.getByText("Wait for me")).toBeInTheDocument();
     expect(screen.getByText("QUEUED")).toBeInTheDocument();
+  });
+
+  it("steers, cancels and re-queues pending prompts through the inbox API", async () => {
+    setupSettings({ simpleChatMode: false, showReasoning: false });
+    const queued: SessionInboxUser = {
+      id: "inbox_1",
+      sessionID: "test-session",
+      type: "user",
+      payload: { text: "Wait for me" },
+      delivery: "queue",
+      time: { created: Date.now() },
+    };
+
+    const { rerender } = render(
+      <MessageThread sessionID="test-session" messages={[]} pending={[queued]} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Steer now/ }));
+    await waitFor(() =>
+      expect(inboxMocks.updateInboxDelivery).toHaveBeenCalledWith(
+      { sessionID: "test-session", inboxID: "inbox_1", delivery: "steer" },
+      "local",
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(inboxMocks.cancelInbox).toHaveBeenCalledWith(
+      { sessionID: "test-session", inboxID: "inbox_1" },
+      "local",
+      ),
+    );
+
+    rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <MessageThread
+          sessionID="test-session"
+          messages={[]}
+          pending={[{ ...queued, delivery: "steer" }]}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("STEERING")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Back to queue" }));
+    await waitFor(() =>
+      expect(inboxMocks.updateInboxDelivery).toHaveBeenLastCalledWith(
+      { sessionID: "test-session", inboxID: "inbox_1", delivery: "queue" },
+      "local",
+      ),
+    );
   });
 
   it("renders step file changes from the assistant snapshot and opens clicked files", () => {

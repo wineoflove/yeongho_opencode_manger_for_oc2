@@ -324,6 +324,17 @@ export async function sendPrompt(input: SendPromptInput, serverId?: string): Pro
   )
 }
 
+export async function updateInboxDelivery(
+  input: { sessionID: string; inboxID: string; delivery: 'steer' | 'queue' },
+  serverId?: string,
+): Promise<void> {
+  await callOpenCode((api) => api.session.inbox.update(input), serverId)
+}
+
+export async function cancelInbox(input: { sessionID: string; inboxID: string }, serverId?: string): Promise<void> {
+  await callOpenCode((api) => api.session.inbox.cancel(input), serverId)
+}
+
 export async function runCommand(input: RunCommandInput, serverId?: string): Promise<void> {
   await callOpenCode(
     (api) =>

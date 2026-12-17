@@ -21,7 +21,8 @@ import { FINE_POINTER_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
 
 import { usePermissions } from '@/contexts/EventContext'
 import { isLocalOpenCodeServer, useOpenCodeServerId } from '@/contexts/OpenCodeServerContext'
-import { Upload, X, Mic, Target } from 'lucide-react'
+import { Upload, X, Mic, Target, ChevronDown, Pause, Zap } from 'lucide-react'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 
 import { SquareFill } from '@/components/ui/square-fill'
 import { IconToggleButton } from '@/components/ui/icon-toggle-button'
@@ -392,7 +393,7 @@ export const PromptInput = memo(forwardRef<PromptInputHandle, PromptInputProps>(
     return true
   }
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (delivery: 'queue' | 'steer' = 'queue') => {
     if (!isModelReady) return
     if (hasPendingUploads()) return
     if (!prompt.trim() && imageAttachments.length === 0 && quotes.length === 0) return
@@ -417,7 +418,7 @@ export const PromptInput = memo(forwardRef<PromptInputHandle, PromptInputProps>(
           skills: parsed.skills,
           model: modelRef ?? undefined,
           agent: currentMode,
-          delivery: 'queue',
+          delivery,
         }),
         () => {
           completeSubmittedDraft(submitted)
@@ -819,7 +820,7 @@ if (isIOS && isSecureContext && navigator.clipboard && navigator.clipboard.read)
       if (isMobile) {
         textareaRef.current?.blur()
       }
-      handleSubmit()
+      handleSubmit(hasSubmitModifier && e.shiftKey ? 'steer' : 'queue')
     }
   }
 
@@ -1132,6 +1133,8 @@ if (isIOS && isSecureContext && navigator.clipboard && navigator.clipboard.read)
   }, [setShowDialog])
 
   const hasPromptContent = prompt.trim().length > 0 || imageAttachments.length > 0 || quotes.length > 0
+  const isSubmitDisabled = isUploading || !isModelReady || !hasPromptContent || (isPromptSubmitPending && !isStreamingResponse)
+  const showDeliveryMenu = isStreamingResponse && !hasPendingPermissionForSession && !isBashMode
   const showVoiceMic = sttAvailability.isEnabled && sttAvailability.isSupported && !hasPendingPermissionForSession
   const showMobileKeys = isMobile && isPromptFocused && !hasPendingPermissionForSession
 
@@ -1266,19 +1269,55 @@ return (
           rows={1}
         />
         {(hasPendingPermissionForSession || hasPromptContent) && (
-          <button
-            data-submit-prompt
-            onClick={hasPendingPermissionForSession ? () => setShowDialog(true) : handleSubmit}
-            disabled={hasPendingPermissionForSession ? false : (isUploading || !isModelReady || !hasPromptContent || (isPromptSubmitPending && !isStreamingResponse))}
-            className={`px-4 md:px-5 h-9 md:h-auto md:py-2 rounded-lg text-sm font-medium transition-colors dark:border flex-shrink-0 min-w-[52px] flex items-center justify-center ${
-              hasPendingPermissionForSession
-                ? 'bg-highlight hover:bg-highlight/90 border-highlight text-highlight-foreground ring-highlight/20'
-                : 'bg-primary hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground disabled:cursor-not-allowed text-primary-foreground border-border/30'
-            }`}
-            title={hasPendingPermissionForSession ? t('View pending permission') : (isStreamingResponse ? t('Queue message') : t('Send'))}
-          >
-            <span className="whitespace-nowrap">{hasPendingPermissionForSession ? t('View') : (isStreamingResponse ? t('Queue') : t('Send'))}</span>
-          </button>
+          <>
+            <button
+              data-submit-prompt
+              onClick={hasPendingPermissionForSession ? () => setShowDialog(true) : () => void handleSubmit()}
+              disabled={hasPendingPermissionForSession ? false : isSubmitDisabled}
+              className={`px-4 md:px-5 h-9 md:h-auto md:py-2 text-sm font-medium transition-colors dark:border flex-shrink-0 min-w-[52px] flex items-center justify-center ${
+                showDeliveryMenu ? 'rounded-l-lg' : 'rounded-lg'
+              } ${
+                hasPendingPermissionForSession
+                  ? 'bg-highlight hover:bg-highlight/90 border-highlight text-highlight-foreground ring-highlight/20'
+                  : 'bg-primary hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground disabled:cursor-not-allowed text-primary-foreground border-border/30'
+              }`}
+              title={hasPendingPermissionForSession ? t('View pending permission') : (isStreamingResponse ? t('Queue message') : t('Send'))}
+            >
+              <span className="whitespace-nowrap">{hasPendingPermissionForSession ? t('View') : (isStreamingResponse ? t('Queue') : t('Send'))}</span>
+            </button>
+            {showDeliveryMenu && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    disabled={isSubmitDisabled}
+                    aria-label={t('Choose how to deliver')}
+                    className="-ml-1.5 md:-ml-2 flex h-9 md:h-auto md:py-2 flex-shrink-0 items-center rounded-r-lg border-l border-black/25 bg-primary px-1.5 text-primary-foreground hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground dark:border-y dark:border-r dark:border-y-border/30 dark:border-r-border/30"
+                  >
+                    <span className="flex h-5 items-center"><ChevronDown className="h-4 w-4" /></span>
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-64">
+                  <DropdownMenuItem onSelect={() => void handleSubmit('queue')} className="items-start gap-2">
+                    <Pause className="mt-0.5 h-4 w-4" />
+                    <span className="flex-1">
+                      {t('Queue')}
+                      <span className="block text-xs text-muted-foreground">{t('Handle after the current task')}</span>
+                    </span>
+                    <kbd className="font-mono text-[10px] text-muted-foreground">⌘↵</kbd>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void handleSubmit('steer')} className="items-start gap-2">
+                    <Zap className="mt-0.5 h-4 w-4 text-info" />
+                    <span className="flex-1">
+                      {t('Steer')}
+                      <span className="block text-xs text-muted-foreground">{t('Apply to the running task now')}</span>
+                    </span>
+                    <kbd className="font-mono text-[10px] text-muted-foreground">⌘⇧↵</kbd>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </>
         )}
       </div>
 

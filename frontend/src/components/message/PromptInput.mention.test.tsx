@@ -241,6 +241,36 @@ describe('PromptInput agent mention submission', () => {
     expect(mocks.switchSessionAgent).not.toHaveBeenCalled()
   })
 
+  it('steers a message with Cmd+Shift+Enter while a reply is running', async () => {
+    renderComponent({ isStreamingResponse: true })
+
+    const input = await screen.findByPlaceholderText('Send a message...')
+    fireEvent.change(input, { target: { value: 'use dates in file names' } })
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true, shiftKey: true })
+
+    await waitFor(() => expect(mocks.sendPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'use dates in file names', delivery: 'steer' }),
+      'local',
+    ))
+  })
+
+  it('keeps Cmd+Enter as queue and offers no delivery menu while idle', async () => {
+    const { unmount } = renderComponent({ isStreamingResponse: true })
+    const input = await screen.findByPlaceholderText('Send a message...')
+    fireEvent.change(input, { target: { value: 'later' } })
+    expect(screen.getByRole('button', { name: 'Choose how to deliver' })).toBeInTheDocument()
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
+    await waitFor(() => expect(mocks.sendPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({ delivery: 'queue' }),
+      'local',
+    ))
+    unmount()
+
+    renderComponent()
+    fireEvent.change(await screen.findByPlaceholderText('Send a message...'), { target: { value: 'now' } })
+    expect(screen.queryByRole('button', { name: 'Choose how to deliver' })).not.toBeInTheDocument()
+  })
+
   it('sends an @skill mention as a skill attachment', async () => {
     renderComponent()
 

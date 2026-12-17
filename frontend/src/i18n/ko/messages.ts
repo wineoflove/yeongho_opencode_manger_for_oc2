@@ -244,6 +244,13 @@ export const messages: Record<string, string> = {
   'Has comment': '코멘트 있음',
   'Remove quote': '인용 삭제',
   'Jump to source': '원문으로 이동',
+  'Steer now': '지금 반영',
+  'Back to queue': '대기로 되돌리기',
+  Steer: '즉시 반영',
+  'Apply to the running task now': '진행 중인 작업에 바로 반영',
+  'Handle after the current task': '지금 작업이 끝난 뒤 처리',
+  'Choose how to deliver': '전달 방식 선택',
+  'This message was already delivered or can no longer change': '이미 전달되었거나 더 이상 바꿀 수 없는 메시지입니다',
   'The quoted text is not shown in this session': '인용한 원문이 이 세션 화면에 없습니다',
   STEERING: '실행 중 반영',
   'Built-in commands do not use attachments; they were kept':
