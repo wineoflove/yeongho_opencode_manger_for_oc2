@@ -10,7 +10,7 @@ interface ShowArtifactCall {
 /**
  * Reads an assistant tool part as a completed `ocm` `show_artifact` call, or undefined for every
  * other tool, action, unfinished state, and set of parameters that does not validate. `resolvedPath`
- * is the absolute path the backend validated inside the session directory, when it recorded one.
+ * is the absolute path the backend validated inside the session directory or the workspace `.opencode` directory, when it recorded one.
  */
 export function readShowArtifactCall(part: SessionMessageAssistantTool): ShowArtifactCall | undefined {
   if (part.name !== MANAGER_TOOL_NAME || part.state.status !== 'completed') return undefined

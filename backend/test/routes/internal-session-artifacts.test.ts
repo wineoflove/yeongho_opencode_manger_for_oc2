@@ -18,11 +18,19 @@ describe('internal/session-artifacts routes', () => {
   let token: string
   let root: string
   let sessionDirectory: string
+  let sharedDirectory: string
+  let previousWorkspacePath: string | undefined
+  const outsideError = () =>
+    `Artifact path must be inside the session directory ${sessionDirectory} or the shared directory ${sharedDirectory}`
 
   beforeEach(() => {
     root = mkdtempSync(path.join(os.tmpdir(), 'ocm-internal-artifacts-'))
     sessionDirectory = path.join(root, 'session')
     mkdirSync(sessionDirectory, { recursive: true })
+    sharedDirectory = path.join(root, '.opencode')
+    mkdirSync(path.join(sharedDirectory, 'tmp', 'opencode'), { recursive: true })
+    previousWorkspacePath = process.env.WORKSPACE_PATH
+    process.env.WORKSPACE_PATH = root
 
     db = new Database(':memory:')
     migrate(db, allMigrations)
@@ -37,6 +45,8 @@ describe('internal/session-artifacts routes', () => {
   })
 
   afterEach(() => {
+    if (previousWorkspacePath === undefined) delete process.env.WORKSPACE_PATH
+    else process.env.WORKSPACE_PATH = previousWorkspacePath
     rmSync(root, { recursive: true, force: true })
   })
 
@@ -108,9 +118,61 @@ describe('internal/session-artifacts routes', () => {
     const res = await resolve({ path: 'link.html' })
 
     expect(res.status).toBe(400)
-    await expect(res.json()).resolves.toEqual({
-      error: `Artifact path must be inside the session directory ${sessionDirectory}`,
-    })
+    await expect(res.json()).resolves.toEqual({ error: outsideError() })
+  })
+
+  it('resolves an absolute path inside the workspace .opencode directory', async () => {
+    const filePath = path.join(sharedDirectory, 'tmp', 'opencode', 'video.html')
+    writeFileSync(filePath, '<video></video>')
+
+    const res = await resolve({ path: filePath })
+
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toEqual({ path: filePath })
+  })
+
+  it('resolves a relative path that reaches the workspace .opencode directory', async () => {
+    const filePath = path.join(sharedDirectory, 'tmp', 'opencode', 'video.html')
+    writeFileSync(filePath, '<video></video>')
+
+    const res = await resolve({ path: '../.opencode/tmp/opencode/video.html' })
+
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toEqual({ path: filePath })
+  })
+
+  it('rejects a symlink in the .opencode directory that escapes it', async () => {
+    const outside = path.join(root, 'outside.html')
+    writeFileSync(outside, '<h1>Outside</h1>')
+    const link = path.join(sharedDirectory, 'tmp', 'link.html')
+    symlinkSync(outside, link)
+
+    const res = await resolve({ path: link })
+
+    expect(res.status).toBe(400)
+    await expect(res.json()).resolves.toEqual({ error: outsideError() })
+  })
+
+  it('rejects a workspace file outside both the session and .opencode directories', async () => {
+    const other = path.join(root, 'repos', 'other')
+    mkdirSync(other, { recursive: true })
+    const filePath = path.join(other, 'report.html')
+    writeFileSync(filePath, '<h1>Other</h1>')
+
+    const res = await resolve({ path: filePath })
+
+    expect(res.status).toBe(400)
+    await expect(res.json()).resolves.toEqual({ error: outsideError() })
+  })
+
+  it('returns 400 for a non-HTML file in the .opencode directory', async () => {
+    const filePath = path.join(sharedDirectory, 'tmp', 'clip.mp4')
+    writeFileSync(filePath, 'not really a video')
+
+    const res = await resolve({ path: filePath })
+
+    expect(res.status).toBe(400)
+    await expect(res.json()).resolves.toEqual({ error: 'Artifact must be an .html file' })
   })
 
   it('returns 404 when the file does not exist', async () => {
@@ -126,9 +188,7 @@ describe('internal/session-artifacts routes', () => {
     const res = await resolve({ path: '../x.html' })
 
     expect(res.status).toBe(400)
-    await expect(res.json()).resolves.toEqual({
-      error: `Artifact path must be inside the session directory ${sessionDirectory}`,
-    })
+    await expect(res.json()).resolves.toEqual({ error: outsideError() })
   })
 
   it('returns 400 when the file is not an .html file', async () => {

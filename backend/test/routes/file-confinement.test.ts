@@ -87,6 +87,23 @@ test('retains external alias reads, ranges and nested creation', async () => {
   expect(await readFile(join(external, 'new/folder/note.txt'), 'utf8')).toBe('created')
 })
 
+test('serves an HTML artifact from the workspace .opencode directory by absolute path', async () => {
+  const directory = join(getWorkspacePath(), '.opencode', 'tmp', basename(root))
+  await mkdir(directory, { recursive: true })
+  const artifact = join(directory, 'artifact.html')
+  await writeFile(artifact, '<h1>Artifact</h1>')
+  try {
+    const response = await raw(artifact)
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('text/html')
+    expect(response.headers.get('content-security-policy')).toBe('sandbox allow-scripts')
+    expect(await response.text()).toBe('<h1>Artifact</h1>')
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 test('downloads a PDF with a Korean filename and preserves its original bytes', async () => {
   const filename = "술과-잠 (1)'%.pdf"
   const content = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0xff])

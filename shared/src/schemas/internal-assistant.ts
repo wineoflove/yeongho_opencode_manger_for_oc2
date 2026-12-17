@@ -48,7 +48,7 @@ export const ShowArtifactParamsSchema = z
       .min(1)
       .max(1000)
       .describe(
-        'Path of a self-contained .html file the agent wrote, relative to the session directory or absolute inside it. Inline your own CSS and JavaScript; libraries may load from public CDNs.',
+        'Path of a self-contained .html file the agent wrote, relative to the session directory, or absolute inside the session directory or the workspace .opencode directory. Inline your own CSS and JavaScript; libraries may load from public CDNs.',
       ),
   })
   .strict()
