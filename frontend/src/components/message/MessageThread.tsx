@@ -1,5 +1,5 @@
 import { memo, useCallback, useMemo, useState } from "react";
-import { Pencil, Loader2 } from "lucide-react";
+import { Pencil, Loader2, User as UserIcon } from "lucide-react";
 import {
   assistantText,
   formatOpenCodeModelRef,
@@ -512,11 +512,66 @@ const MessageRow = memo(function MessageRow({
       <div className="group py-2" data-message-id={message.id}>
         <div
           className={cn(
-            "border-l-[3px] bg-muted px-4 py-3",
-            isEditingThisMessage ? "border-info" : "border-primary",
+            "overflow-hidden rounded-lg border",
+            isEditingThisMessage
+              ? "border-info/60 bg-info/10"
+              : "border-warning/60 bg-warning/10",
           )}
         >
-          <div className="text-foreground">
+          <div
+            className={cn(
+              "flex min-h-8 items-center gap-2 px-3 py-1 text-xs font-semibold text-foreground",
+              isEditingThisMessage ? "bg-info/25" : "bg-warning/25",
+            )}
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                "grid h-[18px] w-[18px] place-items-center rounded-full text-background",
+                isEditingThisMessage ? "bg-info" : "bg-warning",
+              )}
+            >
+              <UserIcon className="h-3 w-3" />
+            </span>
+            <span>{t("User")}</span>
+            <span className="ml-auto flex items-center gap-2 font-normal text-muted-foreground">
+              {(canEditUserMessage && nextAssistantMessageId) ||
+              canUndoUserMessage ? (
+                <span className="flex items-center gap-1 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+                  {canEditUserMessage && nextAssistantMessageId && (
+                    <button
+                      onClick={() =>
+                        handleStartEditUserMessage(
+                          message.id,
+                          nextAssistantMessageId,
+                        )
+                      }
+                      className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+                      title={t("Edit message")}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+
+                  {canUndoUserMessage && (
+                    <UserMessageActionButtons
+                      sessionId={sessionID}
+                      directory={directory}
+                      userMessageId={message.id}
+                      userMessageContent={messageTextContent}
+                      onUndo={onUndoMessage}
+                    />
+                  )}
+                </span>
+              ) : null}
+              <time dateTime={new Date(message.time.created).toISOString()}>
+                {new Date(message.time.created).toLocaleTimeString(
+                  intlLocale(),
+                )}
+              </time>
+            </span>
+          </div>
+          <div className="px-4 py-3 text-foreground">
             {isEditingThisMessage && nextAssistantMessageId ? (
               <EditableUserMessage
                 sessionId={sessionID}
@@ -544,47 +599,11 @@ const MessageRow = memo(function MessageRow({
                 isEditable={false}
               />
             )}
-          </div>
-
-          <UserAttachments
-            files={message.files}
-            agents={message.agents}
-            skills={message.skills}
-          />
-
-          <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-            <span>
-              {new Date(message.time.created).toLocaleTimeString(intlLocale())}
-            </span>
-            {(canEditUserMessage && nextAssistantMessageId) ||
-            canUndoUserMessage ? (
-              <span className="flex items-center gap-1 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
-                {canEditUserMessage && nextAssistantMessageId && (
-                  <button
-                    onClick={() =>
-                      handleStartEditUserMessage(
-                        message.id,
-                        nextAssistantMessageId,
-                      )
-                    }
-                    className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
-                    title={t("Edit message")}
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                  </button>
-                )}
-
-                {canUndoUserMessage && (
-                  <UserMessageActionButtons
-                    sessionId={sessionID}
-                    directory={directory}
-                    userMessageId={message.id}
-                    userMessageContent={messageTextContent}
-                    onUndo={onUndoMessage}
-                  />
-                )}
-              </span>
-            ) : null}
+            <UserAttachments
+              files={message.files}
+              agents={message.agents}
+              skills={message.skills}
+            />
           </div>
         </div>
       </div>
@@ -721,6 +740,16 @@ const MessageRow = memo(function MessageRow({
               </span>
             </>
           )}
+          <span aria-hidden="true">·</span>
+          <time
+            dateTime={new Date(
+              message.time.completed ?? message.time.created,
+            ).toISOString()}
+          >
+            {new Date(
+              message.time.completed ?? message.time.created,
+            ).toLocaleTimeString(intlLocale())}
+          </time>
           <span className="flex items-center gap-1 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
             <CopyButton
               content={messageTextContent}
