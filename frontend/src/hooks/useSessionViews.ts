@@ -20,13 +20,15 @@ export function useSessionViews() {
 }
 
 /**
- * Whether a session changed after the operator last viewed it. Sessions last updated before view
- * tracking started count as viewed, and an unknown view state never reports a session as unviewed.
+ * Whether the session's last assistant run finished after the operator last viewed it. OpenCode
+ * records that finish as `time.idle`; sessions that never finished a run, or finished before view
+ * tracking started, count as viewed, and an unknown view state never reports a session as unviewed.
  */
 export function isSessionUnviewed(session: Session, views: SessionViews | undefined): boolean {
-  if (!views) return false
+  const finishedAt = session.time.idle
+  if (!views || finishedAt === undefined) return false
   const viewedAt = Math.max(views.views[session.id] ?? 0, views.trackingStartedAt)
-  return session.time.updated > viewedAt
+  return finishedAt > viewedAt
 }
 
 function useMarkSessionViewed() {

@@ -16,7 +16,7 @@ type SessionFixture = {
   id: string
   projectID: string
   title: string
-  time: { created: number; updated: number; archived?: number }
+  time: { created: number; updated: number; idle?: number; archived?: number }
   location: { directory: string }
   parentID?: string
   cost: number
@@ -135,7 +135,7 @@ function createSession(id: string, directory: string, updated = Date.now()): Ses
     id,
     projectID: 'proj-1',
     title: `Session ${id}`,
-    time: { created: updated - 10000, updated },
+    time: { created: updated - 10000, updated, idle: updated },
     location: { directory },
     cost: 0,
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
