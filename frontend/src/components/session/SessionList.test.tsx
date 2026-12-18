@@ -39,6 +39,7 @@ const {
   lastSessionsHookArgs,
   sessionPinsData,
   togglePinMock,
+  setArchivedMock,
 } = vi.hoisted(() => ({
   createSessionMock: vi.fn(),
   deleteSessionMock: vi.fn(),
@@ -76,6 +77,7 @@ const {
     pinnedAt: number;
   }>,
   togglePinMock: vi.fn(),
+  setArchivedMock: vi.fn(),
 }));
 
 vi.mock("@/hooks/useOpenCode", async (importOriginal) => {
@@ -128,6 +130,10 @@ vi.mock("@/hooks/useSessionPins", () => ({
   useToggleSessionPin: () => ({ mutate: togglePinMock }),
 }));
 
+vi.mock("@/hooks/useSessionArchive", () => ({
+  useSetSessionsArchived: () => ({ mutate: setArchivedMock, isPending: false }),
+}));
+
 vi.mock("@/hooks/useChangeWalkthrough", () => ({
   useWalkthroughHelperSessionIds: () => new Set<string>(),
 }));
@@ -171,6 +177,57 @@ describe("SessionList", () => {
     lastSessionsHookArgs.current = undefined;
     sessionPinsData.splice(0, sessionPinsData.length);
     togglePinMock.mockReset();
+    setArchivedMock.mockReset();
+  });
+
+  it("splits sessions into active and archived tabs and archives or restores them", async () => {
+    const user = userEvent.setup();
+    sessionsData.splice(
+      0,
+      sessionsData.length,
+      { id: "ses_live", title: "live session", location: { directory: "/w/a" }, time: { updated: Date.now() } },
+      {
+        id: "ses_old",
+        title: "old session",
+        location: { directory: "/w/a" },
+        time: { updated: Date.now(), archived: Date.now() - 60_000 },
+      },
+    );
+
+    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
+
+    expect(screen.getByText("live session")).toBeInTheDocument();
+    expect(screen.queryByText("old session")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Session actions" }));
+    await user.click(screen.getByText("Archive"));
+    expect(setArchivedMock).toHaveBeenCalledWith({ sessionIDs: ["ses_live"], archived: true });
+
+    await user.click(screen.getByRole("tab", { name: "Archived" }));
+    expect(screen.queryByText("live session")).not.toBeInTheDocument();
+    expect(screen.getByText("old session")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Restore/ }));
+    expect(setArchivedMock).toHaveBeenLastCalledWith({ sessionIDs: ["ses_old"], archived: false });
+  });
+
+  it("archives the selected sessions in manage mode", async () => {
+    const user = userEvent.setup();
+    sessionsData.splice(
+      0,
+      sessionsData.length,
+      { id: "ses_1", title: "first", location: { directory: "/w/a" }, time: { updated: Date.now() } },
+      { id: "ses_2", title: "second", location: { directory: "/w/a" }, time: { updated: Date.now() } },
+    );
+
+    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: "Manage sessions" }));
+    await user.click(screen.getByRole("button", { name: "Select All" }));
+    await user.click(screen.getByRole("button", { name: "Archive" }));
+
+    expect(setArchivedMock).toHaveBeenCalledWith(
+      { sessionIDs: ["ses_1", "ses_2"], archived: true },
+      expect.objectContaining({ onSuccess: expect.any(Function) }),
+    );
   });
 
   it("selects duplicate session IDs independently by directory", async () => {

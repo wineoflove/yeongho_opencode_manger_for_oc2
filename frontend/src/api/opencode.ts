@@ -324,6 +324,10 @@ export async function sendPrompt(input: SendPromptInput, serverId?: string): Pro
   )
 }
 
+export async function setSessionArchived(sessionID: string, archived: boolean, serverId?: string): Promise<void> {
+  await callOpenCode((api) => api.session.update({ sessionID, archived }), serverId)
+}
+
 export async function updateInboxDelivery(
   input: { sessionID: string; inboxID: string; delivery: 'steer' | 'queue' },
   serverId?: string,

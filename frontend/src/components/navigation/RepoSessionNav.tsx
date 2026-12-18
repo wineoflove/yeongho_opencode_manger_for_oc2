@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
-import { Bell, ChevronDown, ChevronRight, HelpCircle, Loader2, Pin, Plus, X } from 'lucide-react'
+import { Archive, Bell, ChevronDown, ChevronRight, HelpCircle, Loader2, MoreVertical, Pin, PinOff, Plus, X } from 'lucide-react'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { useToggleSessionPin } from '@/hooks/useSessionPins'
+import { useSetSessionsArchived } from '@/hooks/useSessionArchive'
 import { SessionStatusIndicator } from '@/components/ui/session-status-indicator'
 import { RepoActivityIndicator } from '@/components/activity/RepoActivityIndicator'
 import { useForms, usePermissions } from '@/contexts/EventContext'
@@ -133,45 +136,92 @@ export function SessionNavRow({ item, isCurrent, onSelect, repoLabel }: SessionN
   const branchLabel = item.worktreeBranch ?? item.branchLabel
 
   return (
-    <button
-      type="button"
-      onClick={() => onSelect(item.path)}
-      aria-current={isCurrent ? 'page' : undefined}
-      title={branchLabel ? `${item.repoLabel} · ${branchLabel}` : item.repoLabel}
-      className={cn(
-        'flex h-9 w-full items-center gap-2 pl-4 pr-3.5 text-left text-[13.5px] text-foreground hover:bg-accent/50',
-        isCurrent && 'bg-primary/25 font-semibold',
-      )}
-    >
-      <span className="flex w-3 shrink-0 items-center justify-center">
-        {isUnviewed ? (
-          <UnviewedDot label={t('New reply')} />
-        ) : (
-          item.isPinned && <Pin className="h-3 w-3" aria-label={t('Pinned')} />
+    <div className="group/row relative">
+      <button
+        type="button"
+        onClick={() => onSelect(item.path)}
+        aria-current={isCurrent ? 'page' : undefined}
+        title={branchLabel ? `${item.repoLabel} · ${branchLabel}` : item.repoLabel}
+        className={cn(
+          'flex h-9 w-full items-center gap-2 pl-4 pr-3.5 text-left text-[13.5px] text-foreground hover:bg-accent/50 group-hover/row:bg-accent/50',
+          isCurrent && 'bg-primary/25 font-semibold group-hover/row:bg-primary/25',
         )}
-      </span>
-      <span className={cn('min-w-0 flex-1 truncate', isUnviewed && 'font-bold')}>
-        {item.session.title || t('Untitled Session')}
-      </span>
-      {repoLabel && (
-        <span className="max-w-24 shrink-0 truncate text-xs text-highlight">{repoLabel}</span>
-      )}
-      {item.worktreeBranch && (
-        <span className="max-w-24 shrink-0 truncate font-mono text-[11px] text-primary">
-          {item.worktreeBranch}
+      >
+        <span className="flex w-3 shrink-0 items-center justify-center">
+          {isUnviewed ? (
+            <UnviewedDot label={t('New reply')} />
+          ) : (
+            item.isPinned && <Pin className="h-3 w-3" aria-label={t('Pinned')} />
+          )}
         </span>
-      )}
-      <SessionStatusIndicator sessionID={item.session.id} />
-      {hasPermission(item.session.id) && (
-        <Bell className="h-3 w-3 shrink-0 text-highlight" aria-label={t('Pending permission')} />
-      )}
-      {hasForm(item.session.id) && (
-        <HelpCircle className="h-3 w-3 shrink-0 text-info" aria-label={t('Pending form')} />
-      )}
-      <span className="ml-auto min-w-[30px] shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-        {formatShortRelativeTime(new Date(item.session.time.updated))}
-      </span>
-    </button>
+        <span className={cn('min-w-0 flex-1 truncate', isUnviewed && 'font-bold')}>
+          {item.session.title || t('Untitled Session')}
+        </span>
+        {repoLabel && (
+          <span className="max-w-24 shrink-0 truncate text-xs text-highlight">{repoLabel}</span>
+        )}
+        {item.worktreeBranch && (
+          <span className="max-w-24 shrink-0 truncate font-mono text-[11px] text-primary">
+            {item.worktreeBranch}
+          </span>
+        )}
+        <SessionStatusIndicator sessionID={item.session.id} />
+        {hasPermission(item.session.id) && (
+          <Bell className="h-3 w-3 shrink-0 text-highlight" aria-label={t('Pending permission')} />
+        )}
+        {hasForm(item.session.id) && (
+          <HelpCircle className="h-3 w-3 shrink-0 text-info" aria-label={t('Pending form')} />
+        )}
+        <span className="ml-auto min-w-[30px] shrink-0 text-right text-xs tabular-nums text-muted-foreground group-hover/row:invisible group-has-[[data-state=open]]/row:invisible">
+          {formatShortRelativeTime(new Date(item.session.time.updated))}
+        </span>
+      </button>
+      <SessionNavRowMenu item={item} />
+    </div>
+  )
+}
+
+/** The hover menu of a sidebar session row: pin to top for local sessions, and archive. */
+function SessionNavRowMenu({ item }: { item: SidebarSessionItem }) {
+  const togglePin = useToggleSessionPin()
+  const setArchived = useSetSessionsArchived()
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={t('Session actions')}
+          className="absolute right-2 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover/row:opacity-100 data-[state=open]:bg-accent data-[state=open]:opacity-100"
+        >
+          <MoreVertical className="h-3.5 w-3.5" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-44">
+        {!item.serverId && (
+          <DropdownMenuItem
+            onClick={() =>
+              togglePin.mutate({
+                sessionId: item.session.id,
+                directory: item.session.location.directory,
+                pinned: !item.isPinned,
+              })
+            }
+          >
+            {item.isPinned ? <PinOff className="mr-2 h-4 w-4" /> : <Pin className="mr-2 h-4 w-4" />}
+            {item.isPinned ? t('Unpin') : t('Pin to top')}
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem
+          onClick={() =>
+            setArchived.mutate({ sessionIDs: [item.session.id], archived: true, serverId: item.serverId })
+          }
+        >
+          <Archive className="mr-2 h-4 w-4" />
+          {t('Archive')}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 

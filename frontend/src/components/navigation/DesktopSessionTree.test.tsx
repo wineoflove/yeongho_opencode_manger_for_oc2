@@ -41,6 +41,7 @@ const {
   sessionsHasNextPage,
   searchError,
   sessionViewsData,
+  setArchivedMock,
 } = vi.hoisted(() => ({
   listReposMock: vi.fn(),
   getRepoSiblingsMock: vi.fn(),
@@ -55,6 +56,7 @@ const {
   sessionsHasNextPage: { current: false },
   searchError: { current: false },
   sessionViewsData: { current: undefined as SessionViews | undefined },
+  setArchivedMock: vi.fn(),
 }))
 
 vi.mock('@/api/repos', async (importOriginal) => {
@@ -95,6 +97,11 @@ vi.mock('@/hooks/useOpenCode', async (importOriginal) => {
 vi.mock('@/hooks/useSessionPins', () => ({
   SESSION_PINS_QUERY_KEY: ['session-pins'],
   useSessionPins: () => ({ data: sessionPinsData.current }),
+  useToggleSessionPin: () => ({ mutate: vi.fn() }),
+}))
+
+vi.mock('@/hooks/useSessionArchive', () => ({
+  useSetSessionsArchived: () => ({ mutate: setArchivedMock, isPending: false }),
 }))
 
 vi.mock('@/hooks/useSessionViews', async (importOriginal) => {
@@ -199,6 +206,18 @@ describe('DesktopSessionTree', () => {
     sessionsHasNextPage.current = false
     searchError.current = false
     sessionViewsData.current = undefined
+    setArchivedMock.mockReset()
+  })
+
+  it('archives a session from the sidebar row menu', async () => {
+    const user = userEvent.setup()
+    render(<DesktopSessionTree />, { wrapper: createWrapper(['/repos/1']) })
+
+    await screen.findByRole('button', { name: /^Session a1/ })
+    await user.click(screen.getByRole('button', { name: 'Session actions' }))
+    await user.click(await screen.findByText('Archive'))
+
+    expect(setArchivedMock).toHaveBeenCalledWith({ sessionIDs: ['a1'], archived: true, serverId: undefined })
   })
 
   it('lists every repo by last access, even inside a repo, with no Recent section', async () => {

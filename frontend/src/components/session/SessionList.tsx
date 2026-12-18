@@ -17,7 +17,11 @@ import { SessionCard } from "./SessionCard";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Search, Trash2, Pencil, X } from "lucide-react";
+import { Search, Trash2, Pencil, X, Archive, ArchiveRestore } from "lucide-react";
+import { useSetSessionsArchived } from "@/hooks/useSessionArchive";
+
+const SESSION_ARCHIVE_VIEWS = ["active", "archived"] as const;
+type SessionArchiveView = (typeof SESSION_ARCHIVE_VIEWS)[number];
 import { useSessionSearch } from "@/hooks/useSessionSearch";
 import { t } from "@/i18n/translate";
 import { MessageSearchResults } from "./MessageSearchResults";
@@ -95,16 +99,53 @@ export const SessionList = ({
     new Set(),
   );
   const [manageMode, setManageMode] = useState(false);
+  const [view, setView] = useState<SessionArchiveView>("active");
+  const setArchived = useSetSessionsArchived();
   const sessionListRef = useRef<HTMLDivElement>(null);
+  const visibleSessions = useMemo(
+    () =>
+      filteredSessions.filter(
+        (session) => (session.time.archived !== undefined) === (view === "archived"),
+      ),
+    [filteredSessions, view],
+  );
 
   const {
     pinned: pinnedSessions,
     today: todaySessions,
     older: olderSessions,
   } = useMemo(
-    () => partitionSessions(filteredSessions, pinnedKeys, getSessionKey),
-    [filteredSessions, pinnedKeys],
+    () => partitionSessions(visibleSessions, pinnedKeys, getSessionKey),
+    [visibleSessions, pinnedKeys],
   );
+
+  const changeView = (next: SessionArchiveView) => {
+    setView(next);
+    setSelectedSessions(new Set());
+  };
+
+  const handleToggleArchive = (session: Session) => {
+    setArchived.mutate({
+      sessionIDs: [session.id],
+      archived: session.time.archived === undefined,
+    });
+  };
+
+  const handleBulkArchive = () => {
+    const sessionIDs = visibleSessions
+      .filter((session) => selectedSessions.has(getSessionKey(session)))
+      .map((session) => session.id);
+    if (sessionIDs.length === 0) return;
+    setArchived.mutate(
+      { sessionIDs, archived: view === "active" },
+      {
+        onSuccess: () => {
+          setSelectedSessions(new Set());
+          setManageMode(false);
+        },
+      },
+    );
+  };
 
   const handleTogglePin = (session: Session) => {
     const directory = session.location.directory;
@@ -186,8 +227,8 @@ export const SessionList = ({
   };
 
   const allVisibleSelected =
-    filteredSessions.length > 0 &&
-    filteredSessions.every((session) =>
+    visibleSessions.length > 0 &&
+    visibleSessions.every((session) =>
       selectedSessions.has(getSessionKey(session)),
     );
 
@@ -195,13 +236,13 @@ export const SessionList = ({
     if (allVisibleSelected) {
       setSelectedSessions(new Set());
     } else {
-      setSelectedSessions(new Set(filteredSessions.map(getSessionKey)));
+      setSelectedSessions(new Set(visibleSessions.map(getSessionKey)));
     }
   };
 
   const handleBulkDelete = () => {
     if (selectedSessions.size > 0) {
-      const selectedTargets = filteredSessions
+      const selectedTargets = visibleSessions
         .filter((session) => selectedSessions.has(getSessionKey(session)))
         .map(getDeleteTarget);
       if (selectedTargets.length === 0) return;
@@ -227,6 +268,7 @@ export const SessionList = ({
           toggleSessionSelection(session, selected)
         }
         onTogglePin={() => handleTogglePin(session)}
+        onToggleArchive={() => handleToggleArchive(session)}
         onDelete={(e) => handleDelete(session, e)}
       />
     );
@@ -298,6 +340,20 @@ export const SessionList = ({
             </Button>
             <Button
               variant="ghost"
+              onClick={handleBulkArchive}
+              disabled={selectedSessions.size === 0 || setArchived.isPending}
+              className="shrink-0 h-9 text-xs text-info hover:text-info"
+              size="sm"
+            >
+              {view === "active" ? (
+                <Archive className="w-3 h-3 mr-1" />
+              ) : (
+                <ArchiveRestore className="w-3 h-3 mr-1" />
+              )}
+              {view === "active" ? t("Archive") : t("Restore")}
+            </Button>
+            <Button
+              variant="ghost"
               onClick={handleBulkDelete}
               disabled={selectedSessions.size === 0}
               className="shrink-0 h-9 text-xs text-destructive hover:text-destructive"
@@ -345,6 +401,28 @@ export const SessionList = ({
             </Button>
           </div>
         )}
+        <div
+          role="tablist"
+          aria-label={t("Session view")}
+          className="mt-2 inline-flex overflow-hidden rounded-md border border-border text-xs"
+        >
+          {SESSION_ARCHIVE_VIEWS.map((option) => (
+            <button
+              key={option}
+              type="button"
+              role="tab"
+              aria-selected={view === option}
+              onClick={() => changeView(option)}
+              className={
+                view === option
+                  ? "bg-accent px-3 py-1 font-semibold text-foreground"
+                  : "px-3 py-1 text-muted-foreground hover:text-foreground"
+              }
+            >
+              {option === "active" ? t("Active") : t("Archived")}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div
@@ -361,7 +439,7 @@ export const SessionList = ({
             </div>
           ) : renderSessions ? (
             renderSessions({
-              sessions: filteredSessions,
+              sessions: visibleSessions,
               searchQuery: query,
               renderSessionCard: (session) =>
                 renderSessionCard(
@@ -369,11 +447,13 @@ export const SessionList = ({
                   pinnedKeys.has(getSessionKey(session)),
                 ),
             })
-          ) : filteredSessions.length === 0 && !isFetchingNextPage ? (
+          ) : visibleSessions.length === 0 && !isFetchingNextPage ? (
             <div className="text-sm text-muted-foreground text-center py-4">
               {isSearchPending
                 ? t("Searching sessions...")
-                : t("No sessions found")}
+                : view === "archived"
+                  ? t("No archived sessions")
+                  : t("No sessions found")}
             </div>
           ) : (
             <>

@@ -2,7 +2,7 @@ import { useRef, useEffect } from 'react'
 import { Card } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { SessionStatusIndicator } from '@/components/ui/session-status-indicator'
-import { Trash2, Clock, MoreVertical, Pin, PinOff } from 'lucide-react'
+import { Trash2, Clock, MoreVertical, Pin, PinOff, Archive, ArchiveRestore } from 'lucide-react'
 import { formatRelativeTime } from '@/i18n/format'
 import type { Session } from '@/api/types'
 import { useSwipe } from '@/hooks/useSwipe'
@@ -16,6 +16,7 @@ interface SessionCardProps {
   manageMode: boolean
   isPinned?: boolean
   onTogglePin?: () => void
+  onToggleArchive?: () => void
   onSelect: (sessionID: string) => void
   onToggleSelection: (selected: boolean) => void
   onDelete: (e: React.MouseEvent<HTMLButtonElement>) => void
@@ -27,11 +28,13 @@ export const SessionCard = ({
   manageMode,
   isPinned,
   onTogglePin,
+  onToggleArchive,
   onSelect,
   onToggleSelection,
   onDelete,
 }: SessionCardProps) => {
   const cardRef = useRef<HTMLDivElement>(null)
+  const archivedAt = session.time.archived
   const { bind, swipeOffset, isOpen, isSwipingBack, close, swipeStyles } = useSwipe()
 
   useEffect(() => {
@@ -119,14 +122,35 @@ export const SessionCard = ({
                     </h3>
                   </div>
                   <div className="flex items-center gap-2 mt-0.5 text-xs text-muted-foreground">
-                    <span className="flex items-center">
-                      <Clock className="w-3 h-3 mr-1" />
-                      {formatRelativeTime(session.time.updated)}
-                    </span>
+                    {archivedAt !== undefined ? (
+                      <span className="flex items-center">
+                        <Archive className="w-3 h-3 mr-1" />
+                        {t('Archived {time}', { time: formatRelativeTime(archivedAt) })}
+                      </span>
+                    ) : (
+                      <span className="flex items-center">
+                        <Clock className="w-3 h-3 mr-1" />
+                        {formatRelativeTime(session.time.updated)}
+                      </span>
+                    )}
                     <SessionStatusIndicator sessionID={session.id} />
                   </div>
                 </div>
-                {onTogglePin && (
+                {archivedAt !== undefined && onToggleArchive && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 shrink-0 px-2 text-xs text-info border-info/50 hover:text-info"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onToggleArchive()
+                    }}
+                  >
+                    <ArchiveRestore className="w-3.5 h-3.5 mr-1" />
+                    {t('Restore')}
+                  </Button>
+                )}
+                {(onTogglePin || onToggleArchive) && (
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button
@@ -145,10 +169,22 @@ export const SessionCard = ({
                       onClick={(e) => e.stopPropagation()}
                       onPointerDown={(e) => e.stopPropagation()}
                     >
-                      <DropdownMenuItem onClick={() => onTogglePin()}>
-                        {isPinned ? <PinOff className="w-4 h-4 mr-2" /> : <Pin className="w-4 h-4 mr-2" />}
-                        {isPinned ? t('Unpin') : t('Pin to top')}
-                      </DropdownMenuItem>
+                      {onTogglePin && (
+                        <DropdownMenuItem onClick={() => onTogglePin()}>
+                          {isPinned ? <PinOff className="w-4 h-4 mr-2" /> : <Pin className="w-4 h-4 mr-2" />}
+                          {isPinned ? t('Unpin') : t('Pin to top')}
+                        </DropdownMenuItem>
+                      )}
+                      {onToggleArchive && (
+                        <DropdownMenuItem onClick={() => onToggleArchive()}>
+                          {archivedAt !== undefined ? (
+                            <ArchiveRestore className="w-4 h-4 mr-2" />
+                          ) : (
+                            <Archive className="w-4 h-4 mr-2" />
+                          )}
+                          {archivedAt !== undefined ? t('Restore') : t('Archive')}
+                        </DropdownMenuItem>
+                      )}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 )}
