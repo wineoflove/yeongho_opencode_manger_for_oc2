@@ -1,6 +1,6 @@
 # OC2 새 Mac 설치 가이드
 
-맥미니에서 운영 중인 OC2 환경을 다른 Mac(Apple Silicon)에 같은 구성으로 설치하는 절차입니다. 2026-12-02 맥미니 상태를 기준으로 작성했습니다. 설치한 뒤의 개발 도구·MCP·스킬 업데이트는 [OC2 Mac 도구 업데이트 가이드](oc2-mac-tool-updates.md)를 따릅니다.
+맥미니에서 운영 중인 OC2 환경을 다른 Mac(Apple Silicon)에 같은 구성으로 설치하는 절차입니다. OC2와 CLIProxy의 설치 기준은 2026-12-21 맥미니에서 검증한 실행 파일과 일치합니다. 설치한 뒤의 개발 도구·MCP·스킬 업데이트는 [OC2 Mac 도구 업데이트 가이드](oc2-mac-tool-updates.md)를 따릅니다.
 
 설치 범위:
 
@@ -29,11 +29,11 @@ OC2 ─▶ MCP  context7 :CONTEXT7 · firecrawl :FIRECRAWL · markitdown :MARKIT
 
 포트는 이 Mac에 맞게 정합니다([1.1](#11-포트-정하기)). 맥미니 기본값은 Manager `5106`, OC2 `5107`, preview `5108`, CLIProxy `5117`, Headroom `18788`, MCP `5121`~`5124`입니다.
 
-**설치 버전은 가이드에 적혀 있지 않습니다.** 맥미니가 지금 실제로 쓰는 버전이 [`deploy/new-mac/versions.env`](../deploy/new-mac/versions.env)에 기록되어 있고, 이 가이드의 명령은 모두 그 값을 읽어 설치합니다. 그래서 언제 받아 가도 그 시점 맥미니의 최신 버전으로 설치됩니다. 이 파일과 번들은 맥미니에서 `publish-baseline.sh`로 갱신합니다([12.6](#126-설치-기준-갱신-맥미니)).
+**설치 버전과 SHA-256은 [`deploy/new-mac/versions.env`](../deploy/new-mac/versions.env)에서 읽습니다.** 같은 커밋의 번들과 함께 사용하세요. 이 파일은 실시간 조회 결과가 아니라 맥미니에서 검증한 뒤 게시한 설치 기준입니다([12.6](#126-설치-기준-갱신-맥미니)).
 
 | 구성 요소 | 버전을 정하는 곳 | 원본 |
 | --- | --- | --- |
-| OC2 native | `OC2_VERSION`, `OC2_SHA256` | `wineoflove/yeongho_opencode2` Release `v<OC2_VERSION>`(바이너리), `main`(소스), upstream `anomalyco/opencode` |
+| OC2 native | `OC2_VERSION`, `OC2_SHA256` | `wineoflove/yeongho_opencode2` Release `v<OC2_VERSION>`(바이너리)와 같은 태그의 소스, upstream `anomalyco/opencode` |
 | OCM (Manager) | 포크 `main` 최신 커밋 | `wineoflove/yeongho_opencode_manger_for_oc2`, upstream `chriswritescode-dev/opencode-manager` |
 | 맥미니 운영 파일 번들 | `deploy/new-mac/oc2-macmini-bundle.tgz`(`SHA256SUMS`로 검증) | 이 저장소 (비밀값 제외) |
 | 워크스페이스 설정·스킬·학습 저장소 | 처음 설치 때 `macmini` 브랜치 → 이후 이 Mac 전용 `<기기명>-<계정명>` 브랜치 | `wineoflove/ocm-workspace-config` (비공개) |
@@ -1392,28 +1392,19 @@ upstream 변경을 포크에 반영할 때는 `git fetch upstream` 후 별도 �
 
 ### 12.2 OC2 native
 
-1. 새 upstream 태그를 받습니다: `git -C $W/repos/oc2-custom fetch --no-tags upstream refs/tags/vX.Y.Z:refs/tags/vX.Y.Z`
-2. 현재 포크 변경을 추출합니다: `git -C $W/repos/oc2-custom diff <현재 기반 upstream 태그> origin/main > $S/run/fork.patch`. `main` 트리는 기반 upstream 태그 + 포크 패치입니다. 기반 태그는 `main` 최신 커밋 메시지의 `Base: upstream vX.Y.Z`에서 확인합니다.
-3. `vX.Y.Z`에서 worktree를 만들고 `git apply -3 $S/run/fork.patch`로 적용한 뒤 충돌을 해결합니다. 포크 관련 테스트(`packages/core/test/account-pool*`, `credential*`, `config/*` 등)와 `bun run check`를 실행합니다.
-4. 커밋 `feat(ocm-pool): OC2 custom X.Y.Z-ocm-pool.<N+1>`을 만들고, 기존 `main`을 첫 부모로 하는 merge 커밋을 만들어 push합니다. 이렇게 하면 force push가 필요 없습니다. zsh에서는 `"${M}:refs/heads/main"`처럼 변수를 중괄호로 감싸야 `:r` 수정자로 해석되지 않습니다.
-
-   ```bash
-   M=$(git commit-tree <패치 커밋>^{tree} -p origin/main -p <패치 커밋> -m "merge: OC2 custom X.Y.Z-ocm-pool.<N+1> into main")
-   git push origin "${M}:refs/heads/main"
-   ```
-
-5. [4.3 B](#43-oc2-커스텀-native)와 같은 방식으로 빌드합니다. `OPENCODE_VERSION`과 Bun 버전은 새 `packageManager`에 맞춥니다. 결과물은 `$S/opencode/X.Y.Z-ocm-pool.<N+1>/opencode`에 둡니다.
-6. 새 Mac이 같은 바이너리를 받도록 하는 Release는, 전환이 끝난 뒤 맥미니에서 [12.6](#126-설치-기준-갱신-맥미니)을 실행하면 운영 바이너리로 자동으로 만들어집니다.
-
-7. 전환은 외부 1회성 작업으로 진행합니다.
+1. 현재 운영 태그와 `origin/main`의 커밋을 대조합니다. 이전·새 upstream 태그는 별도 비교용 저장소에서 확인합니다. 원본 이력이나 자격증명 상수를 공개 포크에 가져오지 않습니다.
+2. 기존 포크를 기준으로 새 upstream 변경을 이식합니다. 계정 풀·요청별 인증, Manager 보고 API와 필수 승인, Google AI Plan 비활성화, 기본 위임 깊이 1을 회귀 테스트합니다.
+3. [4.3 B](#43-oc2-커스텀-native)처럼 소스의 `packageManager`에 고정된 Bun으로 빌드합니다. `OPENCODE_VERSION`은 새 포크 버전으로 지정합니다. 소스와 바이너리에서 비밀값을 검사하고 검증한 Git 트리와 바이너리 SHA-256을 기록합니다. DB 변경은 먼저 사본에서 적용·재실행한 뒤 데이터 보존을 확인합니다.
+4. 전환은 외부 1회성 작업으로 진행합니다.
    - idle 대기
    - 백엔드 정지와 Manager·OC2 포트 해제 확인
    - native DB(`$W/.opencode/state/opencode/opencode-ocm-pool.db`와 `-wal`/`-shm`), Manager DB, `staging.env`를 SHA-256 검증과 함께 백업
    - `OPENCODE_BIN` 교체
-   - 기동 후 `/api/health`의 `opencodeVersion` 확인
+   - 기동 후 Manager `/api/health`, native `/api/info`, 실행 중인 바이너리 경로와 SHA-256 확인
    - 실패 시 env와 DB를 복구하고 이전 버전으로 재기동
 
-   새 버전에 native DB migration이 있으면 먼저 DB 사본에서 검증합니다.
+5. 운영 검증이 끝나면 `origin/main`이 1단계와 같은지 다시 확인합니다. 검증한 트리만 기존 `origin/main`을 **유일한 부모**로 커밋하고 `Base: upstream vX.Y.Z`를 본문에 기록해 일반 push합니다. 원격이 달라졌다면 중단합니다.
+6. 해당 커밋에 `v$OC2_VERSION` Release를 만들고 운영 바이너리와 `SHA256SUMS`를 올립니다. 태그가 가리키는 커밋과 다시 내려받은 바이너리의 SHA-256을 대조한 뒤 [설치 기준](#126-설치-기준-갱신-맥미니)을 갱신합니다.
 
 ### 12.3 CLIProxy
 
@@ -1427,7 +1418,7 @@ cp -p $S/cliproxy/package/bin/cli-proxy-api $S/run/cli-proxy-api.before-$V
 cp cli-proxy-api $S/cliproxy/package/bin/cli-proxy-api && chmod 700 $S/cliproxy/package/bin/cli-proxy-api
 launchctl bootstrap gui/$(id -u) $U/Library/LaunchAgents/com.aion.ocm.claude-proxy.plist
 launchctl kickstart gui/$(id -u)/com.aion.ocm.claude-proxy
-# x-cpa-version 헤더와 계정 수(.files | length)가 이전과 같은지 확인. 다르면 백업 바이너리로 되돌립니다.
+# x-cpa-version은 새 버전($V), 계정 수(.files | length)는 이전과 같아야 합니다. 다르면 백업 바이너리로 되돌립니다.
 ```
 
 ### 12.4 Headroom
@@ -1509,7 +1500,7 @@ bash $S/tmp/publish-baseline.sh; rm -f $S/tmp/publish-baseline.sh
 
 함께 챙길 것:
 - **OCM 코드**: 새 Mac은 `origin/main`을 빌드합니다. 맥미니에서 고친 코드가 커밋되지 않았으면 새 Mac에는 빠집니다. 스크립트가 `port`에 커밋되지 않은 소스 변경이 있으면 경고합니다.
-- **OC2 소스**: 바이너리(A 방식)는 Release로 따라가지만, 소스 빌드(B 방식)는 `yeongho_opencode2`의 소스가 있어야 합니다. 새 버전을 올렸다면 12.2의 1~4단계로 소스를 push한 뒤 실행합니다. Release가 소스보다 먼저 만들어지면 Release 설명에 그 사실이 적힙니다.
+- **OC2 소스**: 새 버전은 12.2에서 운영 검증과 소스·Release 게시를 마친 뒤 설치 기준에 반영합니다. 다른 변경이 섞일 수 있으면 별도 작업 트리에서 `bash deploy/new-mac/publish-baseline.sh --local`로 생성한 뒤 이전 번들과 파일별로 비교해 승인된 변경만 게시합니다.
 - **지침·스킬·학습**: 이 스크립트가 아니라 매일 05:00 설정 백업(`macmini` 브랜치)으로 따라갑니다.
 
 `make-bundle.sh`는 파일을 읽기만 하고, 묶을 파일에서 비밀값이 발견되면 중단합니다. 맥미니의 실제 포트와 버전은 `staging.env`, `opencode.jsonc`, plist, 실행 파일에서 읽어 `manifest.json`과 `versions.env`에 기록합니다. **이 저장소와 `yeongho_opencode2`는 공개 저장소입니다.** 번들에 새 파일을 추가할 때는 비밀값이나 개인 정보가 들어가지 않는지 먼저 확인하세요.
