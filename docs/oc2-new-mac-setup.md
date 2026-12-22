@@ -1,6 +1,6 @@
 # OC2 새 Mac 설치 가이드
 
-맥미니에서 운영 중인 OC2 환경을 다른 Mac(Apple Silicon)에 같은 구성으로 설치하는 절차입니다. OC2와 CLIProxy의 설치 기준은 2026-12-21 맥미니에서 검증한 실행 파일과 일치합니다. 설치한 뒤의 개발 도구·MCP·스킬 업데이트는 [OC2 Mac 도구 업데이트 가이드](oc2-mac-tool-updates.md)를 따릅니다.
+맥미니에서 운영 중인 OC2 환경을 다른 Mac(Apple Silicon)에 같은 구성으로 설치하는 절차입니다. OC2와 CLIProxy의 설치 기준은 2026-12-22 맥미니에서 검증한 실행 파일과 일치합니다. 설치한 뒤의 개발 도구·MCP·스킬 업데이트는 [OC2 Mac 도구 업데이트 가이드](oc2-mac-tool-updates.md)를 따릅니다.
 
 설치 범위:
 
@@ -764,6 +764,12 @@ EOF
 나머지 설정은 맥미니와 같습니다. `0.0.0.0:$CLIPROXY_PORT`에서 대기하고, `management.allow-remote: false`와 `disable-control-panel: true`로 원격 관리를 막습니다. 라우팅은 `round-robin`, `session-affinity: false`, `request-retry: 0`, `max-retry-credentials: 1`이고 Claude `server-side-fallback`은 꺼져 있습니다.
 
 ### 5.3 launchd 등록·확인
+
+등록 전에 CLIProxy의 `-check-config`로 설정 파일을 읽기 전용으로 검사합니다. 종료 코드가 0이고 JSON 결과의 `valid`가 `true`일 때만 다음 단계로 진행합니다. 이 검사는 계정 로그인이나 실제 요청 성공 여부를 확인하지 않습니다.
+
+```bash
+"$S/cliproxy/package/bin/cli-proxy-api" -check-config -config "$S/cliproxy/package/config.yaml"
+```
 
 **[확인]** launchd에 CLIProxy를 등록합니다. 이미 등록돼 있으면 `bootstrap`이 오류(`Bootstrap failed: 5`)를 내니, 그때는 `launchctl print gui/$(id -u)/com.aion.ocm.claude-proxy`로 상태만 확인합니다.
 
