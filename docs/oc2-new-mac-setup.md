@@ -1095,6 +1095,14 @@ tail -50 $S/run/backend.log
 
 ### 8.4 추론 경로 확인
 
+Claude 계정이 활성화된 상태에서 CLIProxy `8.1.36`의 모델 목록에 Opus 5.6과 Sonnet 5.6이 모두 표시되는지 확인합니다. 아래 명령은 두 모델이 모두 있으면 `true`를 출력합니다. 목록에 표시돼도 OC2의 기본 모델이 바뀌거나 해당 계정의 추론 권한이 확인되는 것은 아닙니다.
+
+```bash
+printf 'Authorization: Bearer %s\n' "$(cat "$S/cliproxy/package/keys/upstream.key")" |
+  curl -fsS -H @- "http://127.0.0.1:$CLIPROXY_PORT/v1/models" |
+  jq -e '(["claude-opus-5-6", "claude-sonnet-5-6"] - [.data[].id]) == []'
+```
+
 Assistant에서 새 세션을 열고 `openai/gpt-6.1-sol`과 `anthropic/claude-opus-5-5`에 각각 짧은 메시지를 보내 응답이 오는지 확인합니다. 응답이 없으면 계층별로 나눠서 확인합니다.
 
 ```bash
