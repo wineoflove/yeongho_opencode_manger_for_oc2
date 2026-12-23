@@ -56,6 +56,20 @@ describe('goal contract constants', () => {
 })
 
 describe('readSessionGoal', () => {
+  it('forwards the caller deadline to the goal RPC', async () => {
+    const call = vi.fn<OpenCodeApi['rpc']['call']>().mockResolvedValue({ output: null })
+    const signal = new AbortController().signal
+
+    await readSessionGoal(createApi(call), { sessionID: SESSION_ID, directory: '/repo' }, { signal })
+
+    expect(call).toHaveBeenCalledWith({
+      rpcID: 'opencode.goal',
+      method: 'get',
+      input: { sessionID: SESSION_ID },
+      location: { directory: '/repo' },
+    }, { signal })
+  })
+
   it('sends the goal get rpc scoped to the session location', async () => {
     const call = vi.fn<OpenCodeApi['rpc']['call']>().mockResolvedValue({ output: baseGoal })
 
@@ -66,7 +80,7 @@ describe('readSessionGoal', () => {
       method: 'get',
       input: { sessionID: SESSION_ID },
       location: { directory: '/repo' },
-    })
+    }, undefined)
   })
 
   it('omits the location when no directory is provided', async () => {
@@ -78,7 +92,7 @@ describe('readSessionGoal', () => {
       rpcID: 'opencode.goal',
       method: 'get',
       input: { sessionID: SESSION_ID },
-    })
+    }, undefined)
     expect(call.mock.calls[0]?.[0]).not.toHaveProperty('location')
   })
 

@@ -1,5 +1,5 @@
 import { beforeAll, describe, it, expect } from 'vitest'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useLocation } from 'react-router-dom'
 import { GeneralSettings } from './GeneralSettings'
@@ -182,40 +182,22 @@ describe('GeneralSettings', () => {
     expect(patchBodies(fetchFake)).toHaveLength(2)
   })
 
-  it('preserves goal defaults while changing permission mode and commits valid goal input on blur', async () => {
+  it('changes the default permission mode without Manager goal settings', async () => {
     const user = userEvent.setup()
     const defaults = {
       permissionMode: 'ask',
-      goalAuditorModel: 'test/auditor',
-      goalMaxContinuations: 20,
-      goalTokenBudget: 1000,
     } satisfies NonNullable<UserPreferences['sessionDefaults']>
     const { fetchFake } = await renderGeneral({ preferences: { sessionDefaults: defaults } })
 
-    expect(screen.getByLabelText('Goal auditor model')).toHaveValue('test/auditor')
-    expect(screen.getByLabelText('Max automatic continuations')).toHaveValue(20)
-    expect(screen.getByLabelText('Token budget per goal')).toHaveValue(1000)
+    expect(screen.queryByLabelText('Goal auditor model')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Max automatic continuations')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Token budget per goal')).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('combobox', { name: 'Default permission mode for new sessions' }))
     await user.click(screen.getByRole('option', { name: 'Accept everything' }))
     expect(patchBodies(fetchFake)).toEqual([{
       preferences: { sessionDefaults: { ...defaults, permissionMode: 'auto' } },
     }])
-
-    const continuations = screen.getByLabelText('Max automatic continuations')
-    fireEvent.change(continuations, { target: { value: '21' } })
-    expect(patchBodies(fetchFake)).toHaveLength(1)
-    fireEvent.blur(continuations)
-    await waitFor(() => expect(patchBodies(fetchFake)).toHaveLength(2))
-    expect(patchBodies(fetchFake)[1]).toEqual({
-      preferences: { sessionDefaults: { ...defaults, permissionMode: 'auto', goalMaxContinuations: 21 } },
-    })
-
-    fireEvent.change(continuations, { target: { value: '-1' } })
-    fireEvent.blur(continuations)
-    fireEvent.change(screen.getByLabelText('Token budget per goal'), { target: { value: '-1' } })
-    fireEvent.blur(screen.getByLabelText('Token budget per goal'))
-    expect(patchBodies(fetchFake)).toHaveLength(2)
   })
 
   it('hides the verbosity, reasoning, tool call, and diff rows while simple chat mode is on', () => {

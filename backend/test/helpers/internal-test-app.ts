@@ -20,7 +20,6 @@ export interface InternalTestAppOverrides {
   changeWalkthroughService?: CreateInternalRoutesParams[9]
   sessionSandbox?: CreateInternalRoutesParams[10]
   repoEnvService?: CreateInternalRoutesParams[11]
-  sessionGoals?: NonNullable<CreateInternalRoutesParams[12]>['sessionGoals']
   systemStatusService?: NonNullable<CreateInternalRoutesParams[12]>['systemStatusService']
 }
 
@@ -96,7 +95,6 @@ export function createInternalTestApp(
     },
     overrides.repoEnvService ?? createStubRepoEnvService(),
     {
-      sessionGoals: overrides.sessionGoals,
       systemStatusService: overrides.systemStatusService ?? new SystemStatusService({ platform: 'other' }),
     },
   )

@@ -487,17 +487,7 @@ export const settings = {
   'Select a mode': '모드 선택',
   'Ask every time': '매번 확인',
   'Accept everything': '모두 수락',
-  'Goal auditor model': '목표 판정 모델',
-  'Model that decides whether a session goal is done. Leave empty to use the OpenCode default model.':
-    '세션 목표를 달성했는지 판단하는 모델입니다. 비워 두면 OpenCode 기본 모델을 사용합니다.',
   'OpenCode default': 'OpenCode 기본값',
-  'Max automatic continuations': '최대 자동 계속 횟수',
-  'How many times a goal may keep the agent working after each audit before it stops.':
-    '판정 후 목표가 에이전트 작업을 몇 번까지 이어 가게 할지 정합니다.',
-  'Token budget per goal': '목표당 토큰 예산',
-  'Stop a goal once it has spent this many tokens. Leave empty for no limit.':
-    '이만큼 토큰을 쓰면 목표를 멈춥니다. 비워 두면 제한이 없습니다.',
-  'No limit': '제한 없음',
   'Edit profile': '프로필 편집',
   Headers: '헤더',
   'Timeout in milliseconds for listing and calling tools': '도구 목록 조회와 호출 제한 시간(밀리초)',

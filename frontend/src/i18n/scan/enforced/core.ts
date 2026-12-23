@@ -14,7 +14,6 @@ export const coreEnforced: readonly string[] = [
   'src/api/providers.ts',
   'src/api/schedules.ts',
   'src/api/secrets.ts',
-  'src/api/sessionGoals.ts',
   'src/api/sessionPermissionModes.ts',
   'src/api/sessionPins.ts',
   'src/api/sessionSandbox.ts',

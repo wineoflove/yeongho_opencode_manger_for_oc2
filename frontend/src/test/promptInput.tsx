@@ -193,7 +193,6 @@ export async function renderPromptInput(fixture: PromptInputFixture = {}) {
   })
 
   const routes: FetchRoute[] = [
-    { method: 'GET', path: '/api/session-goals', respond: () => ({ json: { goal: null } }) },
     { method: 'GET', path: '/api/settings', respond: () => ({ json: settings }) },
     { method: 'GET', path: '/api/repos', respond: () => ({ json: [] }) },
     { method: 'GET', path: '/api/opencode-servers', respond: () => ({ json: [] }) },

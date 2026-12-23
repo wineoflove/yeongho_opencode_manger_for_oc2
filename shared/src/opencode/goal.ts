@@ -43,6 +43,7 @@ export type SessionGoalRpc = { rpc: Pick<OpenCodeApi['rpc'], 'call'> }
 export async function readSessionGoal(
   api: SessionGoalRpc,
   input: { sessionID: string; directory?: string },
+  options?: Parameters<OpenCodeApi['rpc']['call']>[1],
 ): Promise<SessionGoalRead> {
   try {
     const location = input.directory ? { location: { directory: input.directory } } : undefined
@@ -51,7 +52,7 @@ export async function readSessionGoal(
       method: 'get',
       input: { sessionID: input.sessionID },
       ...location,
-    })
+    }, options)
     const output: unknown = result.output ?? null
     if (output === null) return { supported: true, goal: null }
     const goal = GoalStateSchema.safeParse(output)

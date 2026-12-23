@@ -242,7 +242,7 @@ export const MANAGER_GOAL_TOOLS = [
   {
     name: 'get_goal',
     description:
-      'Read the goal of the current session: objective, status (active, paused, completed, blocked or stopped), progress and usage. Returns null when the session has no goal.',
+      'Read the current session’s built-in OpenCode goal: objective, status (active, paused or complete), reason and rounds. Returns null only when no goal is set.',
     input: {
       type: 'object',
       properties: { session_id: GOAL_SESSION_ID_PROPERTY },
@@ -252,11 +252,11 @@ export const MANAGER_GOAL_TOOLS = [
   {
     name: 'create_goal',
     description:
-      'Create a goal for the current session. OpenCode Manager keeps the session working toward it: after each turn an independent audit decides whether the objective is met, needs more work, or is blocked. Fails when the session already has an open goal, for scheduled runs and for subagent sessions.',
+      'Start the built-in OpenCode /goal for this session only on an explicit goal or ultrawork request. OpenCode reviews progress and continues the work. Do not repeat the kickoff. Active or paused goals, scheduled runs and subagents cannot start a new goal. If the outcome is uncertain, check get_goal before proceeding.',
     input: {
       type: 'object',
       properties: {
-        objective: { type: 'string', minLength: 1, description: 'Concise outcome the session should achieve.' },
+        objective: { type: 'string', minLength: 1, maxLength: 4000, description: 'Concise outcome, not a pause, resume or clear command.' },
         session_id: GOAL_SESSION_ID_PROPERTY,
       },
       required: ['objective'],
@@ -266,14 +266,14 @@ export const MANAGER_GOAL_TOOLS = [
   {
     name: 'update_goal',
     description:
-      'Pause or resume the current session goal. Status complete does not complete the goal: the independent audit decides completion when the turn ends, so finish the work and verify it instead. Changing the objective is not supported.',
+      'Pause or resume the current OpenCode goal. Status complete only reads the result: the built-in reviewer decides completion when the session would go idle. Show evidence and end the turn for review. Never resume a paused goal without user approval.',
     input: {
       type: 'object',
       properties: {
         status: { type: 'string', enum: ['active', 'paused', 'complete'] },
-        objective: { type: 'string', minLength: 1 },
         session_id: GOAL_SESSION_ID_PROPERTY,
       },
+      required: ['status'],
       additionalProperties: false,
     },
   },
@@ -544,19 +544,22 @@ var GOAL_RUNNERS = {
   get_goal: async function (input, context) {
     var sessionId = goalSessionId(input, context)
     var result = await getInternalApi('/agent-goals?sessionId=' + encodeURIComponent(sessionId), context.signal)
-    return JSON.stringify(result.goal === undefined ? null : result.goal)
+    if (result.goal === undefined) throw new Error('OpenCode did not return a goal state.')
+    return JSON.stringify(result.goal)
   },
   create_goal: async function (input, context) {
     var sessionId = goalSessionId(input, context)
     var result = await postInternalApi('/agent-goals', { sessionId: sessionId, objective: input.objective }, context.signal)
+    if (!result.goal) throw new Error('Goal creation not confirmed. Check get_goal before proceeding.')
     return JSON.stringify(result.goal)
   },
   update_goal: async function (input, context) {
     var sessionId = goalSessionId(input, context)
     var body = { sessionId: sessionId }
     if (input.status !== undefined) body.status = input.status
-    if (input.objective !== undefined) body.objective = input.objective
+    if (input.objective !== undefined) throw new Error('Changing the goal objective is not supported.')
     var result = await postInternalApi('/agent-goals/update', body, context.signal)
+    if (!result.goal) throw new Error('Goal update not confirmed. Check get_goal before proceeding.')
     return JSON.stringify(result)
   },
 }

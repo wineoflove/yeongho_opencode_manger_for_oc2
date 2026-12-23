@@ -18,6 +18,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
+import { getWorkspacePath } from '@opencode-manager/shared/config/env'
 
 type CleanupOwnership = { roots: string[]; descendants: { id: string; parentID: string }[]; removed?: string[] }
 type CleanupSessions = (input: {
@@ -25,11 +26,19 @@ type CleanupSessions = (input: {
   persistOwnership: (ownership: CleanupOwnership) => Promise<void>
 }) => Promise<string[]>
 
-type Api = { active: ReturnType<typeof vi.fn>; pty: ReturnType<typeof vi.fn>; locations: ReturnType<typeof vi.fn>; sessions: ReturnType<typeof vi.fn>; persistent: ReturnType<typeof vi.fn> }
+type Api = { active: ReturnType<typeof vi.fn>; pty: ReturnType<typeof vi.fn>; locations: ReturnType<typeof vi.fn>; sessions: ReturnType<typeof vi.fn>; persistent: ReturnType<typeof vi.fn>; goal: ReturnType<typeof vi.fn> }
+
+function nativeSession(id: string) {
+  return { id, location: { directory: getWorkspacePath() } }
+}
+
+function nativeGoal(status: 'active' | 'paused' | 'complete' = 'active') {
+  return { id: 'goal_1', objective: 'Native work', status, rounds: 1, maxRounds: 50, boot: 'boot_1', updatedAt: 1 }
+}
 
 function client(api: Api): OpenCodeClient {
   return {
-    api: { session: { active: api.active, list: api.sessions }, pty: { list: api.pty }, debug: { location: { list: api.locations } }, experimental: { persistentPty: { list: api.persistent } } },
+    api: { session: { active: api.active, list: api.sessions }, pty: { list: api.pty }, debug: { location: { list: api.locations } }, experimental: { persistentPty: { list: api.persistent } }, rpc: { call: api.goal } },
     forwardRaw: vi.fn(),
   } as unknown as OpenCodeClient
 }
@@ -49,9 +58,10 @@ describe('internal/maintenance routes', () => {
     api = {
       active: vi.fn(async () => ({})),
       pty: vi.fn(async () => ({ data: [] })),
-      locations: vi.fn(async () => []),
+      locations: vi.fn(async () => [{ directory: getWorkspacePath() }]),
       sessions: vi.fn(async () => ({ data: [], cursor: {} })),
       persistent: vi.fn(async () => []),
+      goal: vi.fn(async () => ({ output: null })),
     }
     app = new Hono()
     app.use('/api/*', maintenanceHttpAdmission(maintenanceAdmission))
@@ -77,6 +87,7 @@ describe('internal/maintenance routes', () => {
       ready: boolean
       blockers: string[]
       counts: Record<string, number>
+      goalStatusKnown: boolean
       schemaVersion: number
       drained: boolean
       admission: { pendingHandlers: number; closed: boolean }
@@ -93,6 +104,7 @@ describe('internal/maintenance routes', () => {
     const body = await status()
     expect(body).toMatchObject({
       schemaVersion: 1,
+      goalStatusKnown: true,
       admission: { configured: false, closed: false, controlled: false, pendingHandlers: 0 },
       drained: false,
       ready: true,
@@ -198,18 +210,21 @@ describe('internal/maintenance routes', () => {
   })
 
   it('counts persistent PTYs in all paginated live and archived sessions', async () => {
-    api.sessions.mockResolvedValueOnce({ data: [{ id: 'ses_live' }], cursor: { next: 'next' } })
-      .mockResolvedValueOnce({ data: [{ id: 'ses_more' }], cursor: {} })
-      .mockResolvedValueOnce({ data: [{ id: 'ses_archived' }], cursor: {} })
+    api.sessions.mockResolvedValueOnce({ data: [nativeSession('ses_live')], cursor: { next: 'next' } })
+      .mockResolvedValueOnce({ data: [nativeSession('ses_more')], cursor: {} })
+      .mockResolvedValueOnce({ data: [nativeSession('ses_archived')], cursor: {} })
     api.persistent.mockResolvedValue([{ id: 'pty_persistent' }])
     const body = await status()
     expect(body.counts.persistentTerminalSessions).toBe(3)
     expect(api.persistent.mock.calls.map(([input]) => input.sessionID)).toEqual(['ses_live', 'ses_more', 'ses_archived'])
     expect(body.blockers).toContain('terminal_sessions')
+    expect(body.counts.activeRecovery).toBe(0)
+    expect(api.goal.mock.calls.map(([input]) => input.location.directory))
+      .toEqual([getWorkspacePath(), getWorkspacePath(), getWorkspacePath()])
   })
 
   it.each(['sessions', 'persistent'] as const)('fails closed on unknown persistent PTY evidence: %s', async (key) => {
-    api.sessions.mockResolvedValue({ data: [{ id: 'ses_live' }], cursor: {} })
+    api.sessions.mockResolvedValue({ data: [nativeSession('ses_live')], cursor: {} })
     api[key].mockRejectedValue(new Error('unknown'))
     expect((await status()).blockers).toContain('persistent_pty_unknown')
   })
@@ -380,9 +395,8 @@ describe('internal/maintenance routes', () => {
     db.run(
       `INSERT INTO schedule_jobs (repo_id, name, enabled, schedule_mode, interval_minutes, prompt, created_at, updated_at) VALUES (1, 'job', 1, 'interval', 60, 'p', 1, 1)`,
     )
-    db.run(
-      `INSERT INTO session_goals (session_id, directory, objective, status, max_continuations, created_at, updated_at) VALUES ('ses_a', '/w', 'o', 'active', 5, 1, 1)`,
-    )
+    api.sessions.mockResolvedValue({ data: [nativeSession('ses_a')], cursor: {} })
+    api.goal.mockResolvedValue({ output: nativeGoal() })
     api.active.mockResolvedValue({
       ses_a: { type: 'running' },
       ses_b: { type: 'running' },
@@ -398,6 +412,235 @@ describe('internal/maintenance routes', () => {
       terminalSessions: 1,
       checkedDirectories: 3,
     })
+  })
+
+  it('blocks an idle session with an active native goal', async () => {
+    api.sessions.mockResolvedValue({ data: [nativeSession('ses_idle')], cursor: {} })
+    api.goal.mockResolvedValue({ output: nativeGoal() })
+
+    const body = await status()
+
+    expect(body.ready).toBe(false)
+    expect(body.counts.busySessions).toBe(0)
+    expect(body.counts.activeRecovery).toBe(1)
+    expect(body.blockers).toEqual(['active_recovery'])
+    expect(api.goal).toHaveBeenCalledWith({
+      rpcID: 'opencode.goal',
+      method: 'get',
+      input: { sessionID: 'ses_idle' },
+      location: { directory: getWorkspacePath() },
+    }, { signal: expect.any(AbortSignal) })
+  })
+
+  it.each(['paused', 'complete'] as const)('does not count a %s native goal as active recovery', async (goalStatus) => {
+    api.sessions.mockResolvedValue({ data: [nativeSession('ses_idle')], cursor: {} })
+    api.goal.mockResolvedValue({ output: nativeGoal(goalStatus) })
+
+    const body = await status()
+
+    expect(body.ready).toBe(true)
+    expect(body.counts.activeRecovery).toBe(0)
+    expect(body.goalStatusKnown).toBe(true)
+  })
+
+  it.each([
+    ['unavailable RPC', { _tag: 'RpcError', type: 'rpc.unavailable', message: 'RPC unavailable' }],
+    ['failed RPC', new Error('Goal unavailable')],
+  ])('fails closed with an unknown goal count on %s', async (_label, error) => {
+    api.sessions.mockResolvedValue({ data: [nativeSession('ses_idle')], cursor: {} })
+    api.goal.mockRejectedValue(error)
+
+    const body = await status()
+
+    expect(body.ready).toBe(false)
+    expect(body.counts.activeRecovery).toBe(0)
+    expect(body.goalStatusKnown).toBe(false)
+    expect(body.blockers).toContain('goal_status_unknown')
+  })
+
+  it('fails closed on malformed native goal data', async () => {
+    api.sessions.mockResolvedValue({ data: [nativeSession('ses_idle')], cursor: {} })
+    api.goal.mockResolvedValue({ output: { status: 'active' } })
+
+    const body = await status()
+
+    expect(body.counts.activeRecovery).toBe(0)
+    expect(body.goalStatusKnown).toBe(false)
+    expect(body.blockers).toContain('goal_status_unknown')
+    expect(body.ready).toBe(false)
+  })
+
+  it('does not send an unscoped goal RPC when the session directory is missing', async () => {
+    api.sessions.mockResolvedValue({ data: [{ id: 'ses_unknown' }], cursor: {} })
+
+    const body = await status()
+
+    expect(body.counts.activeRecovery).toBe(0)
+    expect(body.goalStatusKnown).toBe(false)
+    expect(body.blockers).toContain('goal_status_unknown')
+    expect(api.goal).not.toHaveBeenCalled()
+  })
+
+  it('marks the observed goal count incomplete when the session inventory is incomplete', async () => {
+    api.sessions.mockResolvedValueOnce({ data: [], cursor: {} })
+      .mockRejectedValueOnce(new Error('Archived sessions unavailable'))
+
+    const body = await status()
+
+    expect(body.counts.activeRecovery).toBe(0)
+    expect(body.goalStatusKnown).toBe(false)
+    expect(body.blockers).toContain('goal_status_unknown')
+    expect(body.ready).toBe(false)
+  })
+
+  it('marks the observed zero incomplete if the deadline expires while completing an empty inventory', async () => {
+    const controller = new AbortController()
+    api.sessions.mockResolvedValueOnce({ data: [], cursor: {} })
+      .mockImplementationOnce(async () => {
+        controller.abort()
+        return { data: [], cursor: {} }
+      })
+
+    const body = await getMaintenanceStatus(db, client(api), controller.signal)
+
+    expect(body.counts.activeRecovery).toBe(0)
+    expect(body.goalStatusKnown).toBe(false)
+    expect(body.blockers).toContain('goal_status_unknown')
+    expect(body.ready).toBe(false)
+  })
+
+  it('fails closed on repeated session pagination cursors', async () => {
+    api.sessions.mockResolvedValue({ data: [nativeSession('ses_idle')], cursor: { next: 'repeated' } })
+
+    const body = await status()
+
+    expect(body.counts.activeRecovery).toBe(0)
+    expect(body.goalStatusKnown).toBe(false)
+    expect(body.blockers).toContain('goal_status_unknown')
+    expect(api.sessions).toHaveBeenCalledTimes(2)
+  })
+
+  it('counts active goals in archived sessions without double-counting repeated session IDs', async () => {
+    api.sessions.mockResolvedValueOnce({ data: [nativeSession('ses_live')], cursor: {} })
+      .mockResolvedValueOnce({ data: [nativeSession('ses_live'), nativeSession('ses_archived')], cursor: {} })
+    api.goal.mockResolvedValue({ output: nativeGoal() })
+
+    const body = await status()
+
+    expect(body.counts.activeRecovery).toBe(2)
+    expect(body.blockers).toContain('active_recovery')
+    expect(api.goal).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not report a partial native goal count as complete', async () => {
+    api.sessions.mockResolvedValue({ data: [nativeSession('ses_active'), nativeSession('ses_unknown')], cursor: {} })
+    api.goal.mockResolvedValueOnce({ output: nativeGoal() })
+      .mockRejectedValueOnce(new Error('Goal unavailable'))
+
+    const body = await status()
+
+    expect(body.counts.activeRecovery).toBe(1)
+    expect(body.goalStatusKnown).toBe(false)
+    expect(body.blockers).toContain('active_recovery')
+    expect(body.blockers).toContain('goal_status_unknown')
+  })
+
+  it('uses the server-wide goal store from the checked workspace without activating a cold location', async () => {
+    api.sessions.mockResolvedValue({
+      data: [{ id: 'ses_cold', location: { directory: '/unregistered/cold-repository' } }],
+      cursor: {},
+    })
+
+    api.goal.mockResolvedValue({ output: nativeGoal() })
+    const body = await status()
+
+    expect(api.goal).toHaveBeenCalledExactlyOnceWith({
+      rpcID: 'opencode.goal', method: 'get', input: { sessionID: 'ses_cold' },
+      location: { directory: getWorkspacePath() },
+    }, { signal: expect.any(AbortSignal) })
+    expect(body.counts.activeRecovery).toBe(1)
+    expect(body.goalStatusKnown).toBe(true)
+    expect(body.blockers).toEqual(['active_recovery'])
+    expect(body.ready).toBe(false)
+  })
+
+  it('does not issue goal RPCs when the registered location inventory is unavailable', async () => {
+    api.sessions.mockResolvedValue({ data: [nativeSession('ses_live')], cursor: {} })
+    api.locations.mockRejectedValue(new Error('Unknown registered locations'))
+
+    const body = await status()
+
+    expect(api.goal).not.toHaveBeenCalled()
+    expect(body.goalStatusKnown).toBe(false)
+    expect(body.blockers).toContain('goal_status_unknown')
+  })
+
+  it('checks goals beyond the first hundred sessions without a permanent maintenance blocker', async () => {
+    api.sessions.mockResolvedValueOnce({
+      data: Array.from({ length: 100 }, (_, index) => nativeSession(`ses_${index}`)),
+      cursor: { next: 'remaining' },
+    }).mockResolvedValueOnce({ data: [nativeSession('ses_100')], cursor: {} })
+
+    const body = await status()
+
+    expect(api.goal).toHaveBeenCalledTimes(101)
+    expect(body.counts.activeRecovery).toBe(0)
+    expect(body.goalStatusKnown).toBe(true)
+    expect(body.ready).toBe(true)
+  })
+
+  it('stops goal inspection at the first unsupported RPC instead of probing every session', async () => {
+    api.sessions.mockResolvedValue({ data: [nativeSession('ses_first'), nativeSession('ses_second')], cursor: {} })
+    api.goal.mockRejectedValue({ _tag: 'RpcError', type: 'rpc.unavailable', message: 'RPC unavailable' })
+
+    const body = await status()
+
+    expect(api.goal).toHaveBeenCalledOnce()
+    expect(body.goalStatusKnown).toBe(false)
+    expect(body.blockers).toContain('goal_status_unknown')
+  })
+
+  it('bounds goal RPC latency without delaying the existing persistent PTY inspection', async () => {
+    api.sessions.mockResolvedValue({ data: [nativeSession('ses_slow')], cursor: {} })
+    api.goal.mockImplementation(async (_input, options: { signal: AbortSignal }) => {
+      expect(api.persistent).toHaveBeenCalledOnce()
+      await new Promise<void>((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(new Error('Goal inspection deadline')), { once: true })
+      })
+    })
+
+    const body = await getMaintenanceStatus(db, client(api), AbortSignal.timeout(100))
+
+    expect(api.goal).toHaveBeenCalledOnce()
+    expect(body.goalStatusKnown).toBe(false)
+    expect(body.blockers).toContain('goal_status_unknown')
+    expect(body.blockers).not.toContain('persistent_pty_unknown')
+  })
+
+  it('does not require the archived Manager goal table to assess native work', async () => {
+    db.run('ALTER TABLE session_goals RENAME TO archived_session_goals')
+
+    const body = await status()
+
+    expect(body.ready).toBe(true)
+    expect(body.counts.activeRecovery).toBe(0)
+  })
+
+  it('fails closed when native goal inspection exhausts its deadline', async () => {
+    const controller = new AbortController()
+    api.sessions.mockResolvedValue({ data: [nativeSession('ses_first'), nativeSession('ses_second')], cursor: {} })
+    api.goal.mockImplementation(async () => {
+      controller.abort()
+      throw new Error('Aborted')
+    })
+
+    const body = await getMaintenanceStatus(db, client(api), controller.signal)
+
+    expect(body.ready).toBe(false)
+    expect(body.counts.activeRecovery).toBe(0)
+    expect(body.goalStatusKnown).toBe(false)
+    expect(body.blockers).toContain('goal_status_unknown')
+    expect(api.goal).toHaveBeenCalledOnce()
   })
 
   it('fails closed when OpenCode cannot report activity or terminals', async () => {

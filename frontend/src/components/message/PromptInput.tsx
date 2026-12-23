@@ -44,7 +44,7 @@ import { VoiceConversation, type VoiceConversationFactory, type VoiceConversatio
 import { useDictation } from './useDictation'
 import { DictationScopeBar } from './DictationScopeBar'
 import { dictationGesture, initialDictationGesture, type DictationGestureEvent, type DictationPhase } from './dictationGesture'
-import { useManagerSessionGoal, useSessionGoal, useSessionGoalCommand } from '@/hooks/useSessionGoals'
+import { useSessionGoal, useSessionGoalCommand } from '@/hooks/useSessionGoals'
 import { detectMentionTrigger, parsePromptToInput, getFilename, getDirectory, type MentionItem, type ParsedPromptInput } from '@/lib/promptParser'
 import { matchText, rankByMatch, type MatchRange } from '@/lib/fuzzyMatch'
 import { getNextPrimaryAgentId, getPrimaryAgents } from '@/lib/primaryAgents'
@@ -52,7 +52,6 @@ import { getAgentStyleVars } from '@/lib/agent-colors'
 import { getNextFavoriteModel } from '@/lib/favoriteModels'
 import { showToast } from '@/lib/toast'
 import { GOAL_COMMAND_NAME, findModelInfo, formatOpenCodeModelRef, isGoalOpen, isSameModelSelection, parseOpenCodeModelRef } from '@opencode-manager/shared/opencode'
-import { isOpenSessionGoal } from '@opencode-manager/shared/schemas'
 import { useProviders } from '@/hooks/useProviders'
 
 
@@ -367,10 +366,7 @@ export const PromptInput = memo(forwardRef<PromptInputHandle, PromptInputProps>(
   const interruptSession = useInterruptSession()
   const nativeGoal = useSessionGoal(sessionLookupID ?? '', isDraft ? undefined : goalDirectory)
   const goalRead = nativeGoal.data
-  const managerGoal = useManagerSessionGoal(sessionLookupID ?? '', isDraft ? undefined : goalDirectory)
-  const hasOpenManagerGoal = isOpenSessionGoal(managerGoal.data)
-  const canStartGoal = managerGoal.isSuccess && nativeGoal.isSuccess && managerGoal.data !== undefined && !hasOpenManagerGoal
-    && goalRead?.supported === true && !isGoalOpen(goalRead.goal)
+  const canStartGoal = nativeGoal.isSuccess && goalRead?.supported === true && !isGoalOpen(goalRead.goal)
   const { searchCommands, findCommand: findListedCommand, recentNames } = useCommands({ directory, isDraft })
   const findCommand = (name: string): CommandInfo | undefined =>
     name.toLowerCase() === GOAL_COMMAND_NAME
@@ -505,22 +501,22 @@ export const PromptInput = memo(forwardRef<PromptInputHandle, PromptInputProps>(
   }, [clearDraft, isVoiceActive, newSession, requestVoice, sessionID])
 
   const admitGoalCommand = async (control = false): Promise<boolean> => {
-    if (hasOpenManagerGoal || (!control && goalRead?.supported && isGoalOpen(goalRead.goal))) {
+    if (!control && goalRead?.supported && isGoalOpen(goalRead.goal)) {
       showToast.error(t('A goal is already active for this session'))
       return false
     }
-    if (isDraft || !goalDirectory || !managerGoal.isSuccess || !nativeGoal.isSuccess || !goalRead?.supported) {
+    if (isDraft || !goalDirectory || !nativeGoal.isSuccess || !goalRead?.supported) {
       showToast.error(t('Goal command failed'))
       return false
     }
     setCheckingGoal(true)
     try {
-      const [manager, native] = await Promise.all([managerGoal.refetch(), nativeGoal.refetch()])
-      if (!manager.isSuccess || manager.data === undefined || !native.isSuccess || !native.data?.supported) {
+      const native = await nativeGoal.refetch()
+      if (!native.isSuccess || !native.data?.supported) {
         showToast.error(t('Goal command failed'))
         return false
       }
-      if (isOpenSessionGoal(manager.data) || (!control && isGoalOpen(native.data.goal))) {
+      if (!control && isGoalOpen(native.data.goal)) {
         showToast.error(t('A goal is already active for this session'))
         return false
       }
@@ -586,17 +582,26 @@ export const PromptInput = memo(forwardRef<PromptInputHandle, PromptInputProps>(
     ) => {
       recordCommand(command.name)
       const submitted: ComposerDraft = { prompt, isBashMode, attachedFiles, imageAttachments, pastedTexts }
-      void executeCommand(command, {
+      const submission = {
         text: parsed.text,
         files: parsed.files,
         agents: parsed.agents,
         skills: parsed.skills,
         delivery,
-      }, targetSessionID).then((shouldClear) => {
-        if (!shouldClear) return
+      }
+      const onSent = () => {
         completeSubmittedDraft(submitted)
         setStoredAgent(targetSessionID, currentMode)
         notifyDraftCreated(draftSession)
+      }
+      if (command.name === GOAL_COMMAND_NAME) {
+        void runAfterSend(goalCommand.mutateAsync({
+          ...submission, sessionID: targetSessionID, model: modelRef ?? undefined, agent: currentMode,
+        }), onSent)
+        return
+      }
+      void executeCommand(command, submission, targetSessionID).then((shouldClear) => {
+        if (shouldClear) onSent()
       })
     }
 
@@ -1400,7 +1405,7 @@ if (isIOS && isSecureContext && navigator.clipboard && navigator.clipboard.read)
   const composerModeStyle = composerMode ? COMPOSER_MODE_STYLES[composerMode] : null
   const showStopButton = isSessionActive
   const goalUnsupported = goalRead?.supported === false
-  const hasOpenGoal = hasOpenManagerGoal || (goalRead?.supported === true && isGoalOpen(goalRead.goal))
+  const hasOpenGoal = goalRead?.supported === true && isGoalOpen(goalRead.goal)
   const goalButtonLabel = isDraft
     ? t(DRAFT_TRIGGER_HINT)
     : goalUnsupported

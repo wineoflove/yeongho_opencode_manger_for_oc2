@@ -4,8 +4,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { useSessionStatus } from '@/stores/sessionStatusStore'
 import { connectTestEventStream } from '@/test/render'
 import { promptTextarea, makeAgent, renderPromptInput } from '@/test/promptInput'
-import type { SessionMessageAssistant } from '@opencode-manager/shared/opencode'
-import type { SessionGoal, SessionGoalStatus } from '@opencode-manager/shared/schemas'
+import type { GoalState, GoalStatus, SessionMessageAssistant } from '@opencode-manager/shared/opencode'
 import { useComposerQuoteStore } from '@/stores/composerQuoteStore'
 import type { FetchRouteResult } from '@/test/fetchFake'
 
@@ -17,45 +16,37 @@ const keyButtons = () => screen.queryAllByRole('toolbar', { name: 'Insert' })
 
 afterEach(() => useComposerQuoteStore.setState({ quotes: {}, submitRequests: {} }))
 
-function managerGoal(status: SessionGoalStatus): SessionGoal {
+function nativeGoal(status: GoalStatus): GoalState {
   return {
-    id: 1,
-    sessionId: 'test-session',
-    serverId: 'local',
-    directory: '/test',
-    objective: 'Existing Manager goal',
+    id: 'goal_1',
+    objective: 'Existing native goal',
     status,
-    stopReason: null,
-    turnState: 'waiting',
-    continuationCount: 0,
-    maxContinuations: 50,
-    tokenBudget: null,
-    tokensUsed: 0,
-    consecutiveBlocked: 0,
-    lastVerdict: null,
-    lastReason: null,
-    createdAt: 1,
+    rounds: 0,
+    maxRounds: 50,
+    boot: 'boot_1',
     updatedAt: 1,
-    finishedAt: null,
   }
 }
 
-async function setManagerGoalResponse(
+async function setNativeGoalResponse(
   rendered: Awaited<ReturnType<typeof renderPromptInput>>,
   respond: () => FetchRouteResult | Promise<FetchRouteResult>,
+  refetch = true,
 ) {
   const originalFetch = rendered.fetchFake.fetch.getMockImplementation()
   if (!originalFetch) throw new Error('fetch fake is missing')
   rendered.fetchFake.fetch.mockImplementation(async (input, init) => {
-    if (String(input).includes('/api/session-goals')) {
+    if (String(input).includes('/rpc/opencode.goal/get')) {
       const result = await respond()
       return new Response(JSON.stringify(result.json), { status: result.status ?? 200, headers: { 'Content-Type': 'application/json' } })
     }
     return originalFetch(input, init)
   })
-  await act(async () => {
-    await rendered.queryClient.invalidateQueries({ queryKey: ['manager-session-goal', 'test-session'] })
-  })
+  if (refetch) {
+    await act(async () => {
+      await rendered.queryClient.invalidateQueries({ queryKey: ['session-goal', 'test-session'] })
+    })
+  }
 }
 
 async function armGoalMode() {
@@ -556,10 +547,10 @@ describe('PromptInput composer layout', () => {
   })
 })
 
-describe('PromptInput Manager goal admission', () => {
-  it.each(['active', 'paused'] as const)('blocks native goal start with a %s Manager goal without blocking regular prompts', async (status) => {
+describe('PromptInput native goal admission', () => {
+  it.each(['active', 'paused'] as const)('blocks goal start with a %s native goal without blocking regular prompts', async (status) => {
     const rendered = await renderPromptInput({ commands: [{ name: 'goal', description: 'Start goal' }] })
-    await setManagerGoalResponse(rendered, () => ({ json: { goal: managerGoal(status) } }))
+    await setNativeGoalResponse(rendered, () => ({ json: { output: nativeGoal(status) } }))
 
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: /^Session config:/ }))
@@ -578,9 +569,9 @@ describe('PromptInput Manager goal admission', () => {
     }))
   })
 
-  it('fails closed for unknown Manager goal status and still sends regular prompts', async () => {
+  it('fails closed for unknown native goal status and still sends regular prompts', async () => {
     const rendered = await renderPromptInput({ commands: [{ name: 'goal', description: 'Start goal' }] })
-    await setManagerGoalResponse(rendered, () => ({ status: 503, json: { error: 'Manager goal unavailable' } }))
+    await setNativeGoalResponse(rendered, () => ({ status: 503, json: { error: 'Native goal unavailable' } }))
 
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: /^Session config:/ }))
@@ -598,9 +589,9 @@ describe('PromptInput Manager goal admission', () => {
     }))
   })
 
-  it.each([null, 'completed', 'blocked', 'stopped'] as const)('allows native goal start after a successful Manager read of %s', async (status) => {
+  it.each([null, 'complete'] as const)('allows goal start after a successful native read of %s', async (status) => {
     const rendered = await renderPromptInput()
-    await setManagerGoalResponse(rendered, () => ({ json: { goal: status ? managerGoal(status) : null } }))
+    await setNativeGoalResponse(rendered, () => ({ json: { output: status ? nativeGoal(status) : null } }))
     await armGoalMode()
 
     fireEvent.change(promptTextarea(), { target: { value: 'New objective' } })
@@ -613,17 +604,47 @@ describe('PromptInput Manager goal admission', () => {
     expect(rendered.fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')).toBeUndefined()
   })
 
-  it.each(['active', 'paused', 'unavailable'] as const)('rechecks the armed goal on submit when Manager status becomes %s', async (status) => {
+  it.each(['active', 'paused', 'unavailable'] as const)('rechecks a slash objective before replacing a native goal that becomes %s', async (status) => {
+    const rendered = await renderPromptInput({ commands: [] })
+    await setNativeGoalResponse(rendered, () => ({ json: { output: null } }))
+    await setNativeGoalResponse(rendered, () => status === 'unavailable'
+      ? { status: 503, json: { error: 'Native goal unavailable' } }
+      : { json: { output: nativeGoal(status) } }, false)
+
+    fireEvent.change(promptTextarea(), { target: { value: '/goal New objective' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    expect(await screen.findByText(status === 'unavailable' ? 'Goal command failed' : 'A goal is already active for this session')).toBeInTheDocument()
+    expect(rendered.fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/command')).toBeUndefined()
+    expect(rendered.fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')).toBeUndefined()
+    expect(promptTextarea()).toHaveValue('/goal New objective')
+  })
+
+  it.each(['pause', 'resume', 'clear'])('keeps %s out of the prompt path when native reads fail and commands are empty', async (control) => {
+    const rendered = await renderPromptInput({ commands: [] })
+    await setNativeGoalResponse(rendered, () => ({ status: 503, json: { error: 'Native goal unavailable' } }))
+
+    fireEvent.change(promptTextarea(), { target: { value: `/goal ${control}` } })
+    fireEvent.keyDown(promptTextarea(), { key: 'Enter', ctrlKey: true })
+
+    expect(await screen.findByText('Goal command failed')).toBeInTheDocument()
+    expect(rendered.fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/command')).toBeUndefined()
+    expect(rendered.fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')).toBeUndefined()
+    expect(promptTextarea()).toHaveValue(`/goal ${control}`)
+  })
+
+  it.each(['active', 'paused', 'unavailable'] as const)('rechecks the armed goal on submit when native status becomes %s', async (status) => {
     const rendered = await renderPromptInput({ isStreamingResponse: true })
-    await setManagerGoalResponse(rendered, () => ({ json: { goal: null } }))
+    await setNativeGoalResponse(rendered, () => ({ json: { output: null } }))
     await armGoalMode()
-    await setManagerGoalResponse(rendered, () => status === 'unavailable'
-      ? { status: 503, json: { error: 'Manager goal unavailable' } }
-      : { json: { goal: managerGoal(status) } })
+    await setNativeGoalResponse(rendered, () => status === 'unavailable'
+      ? { status: 503, json: { error: 'Native goal unavailable' } }
+      : { json: { output: nativeGoal(status) } }, false)
 
     fireEvent.change(promptTextarea(), { target: { value: 'Do not start this objective' } })
     fireEvent.click(screen.getByTitle('Queue message'))
 
+    expect(await screen.findByText(status === 'unavailable' ? 'Goal command failed' : 'A goal is already active for this session')).toBeInTheDocument()
     expect(rendered.fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/command')).toBeUndefined()
     expect(rendered.fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')).toBeUndefined()
     expect(promptTextarea()).toHaveValue('Do not start this objective')

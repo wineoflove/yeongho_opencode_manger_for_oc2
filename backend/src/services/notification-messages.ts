@@ -1,6 +1,6 @@
-import { getGoalOutcomeTitle, getGoalStopReasonLabel } from '@opencode-manager/shared/notifications'
+import { getGoalStatusTitle } from '@opencode-manager/shared/notifications'
 import { DEFAULT_USER_PREFERENCES } from '@opencode-manager/shared/schemas'
-import type { SessionGoalStatus, SessionGoalStopReason } from '@opencode-manager/shared/schemas'
+import type { GoalStatus } from '@opencode-manager/shared/opencode'
 import type { UserPreferences } from '@opencode-manager/shared/types'
 import type { ProxyProvider } from './claude-proxy-contract'
 
@@ -23,8 +23,7 @@ export interface NotificationText {
   readonly proxySignInTitle: string
   readonly proxySignInBody: (provider: ProxyProvider, account: string | null) => string
   readonly permission: (label: string) => string
-  readonly goalTitle: (status: SessionGoalStatus) => string
-  readonly stopReason: (reason: SessionGoalStopReason) => string
+  readonly goalTitle: (status: GoalStatus) => string
 }
 
 const KOREAN_PERMISSION_LABELS: Readonly<Record<string, string>> = {
@@ -42,23 +41,10 @@ const KOREAN_PERMISSION_LABELS: Readonly<Record<string, string>> = {
   Approval: '승인',
 }
 
-const KOREAN_GOAL_TITLES: Readonly<Record<SessionGoalStatus, string>> = {
+const KOREAN_GOAL_TITLES: Readonly<Record<GoalStatus, string>> = {
   active: '목표 진행 중',
   paused: '목표 일시 정지',
-  completed: '목표 달성',
-  blocked: '목표 막힘',
-  stopped: '목표 중지',
-}
-
-const KOREAN_STOP_REASONS: Readonly<Record<SessionGoalStopReason, string>> = {
-  cancelled: '취소됨',
-  user_paused: '사용자가 일시 정지함',
-  continuation_limit: '계속 실행 한도에 도달함',
-  token_budget: '토큰 예산에 도달함',
-  turn_error: '턴 실패',
-  interrupted: '중단됨',
-  audit_failed: '판정 실패',
-  session_deleted: '세션 삭제됨',
+  complete: '목표 달성',
 }
 
 /** Notification copy per Manager locale; English entries reuse the shared source labels. */
@@ -79,8 +65,7 @@ export const NOTIFICATION_TEXT: Readonly<Record<NotificationLocale, Notification
     proxySignInBody: (provider, account) =>
       `The ${PROVIDER_NAMES[provider]} account ${account ?? '(unnamed)'} needs a new sign-in because its token was revoked or expired.`,
     permission: (label) => label,
-    goalTitle: getGoalOutcomeTitle,
-    stopReason: getGoalStopReasonLabel,
+    goalTitle: getGoalStatusTitle,
   },
   ko: {
     questionTitle: '질문',
@@ -99,7 +84,6 @@ export const NOTIFICATION_TEXT: Readonly<Record<NotificationLocale, Notification
       `${PROVIDER_NAMES[provider]} 계정 ${account ?? '(이름 없음)'}의 토큰이 취소되었거나 만료되어 다시 로그인이 필요합니다.`,
     permission: (label) => KOREAN_PERMISSION_LABELS[label] ?? label,
     goalTitle: (status) => KOREAN_GOAL_TITLES[status],
-    stopReason: (reason) => KOREAN_STOP_REASONS[reason],
   },
 }
 

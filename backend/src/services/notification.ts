@@ -11,7 +11,6 @@ import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   LOCAL_OPENCODE_SERVER_ID,
   type OpenCodeServer,
-  type SessionGoal,
 } from "@opencode-manager/shared/schemas";
 import {
   getPermissionLabel,
@@ -551,10 +550,10 @@ export class NotificationService {
     );
   }
 
-  async notifyGoalOutcome(outcome: SessionGoalOutcome | SessionGoal): Promise<void> {
+  async notifyGoalOutcome(outcome: SessionGoalOutcome): Promise<void> {
     if (sseAggregator.isSessionBeingViewed(outcome.sessionId, outcome.serverId)) return;
 
-    const goal = 'goal' in outcome ? outcome.goal : outcome;
+    const goal = outcome.goal;
     const isRemote = outcome.serverId !== LOCAL_OPENCODE_SERVER_ID;
     const repo = !isRemote && outcome.directory
       ? await resolveRepoForDirectory(this.db, outcome.directory)
@@ -564,12 +563,10 @@ export class NotificationService {
     const displayName = repoName ?? server?.name;
 
     const payloadFor = (locale: NotificationLocale): PushNotificationPayload => ({
-      title: NOTIFICATION_TEXT[locale].goalTitle(goal.status === 'complete' ? 'completed' : goal.status),
+      title: NOTIFICATION_TEXT[locale].goalTitle(goal.status),
       body: buildGoalOutcomeBody(
         goal.objective,
-        'stopReason' in goal
-          ? (goal.stopReason ? NOTIFICATION_TEXT[locale].stopReason(goal.stopReason) : goal.lastReason) ?? undefined
-          : goal.reason,
+        goal.reason,
         displayName,
       ),
       tag: `session-goal-${goal.id}`,

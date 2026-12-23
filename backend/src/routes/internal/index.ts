@@ -22,7 +22,6 @@ import { createInternalShellEnvRoutes } from './shell-env'
 import { createInternalGitCredentialsRoutes } from './git-credentials'
 import { createInternalSandboxRoutes } from './sandbox'
 import { createInternalSessionArtifactRoutes } from './session-artifacts'
-import { createSessionGoalRoutes } from '../session-goals'
 import { createInternalAgentGoalRoutes } from './agent-goals'
 import { createMultiRunRoutes } from '../multi-runs'
 import { createChangeWalkthroughRoutes } from '../change-walkthroughs'
@@ -33,7 +32,6 @@ import { createInternalProviderRateLimitRoutes } from './provider-rate-limits'
 import type { SessionPermissionModePinner } from '../../services/session-permission-modes'
 import type { SessionSandboxRoutesService } from '../session-sandbox'
 import type { RepoWorkspaceProvider } from '../../services/repo-workspace'
-import type { SessionGoalService } from '../../services/session-goals'
 import type { ScheduleService } from '../../services/schedules'
 import type { GitAuthService } from '../../services/git-auth'
 import type { MultiRunRoutesService } from '../multi-runs'
@@ -53,7 +51,7 @@ export function createInternalRoutes(
   changeWalkthroughService: ChangeWalkthroughRoutesService,
   sessionSandbox: SessionSandboxRoutesService,
   repoEnvService: RepoEnvResolver,
-  compatibility: { sessionGoals?: SessionGoalService; systemStatusService?: SystemStatusService } = {},
+  compatibility: { systemStatusService?: SystemStatusService } = {},
 ) {
   const app = new Hono()
   app.use('/*', createInternalTokenMiddleware(db))
@@ -61,10 +59,7 @@ export function createInternalRoutes(
   app.route('/system', createSystemRoutes(compatibility.systemStatusService ?? new SystemStatusService()))
   app.route('/provider-rate-limits', createInternalProviderRateLimitRoutes())
   app.route('/schedules', createScheduleRoutes(scheduleService))
-  if (compatibility.sessionGoals) {
-    app.route('/agent-goals', createInternalAgentGoalRoutes(compatibility.sessionGoals, openCodeClient))
-    app.route('/session-goals', createSessionGoalRoutes(compatibility.sessionGoals, { serverScoped: false }))
-  }
+  app.route('/agent-goals', createInternalAgentGoalRoutes(db, openCodeClient))
   app.route('/multi-runs', createMultiRunRoutes(multiRuns))
   app.route('/notifications', createInternalNotificationRoutes(notificationService))
   app.route('/settings', createInternalSettingsRoutes(settingsService))

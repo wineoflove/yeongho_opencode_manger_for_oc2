@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { SessionGoalRead } from '@opencode-manager/shared/opencode'
-import type { SessionGoal } from '@opencode-manager/shared/schemas'
 import type { FetchRoute, FetchRouteResult } from '@/test/fetchFake'
 import { renderWithProviders } from '@/test/render'
 import { SessionGoalBar } from './SessionGoalBar'
@@ -20,7 +19,9 @@ const goal = {
 const goalRoute = (read: SessionGoalRead): FetchRoute => ({
   method: 'POST',
   path: '/api/opencode/api/rpc/opencode.goal/get',
-  respond: () => ({ json: { output: read.goal } }),
+  respond: () => read.supported
+    ? { json: { output: read.goal } }
+    : { status: 400, json: { type: 'rpc.unavailable', message: 'Goal unavailable' } },
 })
 
 const commandRoute = (respond?: FetchRoute['respond']): FetchRoute => ({
@@ -29,19 +30,13 @@ const commandRoute = (respond?: FetchRoute['respond']): FetchRoute => ({
   respond: respond ?? (() => ({ status: 204 })),
 })
 
-const managerGoalRoute = (goal: SessionGoal | null = null): FetchRoute => ({
-  method: 'GET',
-  path: '/api/session-goals',
-  respond: () => ({ json: { goal } }),
-})
-
 function renderBar(read: SessionGoalRead, commandRespond?: FetchRoute['respond']) {
   return renderWithProviders(<SessionGoalBar sessionID="ses_1" directory="/repo" />, {
     auth: false,
     theme: false,
     tts: false,
     toaster: false,
-    fetchRoutes: [goalRoute(read), commandRoute(commandRespond), managerGoalRoute()],
+    fetchRoutes: [goalRoute(read), commandRoute(commandRespond)],
   })
 }
 
@@ -108,6 +103,8 @@ describe('SessionGoalBar', () => {
 
     expect(await screen.findByText('Goal completed')).toBeInTheDocument()
     expect(screen.getByText('Objective met')).toBeInTheDocument()
+    expect(screen.queryByText(goal.objective)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Expand goal objective' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Pause' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument()
 
@@ -131,31 +128,4 @@ describe('SessionGoalBar', () => {
     expect(screen.getByRole('button', { name: 'Clear' })).toBeDisabled()
   })
 
-  it('shows the previously running Manager goal and pauses it through the Manager route', async () => {
-    const user = userEvent.setup()
-    const legacy = {
-      id: 11, sessionId: 'ses_1', serverId: 'local', directory: '/repo',
-      objective: 'Keep the prior goal', status: 'active', stopReason: null,
-      turnState: 'waiting', continuationCount: 2, maxContinuations: 20,
-      tokenBudget: 100, tokensUsed: 20, consecutiveBlocked: 0, lastVerdict: null,
-      lastReason: null, createdAt: 1, updatedAt: 1, finishedAt: null,
-    } satisfies SessionGoal
-    const path = '/api/session-goals/11/pause'
-    const { fetchFake } = renderWithProviders(<SessionGoalBar sessionID="ses_1" directory="/repo" />, {
-      auth: false, theme: false, tts: false, toaster: false,
-      fetchRoutes: [
-        goalRoute({ supported: true, goal }),
-        managerGoalRoute(legacy),
-        { method: 'POST', path, respond: () => ({ json: { goal: { ...legacy, status: 'paused' } } }) },
-      ],
-    })
-
-    expect(await screen.findByText('Keep the prior goal')).toBeInTheDocument()
-    expect(screen.getByText('20/100 tokens')).toBeInTheDocument()
-    expect(screen.queryByText('Ship the feature')).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Pause' }))
-    expect(await screen.findByRole('button', { name: 'Resume' })).toBeInTheDocument()
-    expect(fetchFake.findRequests('POST', path)).toHaveLength(1)
-    expect(fetchFake.findRequests('POST', '/api/opencode/api/session/ses_1/command')).toHaveLength(0)
-  })
 })

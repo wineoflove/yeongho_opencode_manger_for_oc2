@@ -153,18 +153,21 @@ describe('ocm-manager plugin', () => {
       return tool
     }
 
-    it('registers get_goal, create_goal and update_goal with the OpenCode 1 argument names', async () => {
+    it('registers session-scoped tools for built-in goals without an objective replacement operation', async () => {
       const plugin = await loadManagerPlugin(configHome)
       const tools = new Map(plugin.registeredTools().map((tool) => [tool.name, toolInputSchema(tool)]))
 
       expect(tools.get('get_goal')?.properties).toHaveProperty('session_id')
       expect(tools.get('create_goal')?.required).toEqual(['objective'])
+      expect(tools.get('create_goal')?.properties?.objective?.maxLength).toBe(4000)
+      expect(tools.get('update_goal')?.required).toEqual(['status'])
+      expect(tools.get('update_goal')?.properties).not.toHaveProperty('objective')
       expect(tools.get('update_goal')?.properties?.status?.enum).toEqual(['active', 'paused', 'complete'])
       expect(tools.get('update_goal')?.additionalProperties).toBe(false)
     })
 
     it('reads the current session goal through the internal API', async () => {
-      const fetchMock = jsonResponse({ goal: { id: 4, status: 'active' } })
+      const fetchMock = jsonResponse({ goal: { id: 'goal-4', status: 'active' } })
       vi.stubGlobal('fetch', fetchMock)
       const tool = await loadGoalTool('get_goal')
 
@@ -175,11 +178,13 @@ describe('ocm-manager plugin', () => {
       expect(url).toBe('http://localhost:5003/api/internal/agent-goals?sessionId=ses_goal')
       expect(init.method).toBe('GET')
       expect(init.headers.Authorization).toBe('Bearer secret-token')
-      expect(JSON.parse(content)).toEqual({ id: 4, status: 'active' })
+      expect(JSON.parse(content)).toEqual({ id: 'goal-4', status: 'active' })
+      vi.stubGlobal('fetch', jsonResponse({}))
+      await expect(runTool(tool, {}, { sessionID: 'ses_goal' })).rejects.toThrow('did not return a goal state')
     })
 
     it('creates a goal for the calling session only', async () => {
-      const fetchMock = jsonResponse({ goal: { id: 5, status: 'active', objective: 'Ship it' } })
+      const fetchMock = jsonResponse({ goal: { id: 'goal-5', status: 'active', objective: 'Ship it' } })
       vi.stubGlobal('fetch', fetchMock)
       const tool = await loadGoalTool('create_goal')
 
@@ -188,6 +193,15 @@ describe('ocm-manager plugin', () => {
       const [url, init] = fetchMock.mock.calls[0] ?? []
       expect(url).toBe('http://localhost:5003/api/internal/agent-goals')
       expect(JSON.parse(z.string().parse(init?.body))).toEqual({ sessionId: 'ses_goal', objective: 'Ship it' })
+    })
+
+    it.each(['create_goal', 'update_goal'])('%s never reports an empty mutation reply as success', async (name) => {
+      const fetchMock = jsonResponse({})
+      vi.stubGlobal('fetch', fetchMock)
+      const tool = await loadGoalTool(name)
+      const args: JsonValue = name === 'create_goal' ? { objective: 'Ship it' } : { status: 'paused' }
+      await expect(runTool(tool, args, { sessionID: 'ses_goal' })).rejects.toThrow('Check get_goal')
+      expect(fetchMock).toHaveBeenCalledOnce()
     })
 
     it.each(['get_goal', 'create_goal', 'update_goal'])('%s rejects another session without calling the API', async (name) => {
@@ -203,7 +217,7 @@ describe('ocm-manager plugin', () => {
     })
 
     it('forwards status updates and surfaces API errors', async () => {
-      const fetchMock = jsonResponse({ goal: { id: 6, status: 'paused' } })
+      const fetchMock = jsonResponse({ goal: { id: 'goal-6', status: 'paused' } })
       vi.stubGlobal('fetch', fetchMock)
       const tool = await loadGoalTool('update_goal')
 
@@ -1292,7 +1306,7 @@ describe.skipIf(SHIPPED_OPENCODE_BIN === null)('ocm-manager plugin against the s
         if (req.url?.includes('/agent-goals')) {
           requests.push(JSON.stringify({ auth: req.headers.authorization, method: req.method, url: req.url, body }))
           res.writeHead(201, { 'content-type': 'application/json' })
-          res.end(JSON.stringify({ goal: { id: 1, status: 'active', objective: 'Ship the fix' } }))
+          res.end(JSON.stringify({ goal: { id: 'goal-1', status: 'active', objective: 'Ship the fix', rounds: 0, maxRounds: 50, boot: 'test', updatedAt: 1 } }))
           return
         }
         res.writeHead(200, { 'content-type': 'application/json' })

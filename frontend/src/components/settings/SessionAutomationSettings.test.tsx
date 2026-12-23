@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { SessionAutomationSettings } from './SessionAutomationSettings'
 import { renderWithProviders } from '@/test/render'
@@ -38,28 +38,19 @@ describe('SessionAutomationSettings', () => {
     await user.click(screen.getByRole('option', { name: 'Accept everything' }))
 
     expect(fetchFake.lastRequest('PATCH', '/api/settings')?.body).toEqual({
-      preferences: { sessionDefaults: { permissionMode: 'auto', goalMaxContinuations: 20 } },
+      preferences: { sessionDefaults: { permissionMode: 'auto' } },
     })
     expect(
       screen.getByRole('combobox', { name: 'Default permission mode for new sessions' }),
     ).toHaveTextContent('Accept everything')
   })
 
-  it('preserves Manager goal limits and auditor when changing permission mode', async () => {
-    const user = userEvent.setup()
-    const sessionDefaults = {
-      permissionMode: 'ask' as const,
-      goalAuditorModel: 'provider/reviewer',
-      goalMaxContinuations: 7,
-      goalTokenBudget: 1234,
-    }
-    const { settings } = renderAutomation({ sessionDefaults })
+  it('does not offer Manager goal configuration', async () => {
+    renderAutomation()
 
-    expect(await screen.findByLabelText('Goal auditor model')).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByLabelText('Max automatic continuations')).toHaveValue(7))
-    expect(screen.getByLabelText('Token budget per goal')).toHaveValue(1234)
-    await user.click(screen.getByRole('combobox', { name: 'Default permission mode for new sessions' }))
-    await user.click(screen.getByRole('option', { name: 'Accept everything' }))
-    await waitFor(() => expect(settings.preferences().sessionDefaults).toEqual({ ...sessionDefaults, permissionMode: 'auto' }))
+    await screen.findByRole('combobox', { name: 'Default permission mode for new sessions' })
+    expect(screen.queryByLabelText('Goal auditor model')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Max automatic continuations')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Token budget per goal')).not.toBeInTheDocument()
   })
 })

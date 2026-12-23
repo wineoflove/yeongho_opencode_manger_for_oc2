@@ -9,6 +9,17 @@ const idle = {
 }
 
 describe('separate terminal service maintenance readiness', () => {
+  it('rejects incomplete native goal evidence through the existing blocker contract', () => {
+    expect(assessClaudeTerminalReadiness({
+      status: 200,
+      body: { ...idle, goalStatusKnown: false, blockers: ['goal_status_unknown'] },
+    })).toEqual({
+      ready: false,
+      terminalSessions: null,
+      reason: 'TERMINAL_STATUS_UNVERIFIED',
+    })
+  })
+
   it('accepts only a verified idle response', () => {
     expect(assessClaudeTerminalReadiness({ status: 200, body: idle })).toEqual({
       ready: true,

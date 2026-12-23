@@ -56,15 +56,38 @@ async function armGoal() {
 }
 
 describe('PromptInput goal mode', () => {
-  it('never submits a goal control as plain text when the command list is empty', async () => {
-    const { fetchFake } = await renderPromptInput({ goal: openGoal, commands: [] })
+  it('refreshes a slash goal after success without an event and blocks duplicate submissions while pending', async () => {
+    const command = deferredCommand()
+    const { fetchFake, queryClient, rerenderWith } = await renderPromptInput({
+      goal: openGoal, commands: [], isStreamingResponse: true, runCommand: command.respond,
+    })
     const user = await openConfig()
     await screen.findByText(OPEN_GOAL_DETAIL)
     await user.keyboard('{Escape}')
     fireEvent.change(promptTextarea(), { target: { value: '/goal pause' } })
+    fireEvent.click(screen.getByTitle('Queue message'))
+    const commands = () => fetchFake.findRequests('POST', '/api/opencode/api/session/test-session/command')
+    await waitFor(() => expect(commands()).toHaveLength(1))
+    expect(commands()[0]?.body).toMatchObject({ name: 'goal', text: 'pause', delivery: 'queue' })
+    fireEvent.click(screen.getByTitle('Queue message'))
+    const next = { supported: true, goal: { ...openGoal.goal, status: 'paused' } } as const
+    await rerenderWith({ goal: next })
+    await act(async () => { command.resolve({ status: 204 }) })
+    await waitFor(() => expect(promptTextarea()).toHaveValue(''))
+    await waitFor(() => expect(queryClient.getQueryData(['session-goal', 'test-session', '/test'])).toEqual(next))
+    expect(commands()).toHaveLength(1)
+    expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')).toBeUndefined()
+  })
+
+  it.each(['pause', 'resume', 'clear', '"PAUSE"', "'resume'", '“Clear”', '‘pause’'])('never submits %s as plain text when the command list is empty', async (text) => {
+    const { fetchFake } = await renderPromptInput({ goal: openGoal, commands: [] })
+    const user = await openConfig()
+    await screen.findByText(OPEN_GOAL_DETAIL)
+    await user.keyboard('{Escape}')
+    fireEvent.change(promptTextarea(), { target: { value: `/goal ${text}` } })
     fireEvent.click(screen.getByTitle('Send'))
     await waitFor(() => expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/command')?.body)
-      .toMatchObject({ name: 'goal', text: 'pause' }))
+      .toMatchObject({ name: 'goal', text }))
     expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')).toBeUndefined()
   })
 
@@ -89,7 +112,7 @@ describe('PromptInput goal mode', () => {
     expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')).toBeUndefined()
   })
 
-  it('does not treat an objective beginning with a control word as a goal control', async () => {
+  it.each(['clear the backlog', 'pause for review', 'resume implementation', 'clear\nthen continue', '"clear" the backlog'])('does not treat %s as a goal control', async (text) => {
     const { fetchFake } = await renderPromptInput({
       goal: openGoal,
       commands: [{ name: 'goal', description: 'Manage a goal' }],
@@ -97,11 +120,12 @@ describe('PromptInput goal mode', () => {
     const user = await openConfig()
     await screen.findByText(OPEN_GOAL_DETAIL)
     await user.keyboard('{Escape}')
-    fireEvent.change(promptTextarea(), { target: { value: '/goal clear the backlog' } })
+    fireEvent.change(promptTextarea(), { target: { value: `/goal ${text}` } })
     fireEvent.click(screen.getByTitle('Send'))
     expect(await screen.findByText(OPEN_GOAL_DETAIL)).toBeInTheDocument()
     expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/command')).toBeUndefined()
-    expect(promptTextarea()).toHaveValue('/goal clear the backlog')
+    expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')).toBeUndefined()
+    expect(promptTextarea()).toHaveValue(`/goal ${text}`)
   })
 
   it('runs the goal command with the message objective instead of sending the prompt', async () => {

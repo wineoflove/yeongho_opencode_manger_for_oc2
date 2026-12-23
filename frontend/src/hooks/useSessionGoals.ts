@@ -1,12 +1,10 @@
 import { useMutation, useQuery, useQueryClient, type Query, type QueryClient } from '@tanstack/react-query'
 import { getSessionGoal, runCommand, type RunCommandInput } from '@/api/opencode'
-import { cancelSessionGoal, getLatestSessionGoal, pauseSessionGoal, resumeSessionGoal } from '@/api/sessionGoals'
 import { isLocalOpenCodeServer, useOpenCodeServerId } from '@/contexts/opencode-server-context'
 import { useSyncSessionSelection } from '@/hooks/useOpenCode'
 import { serverScopedKey } from '@/lib/serverScope'
 import { showToast } from '@/lib/toast'
 import { t } from '@/i18n/translate'
-import { SESSION_GOAL_POLL_INTERVAL_MS, type SessionGoal } from '@opencode-manager/shared/schemas'
 import {
   GOAL_COMMAND_NAME,
   goalChangeFromEvent,
@@ -49,37 +47,6 @@ export function useSessionGoal(sessionID: string, directory: string | undefined)
   })
 }
 
-function managerSessionGoalKey(sessionID: string, serverId: string) {
-  return serverScopedKey(['manager-session-goal', sessionID], serverId)
-}
-
-export function useManagerSessionGoal(sessionID: string, directory: string | undefined) {
-  const serverId = useOpenCodeServerId()
-  return useQuery({
-    queryKey: managerSessionGoalKey(sessionID, serverId),
-    queryFn: () => getLatestSessionGoal(sessionID, serverId),
-    enabled: Boolean(sessionID && directory),
-    refetchInterval: ({ state }) => state.data?.status === 'active' ? SESSION_GOAL_POLL_INTERVAL_MS : false,
-  })
-}
-
-export function useManagerSessionGoalAction() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: ({ id, action }: { id: number; action: 'pause' | 'resume' | 'cancel' }) => {
-      if (action === 'pause') return pauseSessionGoal(id)
-      if (action === 'resume') return resumeSessionGoal(id)
-      return cancelSessionGoal(id)
-    },
-    onSuccess: (goal: SessionGoal) => {
-      queryClient.setQueryData(managerSessionGoalKey(goal.sessionId, goal.serverId), goal)
-    },
-    onError: (cause: unknown) => {
-      showToast.error(cause instanceof Error && cause.message ? cause.message : t('Goal command failed'))
-    },
-  })
-}
-
 export function applySessionGoalEvent(
   queryClient: QueryClient,
   event: { type: string; data: unknown },
@@ -106,7 +73,7 @@ export async function invalidateSessionGoalsForLocation(
   })
 }
 
-type GoalCommandInput = Omit<RunCommandInput, 'name' | 'delivery'> & {
+type GoalCommandInput = Omit<RunCommandInput, 'name'> & {
   model?: ModelRef
   agent?: string
 }

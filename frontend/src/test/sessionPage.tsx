@@ -166,7 +166,6 @@ export function sessionPageRoutes(options: SessionPageOptions = {}): FetchRoute[
     { method: 'GET', path: '/api/schedules/all/runs/unread', respond: () => ({ json: { runs: [], total: 0, failed: 0 } }) },
     { method: 'GET', path: '/api/change-walkthroughs/helper-sessions', respond: () => ({ json: { sessionIds: [] } }) },
     { method: 'GET', path: '/api/session-pins', respond: () => ({ json: { pins: [] } }) },
-    { method: 'GET', path: '/api/session-goals', respond: () => ({ json: { goal: null } }) },
     { method: 'GET', path: '/api/session-views', respond: () => ({ json: { trackingStartedAt: 0, views: {} } }) },
     {
       method: 'PUT',

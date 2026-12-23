@@ -2,7 +2,7 @@ import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import type { PushNotificationPayload } from '@opencode-manager/shared/types'
-import type { SessionGoal } from '@opencode-manager/shared/schemas'
+import type { SessionGoalOutcome } from '../../src/services/goal-outcomes'
 import { migrate } from '../../src/db/migration-runner'
 import { allMigrations } from '../../src/db/migrations'
 import { NotificationService } from '../../src/services/notification'
@@ -59,36 +59,36 @@ describe('NotificationService locale delivery', () => {
     })
   })
 
-  it('reports a Korean goal outcome with a localized stop reason', async () => {
+  it.each([
+    ['ko', 'paused', '목표 일시 정지'],
+    ['ko', 'complete', '목표 달성'],
+    ['en', 'paused', 'Goal paused'],
+    ['en', 'complete', 'Goal completed'],
+  ] as const)('reports a native %s goal outcome with status %s', async (locale, status, title) => {
     const service = new NotificationService(db)
     vi.spyOn(service, 'isConfigured').mockReturnValue(true)
-    subscribe(db, service, 'user-ko', 'ko')
+    subscribe(db, service, 'user-goal', locale)
     const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
-    const goal: SessionGoal = {
-      id: 7,
+    const outcome: SessionGoalOutcome = {
       sessionId: 'ses_goal_locale',
       serverId: 'local',
       directory: '/abs/unknown',
-      objective: 'Ship the feature',
-      status: 'stopped',
-      stopReason: 'token_budget',
-      turnState: 'waiting',
-      continuationCount: 2,
-      maxContinuations: 5,
-      tokenBudget: 1000,
-      tokensUsed: 1000,
-      consecutiveBlocked: 0,
-      lastVerdict: 'continue',
-      lastReason: 'Keep working',
-      createdAt: 1,
-      updatedAt: 2,
-      finishedAt: 3,
+      goal: {
+        id: 'goal_locale',
+        objective: 'Ship the feature',
+        status,
+        reason: 'Native goal reason',
+        rounds: 2,
+        maxRounds: 50,
+        boot: 'boot_1',
+        updatedAt: 2,
+      },
     }
 
-    await service.notifyGoalOutcome(goal)
+    await service.notifyGoalOutcome(outcome)
 
     const payload = send.mock.calls[0]?.[1] as PushNotificationPayload
-    expect([payload.title, payload.body]).toEqual(['목표 중지', 'Ship the feature — 토큰 예산에 도달함'])
+    expect([payload.title, payload.body]).toEqual([title, 'Ship the feature — Native goal reason'])
   })
 
   it.each([

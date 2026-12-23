@@ -11,6 +11,13 @@ const counts = {
 const ready = { schemaVersion: 1, ready: true, counts, blockers: [] }
 
 describe('external Claude cutover readiness', () => {
+  it('rejects an incomplete native goal snapshot through its existing blocker contract', () => {
+    expect(evaluateClaudeCutoverReadiness({
+      status: 200,
+      body: { ...ready, goalStatusKnown: false, blockers: ['goal_status_unknown'] },
+    }, true)).toEqual({ ready: false, reason: 'WORK_ACTIVE' })
+  })
+
   it.each([401, 403])('treats HTTP %i as unverified rather than idle', (status) => {
     expect(evaluateClaudeCutoverReadiness({ status, body: ready }, true)).toEqual({
       ready: false,

@@ -30,8 +30,6 @@ import { runLearningScript } from './services/learnings/script-runner'
 import { getAssistantModeDirectory } from './services/assistant-mode'
 import { mcpStatusByName, openCodeLocation } from '@opencode-manager/shared/opencode'
 import { createSessionViewRoutes } from './routes/session-views'
-import { createSessionGoalRoutes } from './routes/session-goals'
-import { SessionGoalService } from './services/session-goals'
 import { createLearningLintRoutes } from './routes/internal/learnings'
 import { TelegramSettingsService } from './services/telegram-settings'
 import { createRepoRoutes } from './routes/repos'
@@ -280,18 +278,6 @@ export function createBackendApp(dependencies: BackendAppDependencies = {}): Bac
     })
     : null
   const sessionPermissionModeService = new SessionPermissionModeService(database, opencodeServerRegistry, settingsService, sessionAncestry)
-  const sessionGoalService = new SessionGoalService(database, opencodeServerRegistry, settingsService, {
-    onOutcome: (goal) => {
-      void notificationService.notifyGoalOutcome(goal).catch((error) => {
-        logger.error('Goal outcome notification error:', error)
-      })
-    },
-    resolveSessionLock: async (sessionId, serverId) =>
-      (await sessionPermissionModeService.getEffectiveMode(sessionId, serverId)).lockedReason,
-    resolveSessionLockStrict: (sessionId, serverId) =>
-      sessionPermissionModeService.resolveLockReason(sessionId, serverId),
-  })
-  sessionGoalService.loadOpenGoals()
   const goalOutcomes = new GoalOutcomeTracker()
 
   const multiRunService = new MultiRunService(database, openCodeClient, repoWorkspaces, sessionPermissionModeService, (serverId) => opencodeServerRegistry.getClient(serverId))
@@ -311,9 +297,6 @@ export function createBackendApp(dependencies: BackendAppDependencies = {}): Bac
   sseAggregator.onServerEvent((serverId, directory, event) => {
     sessionPermissionModeService.handleEvent(directory, event, serverId).catch((err) => {
       logger.error('Session permission mode event handling error:', err)
-    })
-    sessionGoalService.handleEvent(directory, event, serverId).catch((err) => {
-      logger.error('Session goal event handling error:', err)
     })
     const outcome = goalOutcomes.observe(serverId, directory, event)
     if (outcome) {
@@ -396,7 +379,7 @@ export function createBackendApp(dependencies: BackendAppDependencies = {}): Bac
     database, scheduleService, notificationService, settingsService, openCodeClient,
     sessionPermissionModeService, repoWorkspaces, gitAuthService, multiRunService,
     changeWalkthroughService, sessionSandboxService, repoEnvService,
-    { sessionGoals: sessionGoalService, systemStatusService },
+    { systemStatusService },
   ))
   app.route('/api/opencode-proxy', createOpenCodeProxyRoutes(
     database,
@@ -497,7 +480,6 @@ export function createBackendApp(dependencies: BackendAppDependencies = {}): Bac
   protectedApi.route('/opencode-servers', createOpenCodeServerRoutes(opencodeServerRegistry, () => remoteServerEvents.getStatuses()))
   protectedApi.route('/session-permission-modes', createSessionPermissionModeRoutes(sessionPermissionModeService))
   protectedApi.route('/session-sandbox', createSessionSandboxRoutes(sessionSandboxService))
-  protectedApi.route('/session-goals', createSessionGoalRoutes(sessionGoalService))
   protectedApi.route('/multi-runs', createMultiRunRoutes(multiRunService))
   protectedApi.route('/change-walkthroughs', createChangeWalkthroughRoutes(changeWalkthroughService))
   protectedApi.route('/schedules', createScheduleRoutes(scheduleService, new ScheduleOverviewReader(database, modelPriceCache)))
@@ -689,9 +671,6 @@ export function createBackendApp(dependencies: BackendAppDependencies = {}): Bac
     remoteServerEvents.start()
     cliproxyUsageCollector?.start()
     cliproxyCredentialAlerts?.start()
-    void sessionGoalService.recoverOpenGoals().catch((error) => {
-      logger.error('Session goal recovery error:', error)
-    })
     void scheduleRunnerInstance.start()
   }
 

@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import type { GoalState, GoalStatus } from '../opencode/goal'
 import type { MultiRunEntryStatus } from '../schemas/multi-runs'
-import type { SessionGoal, SessionGoalStatus, SessionGoalStopReason } from '../schemas/session-goals'
 import type { JsonObject, JsonValue } from '../utils/json'
 import { JsonObjectSchema } from '../utils/json'
 
@@ -28,46 +27,6 @@ export function getGoalStatusTitle(status: GoalStatus): string {
 
 export function getGoalRoundsLabel(goal: Pick<GoalState, 'rounds' | 'maxRounds'>): string {
   return `Round ${goal.rounds}/${goal.maxRounds}`
-}
-
-const LEGACY_GOAL_TITLES = {
-  active: 'Goal active',
-  paused: 'Goal paused',
-  completed: 'Goal completed',
-  blocked: 'Goal blocked',
-  stopped: 'Goal stopped',
-} satisfies Record<SessionGoalStatus, string>
-
-const LEGACY_GOAL_REASONS = {
-  cancelled: 'Cancelled',
-  user_paused: 'Paused by user',
-  continuation_limit: 'Continuation limit reached',
-  token_budget: 'Token budget reached',
-  turn_error: 'Turn failed',
-  interrupted: 'Interrupted',
-  audit_failed: 'Audit failed',
-  session_deleted: 'Session deleted',
-} satisfies Record<SessionGoalStopReason, string>
-
-export function getGoalOutcomeTitle(status: SessionGoalStatus): string {
-  return LEGACY_GOAL_TITLES[status]
-}
-
-export function getGoalStopReasonLabel(reason: SessionGoalStopReason): string {
-  return LEGACY_GOAL_REASONS[reason]
-}
-
-export function getGoalOutcomeReason(goal: Pick<SessionGoal, 'stopReason' | 'lastReason'>): string | null {
-  return goal.stopReason ? getGoalStopReasonLabel(goal.stopReason) : goal.lastReason
-}
-
-export function getGoalTurnLabel(goal: Pick<SessionGoal, 'continuationCount' | 'maxContinuations'>): string {
-  return `Turn ${goal.continuationCount}/${goal.maxContinuations}`
-}
-
-export function getGoalTokenLabel(goal: Pick<SessionGoal, 'tokensUsed' | 'tokenBudget'>): string | null {
-  if (goal.tokenBudget === null) return null
-  return `${goal.tokensUsed.toLocaleString()}/${goal.tokenBudget.toLocaleString()} tokens`
 }
 
 const PERMISSION_LABELS = new Map<string, string>([
