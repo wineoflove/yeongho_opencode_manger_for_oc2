@@ -2,6 +2,7 @@ import { formatRelativeTime, intlLocale } from '@/i18n/format'
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { SideDrawer, SideDrawerContent, SideDrawerHeader } from '@/components/ui/side-drawer'
+import { cn } from '@/lib/utils'
 import { RunDetailPanel } from './RunDetailPanel'
 import {
   formatRunBranch,
@@ -66,7 +67,9 @@ export function ScheduleRunDrawer({
     </div>
   ) : undefined
 
+  const showNextUnread = Boolean(onNextUnread && nextUnreadCount > 0)
   const showNavigation = Boolean(onPrev || onNext)
+  const showActions = showNextUnread || showNavigation
 
   return (
     <SideDrawer
@@ -80,31 +83,55 @@ export function ScheduleRunDrawer({
         title={title}
         onClose={onClose}
         meta={meta}
-        actions={
-          <>
-            {onNextUnread && nextUnreadCount > 0 && (
-              <Button variant="outline" size="sm" className="h-8" onClick={onNextUnread}>
-                {t('Next unread ({count})', { count: nextUnreadCount })}
+        actions={showActions ? (
+          <div className="flex w-full items-center justify-between gap-2 border-t border-border/60 pt-2 sm:w-auto sm:justify-end sm:border-t-0 sm:pt-0">
+            {showNextUnread && (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="h-8 gap-1.5 rounded-full border border-border/60 bg-secondary/70 px-3 text-xs font-medium hover:bg-secondary"
+                aria-label={t('Next unread ({count})', { count: nextUnreadCount })}
+                onClick={onNextUnread}
+              >
+                <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />
+                <span>{t('Next unread ({count})', { count: nextUnreadCount })}</span>
               </Button>
             )}
             {showNavigation && (
-              <>
+              <div
+                role="group"
+                aria-label={t('Run navigation')}
+                className={cn(
+                  'inline-flex items-center overflow-hidden rounded-lg border border-border bg-muted/30 divide-x divide-border',
+                  !showNextUnread && 'ml-auto',
+                )}
+              >
                 <Button
                   variant="ghost"
                   size="icon-sm"
+                  className="h-8 w-8 rounded-none hover:bg-accent disabled:opacity-35"
                   aria-label={t('Previous run')}
+                  title={t('Previous run')}
                   onClick={onPrev}
                   disabled={!onPrev}
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </Button>
-                <Button variant="ghost" size="icon-sm" aria-label={t('Next run')} onClick={onNext} disabled={!onNext}>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="h-8 w-8 rounded-none hover:bg-accent disabled:opacity-35"
+                  aria-label={t('Next run')}
+                  title={t('Next run')}
+                  onClick={onNext}
+                  disabled={!onNext}
+                >
                   <ChevronRight className="h-4 w-4" />
                 </Button>
-              </>
+              </div>
             )}
-          </>
-        }
+          </div>
+        ) : undefined}
       />
       <SideDrawerContent className="flex min-h-0 flex-1 flex-col overflow-hidden p-0">
         {activeRun ? (

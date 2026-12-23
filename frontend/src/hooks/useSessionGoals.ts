@@ -1,63 +1,130 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import {
-  cancelSessionGoal,
-  getLatestSessionGoal,
-  pauseSessionGoal,
-  resumeSessionGoal,
-  startSessionGoal,
-} from '@/api/sessionGoals'
-import { useOpenCodeServerId } from '@/contexts/OpenCodeServerContext'
+import { useMutation, useQuery, useQueryClient, type Query, type QueryClient } from '@tanstack/react-query'
+import { getSessionGoal, runCommand, type RunCommandInput } from '@/api/opencode'
+import { cancelSessionGoal, getLatestSessionGoal, pauseSessionGoal, resumeSessionGoal } from '@/api/sessionGoals'
+import { isLocalOpenCodeServer, useOpenCodeServerId } from '@/contexts/opencode-server-context'
+import { useSyncSessionSelection } from '@/hooks/useOpenCode'
 import { serverScopedKey } from '@/lib/serverScope'
 import { showToast } from '@/lib/toast'
-import { SESSION_GOAL_POLL_INTERVAL_MS, type SessionGoal, type StartSessionGoalRequest } from '@opencode-manager/shared/schemas'
 import { t } from '@/i18n/translate'
+import { SESSION_GOAL_POLL_INTERVAL_MS, type SessionGoal } from '@opencode-manager/shared/schemas'
+import {
+  GOAL_COMMAND_NAME,
+  goalChangeFromEvent,
+  type ModelRef,
+  type SessionGoalRead,
+} from '@opencode-manager/shared/opencode'
 
-function sessionGoalQueryKey(sessionId: string, serverId: string) {
-  return serverScopedKey(['session-goal', sessionId], serverId)
+export const SESSION_GOAL_QUERY_ROOT = 'session-goal'
+
+const SESSION_GOAL_KEY_BASE_LENGTH = 3
+
+function sessionGoalQueryKey(sessionID: string, directory: string | undefined, serverId: string) {
+  return serverScopedKey([SESSION_GOAL_QUERY_ROOT, sessionID, directory], serverId)
 }
 
-export function useSessionGoal(sessionId: string, options: { enabled?: boolean } = {}) {
-  const serverId = useOpenCodeServerId()
-  return useQuery({
-    queryKey: sessionGoalQueryKey(sessionId, serverId),
-    queryFn: () => getLatestSessionGoal(sessionId, serverId),
-    enabled: options.enabled ?? true,
-    refetchInterval: (query) => (query.state.data?.status === 'active' ? SESSION_GOAL_POLL_INTERVAL_MS : false),
-  })
-}
-
-function useGoalMutation<TInput>(
-  mutationFn: (input: TInput) => Promise<SessionGoal>,
-  errorMessage: string,
-) {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn,
-    onSuccess: (goal: SessionGoal) => {
-      queryClient.setQueryData(sessionGoalQueryKey(goal.sessionId, goal.serverId), goal)
-    },
-    onError: (error: unknown) => {
-      showToast.error(error instanceof Error ? error.message : errorMessage)
-    },
-  })
-}
-
-export function useStartSessionGoal() {
-  const serverId = useOpenCodeServerId()
-  return useGoalMutation(
-    (input: StartSessionGoalRequest) => startSessionGoal({ ...input, serverId }),
-    t('Failed to start goal'),
+function isSessionGoalQueryOnServer(query: Query, serverId: string): boolean {
+  const { queryKey } = query
+  if (queryKey[0] !== SESSION_GOAL_QUERY_ROOT) return false
+  if (isLocalOpenCodeServer(serverId)) return queryKey.length === SESSION_GOAL_KEY_BASE_LENGTH
+  return (
+    queryKey.length === SESSION_GOAL_KEY_BASE_LENGTH + 1
+    && queryKey[SESSION_GOAL_KEY_BASE_LENGTH] === serverId
   )
 }
 
-export function usePauseSessionGoal() {
-  return useGoalMutation(pauseSessionGoal, t('Failed to pause goal'))
+function isSessionGoalQueryFor(query: Query, sessionID: string, serverId: string): boolean {
+  return isSessionGoalQueryOnServer(query, serverId) && query.queryKey[1] === sessionID
 }
 
-export function useResumeSessionGoal() {
-  return useGoalMutation(resumeSessionGoal, t('Failed to resume goal'))
+function sessionGoalQueryPredicate(sessionID: string, serverId: string) {
+  return (query: Query) => isSessionGoalQueryFor(query, sessionID, serverId)
 }
 
-export function useCancelSessionGoal() {
-  return useGoalMutation(cancelSessionGoal, t('Failed to cancel goal'))
+export function useSessionGoal(sessionID: string, directory: string | undefined) {
+  const serverId = useOpenCodeServerId()
+  return useQuery<SessionGoalRead>({
+    queryKey: sessionGoalQueryKey(sessionID, directory, serverId),
+    queryFn: () => getSessionGoal(sessionID, directory, serverId),
+    enabled: Boolean(directory),
+  })
+}
+
+function managerSessionGoalKey(sessionID: string, serverId: string) {
+  return serverScopedKey(['manager-session-goal', sessionID], serverId)
+}
+
+export function useManagerSessionGoal(sessionID: string, directory: string | undefined) {
+  const serverId = useOpenCodeServerId()
+  return useQuery({
+    queryKey: managerSessionGoalKey(sessionID, serverId),
+    queryFn: () => getLatestSessionGoal(sessionID, serverId),
+    enabled: Boolean(sessionID && directory),
+    refetchInterval: ({ state }) => state.data?.status === 'active' ? SESSION_GOAL_POLL_INTERVAL_MS : false,
+  })
+}
+
+export function useManagerSessionGoalAction() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, action }: { id: number; action: 'pause' | 'resume' | 'cancel' }) => {
+      if (action === 'pause') return pauseSessionGoal(id)
+      if (action === 'resume') return resumeSessionGoal(id)
+      return cancelSessionGoal(id)
+    },
+    onSuccess: (goal: SessionGoal) => {
+      queryClient.setQueryData(managerSessionGoalKey(goal.sessionId, goal.serverId), goal)
+    },
+    onError: (cause: unknown) => {
+      showToast.error(cause instanceof Error && cause.message ? cause.message : t('Goal command failed'))
+    },
+  })
+}
+
+export function applySessionGoalEvent(
+  queryClient: QueryClient,
+  event: { type: string; data: unknown },
+  serverId: string,
+): boolean {
+  const change = goalChangeFromEvent(event)
+  if (!change) return false
+  const nextGoal: SessionGoalRead = { supported: true, goal: change.goal }
+  const predicate = sessionGoalQueryPredicate(change.sessionID, serverId)
+  void queryClient.cancelQueries({ predicate })
+  queryClient.setQueriesData<SessionGoalRead>({ predicate }, nextGoal)
+  return true
+}
+
+export async function invalidateSessionGoalsForLocation(
+  queryClient: QueryClient,
+  serverId: string,
+  directory: string | null,
+): Promise<void> {
+  await queryClient.invalidateQueries({
+    predicate: (query) =>
+      isSessionGoalQueryOnServer(query, serverId)
+      && (directory === null || query.queryKey[2] === directory),
+  })
+}
+
+type GoalCommandInput = Omit<RunCommandInput, 'name' | 'delivery'> & {
+  model?: ModelRef
+  agent?: string
+}
+
+export function useSessionGoalCommand(directory: string | undefined) {
+  const serverId = useOpenCodeServerId()
+  const queryClient = useQueryClient()
+  const syncSelection = useSyncSessionSelection(directory)
+  return useMutation({
+    mutationFn: async ({ model, agent, ...command }: GoalCommandInput) => {
+      await syncSelection({ sessionID: command.sessionID, model, agent })
+      await runCommand({ ...command, name: GOAL_COMMAND_NAME }, serverId)
+    },
+    onSuccess: (_result, input) => {
+      void queryClient.invalidateQueries({ predicate: sessionGoalQueryPredicate(input.sessionID, serverId) })
+    },
+    onError: (error: Error) => {
+      showToast.error(error.message || t('Goal command failed'))
+    },
+  })
 }

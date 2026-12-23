@@ -1,22 +1,39 @@
-import { EventSource } from 'eventsource'
-import { openCodeLocation, sessionIDFromEvent, type OpenCodeApi, type V2Event } from '@opencode-manager/shared/opencode'
+import {
+  openCodeLocation,
+  sessionIDFromEvent,
+  type FormInfo,
+  type OpenCodeApi,
+  type V2Event,
+} from '@opencode-manager/shared/opencode'
 import { logger } from '../utils/logger'
+import { parseJsonObject, type JsonObject } from '@opencode-manager/shared/utils'
 
-const MULTILINE_PATTERN = /[\r\n]/
+type PermissionAskedEvent = Extract<V2Event, { type: 'permission.asked' }>
+type FormCreatedEvent = Extract<V2Event, { type: 'form.created' }>
+type SessionStatusEvent = Extract<V2Event, { type: 'session.status' }>
 
-export type ReplayEventType = 'permission.asked' | 'form.created' | 'session.status'
+export type ReplayEvent = PermissionAskedEvent | FormCreatedEvent | SessionStatusEvent
 
-export type ReplayEventBuilder = (type: ReplayEventType, directory: string, data: unknown) => V2Event
+type ReplayEventArguments =
+  | [type: PermissionAskedEvent['type'], directory: string, data: PermissionAskedEvent['data']]
+  | [type: FormCreatedEvent['type'], directory: string, data: FormCreatedEvent['data']]
+  | [type: SessionStatusEvent['type'], directory: string, data: SessionStatusEvent['data']]
+
+export type ReplayEventBuilder = (...args: ReplayEventArguments) => ReplayEvent
 
 export interface RoutedOpenCodeEvent {
   event: V2Event
-  payloadJson: string
   directory: string | undefined
   resolvedDirectory: string | undefined
 }
 
+export interface PendingReplayApi {
+  permission: { request: Pick<OpenCodeApi['permission']['request'], 'list'> }
+  form: Pick<OpenCodeApi['form'], 'list'>
+}
+
 export interface PendingReplayRequest {
-  api: OpenCodeApi
+  api: PendingReplayApi
   directory: string
   buildEvent: ReplayEventBuilder
   logScope: string
@@ -33,17 +50,11 @@ export interface SessionStatusReplayPlan {
   busy: string[]
 }
 
-export type EventSourceInit = ConstructorParameters<typeof EventSource>[1]
-
-/**
- * Partitions tracked sessions into those that must be replayed as idle and the
- * active sessions that must be replayed as busy.
- */
 export function planSessionStatusReplay(
-  active: Record<string, unknown>,
+  active: JsonObject,
   tracked: ReadonlyMap<string, string>,
 ): SessionStatusReplayPlan {
-  const busy = Object.keys(active ?? {})
+  const busy = Object.keys(parseJsonObject(active) ?? {})
   const busySet = new Set(busy)
   const idle: Array<{ sessionID: string; directory: string }> = []
   for (const [sessionID, directory] of tracked) {
@@ -52,13 +63,15 @@ export function planSessionStatusReplay(
   return { idle, busy }
 }
 
-/**
- * Records the activity state an event implies for its session, so that directory-scoped work can be
- * limited to the sessions that are actually running.
- *
- * @param busySessions Sessions currently running on the server, updated in place.
- * @param event Event observed on the server stream.
- */
+export function buildSessionStatusReplayEvent(
+  buildEvent: ReplayEventBuilder,
+  directory: string,
+  sessionID: string,
+  status: 'idle' | 'busy',
+): ReplayEvent {
+  return buildEvent('session.status', directory, { sessionID, status: { type: status } })
+}
+
 export function applySessionActivity(busySessions: Set<string>, event: V2Event): void {
   switch (event.type) {
     case 'session.status': {
@@ -79,31 +92,31 @@ export function applySessionActivity(busySessions: Set<string>, event: V2Event):
   }
 }
 
+function toFormCreatedEventData(form: FormInfo): FormCreatedEvent['data'] {
+  const data: FormCreatedEvent['data'] = { form: JSON.parse(JSON.stringify(form)) }
+  return data
+}
+
 export function createReplayEventBuilder(idPrefix: string): ReplayEventBuilder {
   let count = 0
-  return (type, directory, data) => {
+  return (...args) => {
     count += 1
-    return {
-      id: `${idPrefix}${count}`,
-      created: Date.now(),
-      type,
-      location: { directory },
-      data,
-    } as V2Event
+    const base = { id: `${idPrefix}${count}`, created: Date.now() }
+    switch (args[0]) {
+      case 'permission.asked':
+        return { ...base, type: args[0], location: { directory: args[1] }, data: args[2] }
+      case 'form.created':
+        return { ...base, type: args[0], location: { directory: args[1] }, data: args[2] }
+      case 'session.status':
+        return { ...base, type: args[0], location: { directory: args[1] }, data: args[2] }
+    }
   }
 }
 
-export function parseOpenCodeEvent(data: string, sessionDirectories: Map<string, string>): RoutedOpenCodeEvent | null {
-  let event: V2Event
-  try {
-    event = JSON.parse(data) as V2Event
-  } catch {
-    return null
-  }
-
-  if (!event?.type) return null
-
-  const payloadJson = MULTILINE_PATTERN.test(data) ? JSON.stringify(event) : data
+export function routeOpenCodeEvent(
+  event: V2Event,
+  sessionDirectories: Map<string, string>,
+): RoutedOpenCodeEvent {
   const directory = event.location?.directory
   const sessionID = sessionIDFromEvent(event)
   const forkParentId = event.type === 'session.forked' ? event.data.parentID : undefined
@@ -117,7 +130,7 @@ export function parseOpenCodeEvent(data: string, sessionDirectories: Map<string,
     sessionDirectories.set(sessionID, rememberedDirectory)
   }
 
-  return { event, payloadJson, directory, resolvedDirectory }
+  return { event, directory, resolvedDirectory }
 }
 
 export async function collectPendingReplayEvents(request: PendingReplayRequest): Promise<PendingReplayEvents> {
@@ -141,27 +154,9 @@ export async function collectPendingReplayEvents(request: PendingReplayRequest):
     logger.warn(`${logScope}: failed to fetch pending forms for ${logTarget}: ${String(formsResult.reason)}`)
   } else {
     for (const form of formsResult.value.data) {
-      forms.push(buildEvent('form.created', directory, { form }))
+      forms.push(buildEvent('form.created', directory, toFormCreatedEventData(form)))
     }
   }
 
   return { permissions, forms }
-}
-
-export function createAuthorizedEventSourceInit(authorization: string | null): EventSourceInit {
-  if (!authorization) return undefined
-  return {
-    fetch: (input, init) =>
-      fetch(input, {
-        ...init,
-        headers: {
-          ...(init?.headers ?? {}),
-          Authorization: authorization,
-        },
-      }),
-  }
-}
-
-export function nextBackoffDelay(currentDelayMs: number, maxDelayMs: number): number {
-  return Math.min(currentDelayMs * 2, maxDelayMs)
 }

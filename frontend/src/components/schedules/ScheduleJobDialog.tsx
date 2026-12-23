@@ -58,6 +58,7 @@ export function ScheduleJobDialog({ open, onOpenChange, job, isSaving, onSubmit,
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [enabled, setEnabled] = useState(true)
+  const [showInInbox, setShowInInbox] = useState(true)
   const [intervalMinutes, setIntervalMinutes] = useState('60')
   const [timeOfDay, setTimeOfDay] = useState('09:00')
   const [hourlyMinute, setHourlyMinute] = useState('0')
@@ -174,6 +175,7 @@ export function ScheduleJobDialog({ open, onOpenChange, job, isSaving, onSubmit,
     setName(job?.name ?? '')
     setDescription(job?.description ?? '')
     setEnabled(job?.enabled ?? true)
+    setShowInInbox(job?.showInInbox ?? true)
     const scheduleDefaults = detectSchedulePreset(job)
     setSchedulePreset(scheduleDefaults.preset)
     setIntervalMinutes(scheduleDefaults.intervalMinutes)
@@ -250,12 +252,13 @@ export function ScheduleJobDialog({ open, onOpenChange, job, isSaving, onSubmit,
       name: name.trim(),
       description: description.trim() || undefined,
       enabled,
+      showInInbox,
       agentSlug: selectedAgentSlug.trim() || undefined,
       model: resolvedModel ?? undefined,
       prompt: prompt.trim(),
       branch: serverTargetDirectory ? null : (branch.trim() || null),
       workspaceMode: serverTargetDirectory ? 'in-place' : workspaceMode,
-      ...(serverTargetDirectory ? { directory: serverTargetDirectory } : {}),
+      directory: serverTargetDirectory,
       mcpServers,
       permissionConfig: {
         allowExternalDirectory,
@@ -263,14 +266,14 @@ export function ScheduleJobDialog({ open, onOpenChange, job, isSaving, onSubmit,
         bashDenyPatterns: bashDenyPatterns.map((p) => p.trim()).filter(Boolean),
       },
       sandbox,
-      ...(shouldIncludeSkillMetadata ? {
-        skillMetadata: skillSlugs.length > 0 || skillNotes.trim()
+      skillMetadata: shouldIncludeSkillMetadata
+        ? skillSlugs.length > 0 || skillNotes.trim()
           ? {
               skillSlugs,
               notes: skillNotes.trim() || undefined,
             }
-          : null,
-      } : {}),
+          : null
+        : undefined,
     }
 
     if (schedulePreset !== 'interval') {
@@ -341,6 +344,8 @@ export function ScheduleJobDialog({ open, onOpenChange, job, isSaving, onSubmit,
             modelDirectory={scheduleDirectory}
             enabled={enabled}
             onEnabledChange={setEnabled}
+            showInInbox={showInInbox}
+            onShowInInboxChange={setShowInInbox}
             branch={branch}
             onBranchChange={setBranch}
             branchRepoId={!serverTargetDirectory && open && effectiveRepoId !== undefined && effectiveRepoId !== ASSISTANT_REPO_ID ? effectiveRepoId : undefined}

@@ -208,7 +208,7 @@ export function TerminalWorkspace({ target, directory, isOpen, onLastTerminalExi
             >
               <span className="truncate">{terminal.title}</span>
               {terminal.status === 'exited' && (
-                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                <span className="rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">
                   {terminal.exitCode !== undefined ? t('exited ({code})', { code: terminal.exitCode }) : t('exited')}
                 </span>
               )}

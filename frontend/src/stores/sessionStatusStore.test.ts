@@ -13,6 +13,7 @@ const resetStore = () => {
     parents: new Map(),
     directories: new Map(),
     sessionServers: new Map(),
+    sessionProjects: new Map(),
     runningShells: new Map(),
     shellRevisions: new Map(),
     shellRevision: 0,
@@ -140,6 +141,37 @@ describe('sessionStatusStore', () => {
     expect(useSessionStatus.getState().getStatus('session-remote')).toEqual({ type: 'idle' })
   })
 
+  it('records a session project and ignores empty project ids', () => {
+    const store = useSessionStatus.getState()
+    const before = store.sessionProjects
+
+    store.setSessionProject('session-a', '')
+
+    expect(useSessionStatus.getState().sessionProjects).toBe(before)
+
+    store.setSessionProject('session-a', 'project-1')
+
+    expect(useSessionStatus.getState().sessionProjects.get('session-a')).toBe('project-1')
+
+    const afterSet = useSessionStatus.getState().sessionProjects
+    useSessionStatus.getState().setSessionProject('session-a', 'project-1')
+
+    expect(useSessionStatus.getState().sessionProjects).toBe(afterSet)
+
+    useSessionStatus.getState().setSessionProject('session-a', 'project-2')
+
+    expect(useSessionStatus.getState().sessionProjects.get('session-a')).toBe('project-2')
+  })
+
+  it('forgets a session project even when it is the only tracked state', () => {
+    const store = useSessionStatus.getState()
+    store.setSessionProject('session-a', 'project-1')
+
+    store.forgetSession('session-a')
+
+    expect(useSessionStatus.getState().sessionProjects.has('session-a')).toBe(false)
+  })
+
   it('keeps a more specific live status when a snapshot reports the session as busy', () => {
     const store = useSessionStatus.getState()
     const retry = { type: 'retry' as const, attempt: 2, message: 'rate limited', next: 1234 }
@@ -154,6 +186,43 @@ describe('sessionStatusStore', () => {
 
     expect(useSessionStatus.getState().getStatus('session-retry')).toEqual(retry)
     expect(useSessionStatus.getState().getStatus('session-compact')).toEqual({ type: 'compact' })
+  })
+
+  it('restores the pre-compaction status when compaction ends', () => {
+    const store = useSessionStatus.getState()
+    store.setStatus('session-a', { type: 'busy' })
+
+    store.beginCompaction('session-a')
+    expect(useSessionStatus.getState().getStatus('session-a')).toEqual({ type: 'compact' })
+
+    store.endCompaction('session-a')
+    expect(useSessionStatus.getState().getStatus('session-a')).toEqual({ type: 'busy' })
+  })
+
+  it('keeps a status event that arrives during compaction', () => {
+    const store = useSessionStatus.getState()
+    store.setStatus('session-a', { type: 'busy' })
+    store.beginCompaction('session-a')
+
+    const retry = { type: 'retry' as const, attempt: 1, message: 'rate limited', next: 9 }
+    store.setStatus('session-a', retry)
+    store.endCompaction('session-a')
+
+    expect(useSessionStatus.getState().getStatus('session-a')).toEqual(retry)
+  })
+
+  it('keeps the retry action of a retry status', () => {
+    const retry = {
+      type: 'retry' as const,
+      attempt: 2,
+      message: 'rate limited',
+      next: 1234,
+      action: { reason: 'usage', provider: 'provider', title: 'Usage limit', message: 'Try later', label: 'Upgrade' },
+    }
+
+    useSessionStatus.getState().setStatus('session-retry', retry)
+
+    expect(useSessionStatus.getState().getStatus('session-retry')).toEqual(retry)
   })
 
   it('maps active session ids to busy statuses', () => {
@@ -242,6 +311,7 @@ describe('sessionStatusStore', () => {
     expect(useSessionStatus.getState().knownSessions.has('child-a')).toBe(true)
     expect(useSessionStatus.getState().getStatus('child-a')).toEqual({ type: 'idle' })
     expect(useSessionStatus.getState().outcomes.get('child-a')).toBe('failed')
+    expect(useSessionStatus.getState().sessionProjects.get('child-a')).toBe('project-1')
   })
 
   it('applies a running child session snapshot as busy', () => {

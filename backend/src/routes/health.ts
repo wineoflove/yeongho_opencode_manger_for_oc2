@@ -1,12 +1,14 @@
 import { Hono } from 'hono'
 import type { Database } from 'bun:sqlite'
-import { readFile } from 'fs/promises'
+import packageJson from '../../../package.json' with { type: 'json' }
+import { z } from 'zod'
 import { opencodeServerManager } from '../services/opencode-single-server'
 import type { OpenCodeSupervisor } from '../services/opencode-supervisor'
 import { compareSemver, normalizeSemver, parseSemver } from '@opencode-manager/shared/utils'
 import { githubFetch } from '../utils/github'
 import { logger } from '../utils/logger'
 import { SandboxRuntimeService } from '../services/sandbox/runtime'
+import { healthResponseSchema, type HealthResponse } from '@opencode-manager/shared/schemas'
 
 const GITHUB_REPO_OWNER = 'chriswritescode-dev'
 const GITHUB_REPO_NAME = 'opencode-manager'
@@ -20,6 +22,33 @@ interface CachedRelease {
 
 let cachedRelease: CachedRelease | null = null
 const CACHE_TTL_MS = 60 * 60 * 1000
+
+const GitHubReleaseSchema = z.object({
+  tag_name: z.string().optional(),
+  html_url: z.string().optional(),
+  name: z.string().optional(),
+})
+
+const opencodeManagerVersion = packageJson.version
+
+type OpenCodeHealthFields = Pick<
+  HealthResponse,
+  | 'opencodePort'
+  | 'opencodeVersion'
+  | 'opencodeMinVersion'
+  | 'opencodeVersionSupported'
+  | 'opencodeRestartPending'
+>
+
+function readOpenCodeHealthFields(openCodeStatus: HealthOpenCodeStatus): OpenCodeHealthFields {
+  return {
+    opencodePort: openCodeStatus.getPort(),
+    opencodeVersion: openCodeStatus.getVersion(),
+    opencodeMinVersion: openCodeStatus.getMinVersion(),
+    opencodeVersionSupported: openCodeStatus.isVersionSupported(),
+    opencodeRestartPending: openCodeStatus.isRestartPending(),
+  }
+}
 
 async function fetchLatestRelease(): Promise<CachedRelease | null> {
   if (cachedRelease && Date.now() - cachedRelease.fetchedAt < CACHE_TTL_MS) {
@@ -35,7 +64,8 @@ async function fetchLatestRelease(): Promise<CachedRelease | null> {
       return cachedRelease
     }
 
-    const data = await response.json() as { tag_name?: string; html_url?: string; name?: string }
+    const parsedRelease = GitHubReleaseSchema.safeParse(await response.json())
+    const data = parsedRelease.success ? parsedRelease.data : {}
     const tagName = data.tag_name ?? '0.0.0'
     const htmlUrl = data.html_url ?? ''
     const name = data.name ?? tagName
@@ -53,61 +83,68 @@ async function fetchLatestRelease(): Promise<CachedRelease | null> {
   }
 }
 
-const opencodeManagerVersionPromise = (async (): Promise<string | null> => {
-  try {
-    const packageUrl = new URL('../../../package.json', import.meta.url)
-    const packageJsonRaw = await readFile(packageUrl, 'utf-8')
-    const packageJson = JSON.parse(packageJsonRaw) as { version?: unknown }
-    return typeof packageJson.version === 'string' ? packageJson.version : null
-  } catch {
-    return null
-  }
-})()
+export type HealthSupervisor = Pick<OpenCodeSupervisor, 'getStatus' | 'checkNow'>
 
-export function createHealthRoutes(db: Database, openCodeSupervisor?: OpenCodeSupervisor) {
+export type HealthOpenCodeStatus = Pick<
+  typeof opencodeServerManager,
+  | 'checkHealth'
+  | 'getLastStartupError'
+  | 'getPort'
+  | 'getVersion'
+  | 'getMinVersion'
+  | 'isVersionSupported'
+  | 'isRestartPending'
+  | 'isSandboxEnforced'
+>
+
+export interface HealthProbes {
+  pingDatabase: () => boolean
+}
+
+export function createHealthRoutes(
+  db: Database,
+  openCodeSupervisor?: HealthSupervisor,
+  openCodeStatus: HealthOpenCodeStatus = opencodeServerManager,
+  probes: HealthProbes = { pingDatabase: () => Boolean(db.prepare('SELECT 1').get()) },
+) {
   const app = new Hono()
 
   app.get('/', async (c) => {
     try {
-      const opencodeManagerVersion = await opencodeManagerVersionPromise
-      const dbCheck = db.prepare('SELECT 1').get()
+      const databaseReachable = probes.pingDatabase()
       const lifecycle = openCodeSupervisor
         ? openCodeSupervisor.getStatus()
         : null
-      const opencodeHealthy = await opencodeServerManager.checkHealth()
-      const startupError = lifecycle?.lastError ?? opencodeServerManager.getLastStartupError()
+      const opencodeHealthy = await openCodeStatus.checkHealth()
+      const startupError = lifecycle?.lastError ?? openCodeStatus.getLastStartupError()
 
       const status = lifecycle?.state === 'recovering'
         ? 'degraded'
         : startupError && !opencodeHealthy
         ? 'unhealthy'
-        : (dbCheck && opencodeHealthy ? 'healthy' : 'degraded')
+        : (databaseReachable && opencodeHealthy ? 'healthy' : 'degraded')
 
-      const response: Record<string, unknown> = {
+      const response: HealthResponse = {
         status,
         timestamp: new Date().toISOString(),
-        database: dbCheck ? 'connected' : 'disconnected',
+        database: databaseReachable ? 'connected' : 'disconnected',
         opencode: opencodeHealthy ? 'healthy' : 'unhealthy',
-        opencodePort: opencodeServerManager.getPort(),
-        opencodeVersion: opencodeServerManager.getVersion(),
-        opencodeMinVersion: opencodeServerManager.getMinVersion(),
-        opencodeVersionSupported: opencodeServerManager.isVersionSupported(),
+        ...readOpenCodeHealthFields(openCodeStatus),
         opencodeManagerVersion,
-        opencodeRestartPending: opencodeServerManager.isRestartPending(),
       }
 
       try {
         const runtimeStatus = new SandboxRuntimeService(db).getStatus()
         response.sandbox = {
           ...runtimeStatus,
-          enforced: opencodeServerManager.isSandboxEnforced(),
+          enforced: openCodeStatus.isSandboxEnforced(),
         }
       } catch (error) {
         logger.error('Failed to collect sandbox status', error)
         response.sandbox = {
           available: false,
           enabled: false,
-          enforced: opencodeServerManager.isSandboxEnforced(),
+          enforced: openCodeStatus.isSandboxEnforced(),
           reason: error instanceof Error ? error.message : 'sandbox status unavailable',
         }
       }
@@ -120,15 +157,18 @@ export function createHealthRoutes(db: Database, openCodeSupervisor?: OpenCodeSu
         response.error = startupError
       }
 
-      return c.json(response, status === 'unhealthy' ? 503 : 200)
+      return c.json(healthResponseSchema.parse(response), status === 'unhealthy' ? 503 : 200)
     } catch (error) {
-      const opencodeManagerVersion = await opencodeManagerVersionPromise
-      return c.json({
+      const response: HealthResponse = {
         status: 'unhealthy',
         timestamp: new Date().toISOString(),
+        database: 'disconnected',
+        opencode: 'unhealthy',
+        ...readOpenCodeHealthFields(openCodeStatus),
         opencodeManagerVersion,
-        error: error instanceof Error ? error.message : 'Unknown error'
-      }, 503)
+        error: error instanceof Error ? error.message : 'Unknown error',
+      }
+      return c.json(healthResponseSchema.parse(response), 503)
     }
   })
 
@@ -137,11 +177,11 @@ export function createHealthRoutes(db: Database, openCodeSupervisor?: OpenCodeSu
       const lifecycle = openCodeSupervisor
         ? openCodeSupervisor.getStatus()
         : null
-      const opencodeHealthy = await opencodeServerManager.checkHealth()
+      const opencodeHealthy = await openCodeStatus.checkHealth()
        
       return c.json({
         opencode: {
-          port: opencodeServerManager.getPort(),
+          port: openCodeStatus.getPort(),
           healthy: opencodeHealthy,
           lifecycle,
         },
@@ -156,7 +196,7 @@ export function createHealthRoutes(db: Database, openCodeSupervisor?: OpenCodeSu
   })
 
   app.get('/version', async (c) => {
-    const currentVersion = await opencodeManagerVersionPromise
+    const currentVersion = opencodeManagerVersion
     const latestRelease = await fetchLatestRelease()
 
     if (!currentVersion) {

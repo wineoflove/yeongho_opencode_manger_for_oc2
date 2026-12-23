@@ -27,6 +27,21 @@ describe('SettingsService', () => {
     expect(settings.preferences.autoScroll).toBe(false)
   })
 
+  it('defaults a missing transcriptVerbosity and persists an updated level without losing other preferences', () => {
+    db.prepare(
+      `INSERT INTO user_preferences (user_id, preferences, updated_at)
+       VALUES (?, ?, ?)`
+    ).run('default', JSON.stringify({ autoScroll: false }), Date.now())
+
+    const settings = settingsService.getSettings()
+    const updated = settingsService.updateSettings({ transcriptVerbosity: 'high' })
+
+    expect(settings.preferences.transcriptVerbosity).toBe('medium')
+    expect(updated.preferences.transcriptVerbosity).toBe('high')
+    expect(updated.preferences.autoScroll).toBe(false)
+    expect(settingsService.getSettings().preferences.transcriptVerbosity).toBe('high')
+  })
+
   it('reads a stored git identity email that the request pattern rejects', () => {
     db.prepare(
       `INSERT INTO user_preferences (user_id, preferences, updated_at)
@@ -78,5 +93,27 @@ describe('SettingsService', () => {
     expect(updated.preferences.autoScroll).toBe(false)
     expect(updated.preferences.mode).toBe('plan')
     expect(updated.preferences.gitIdentity).toEqual({ name: 'Root', email: 'not an email' })
+  })
+
+  it('drops stored goal settings that are no longer part of the schema', () => {
+    db.prepare(
+      `INSERT INTO user_preferences (user_id, preferences, updated_at)
+       VALUES (?, ?, ?)`
+    ).run(
+      'default',
+      JSON.stringify({
+        sessionDefaults: {
+          permissionMode: 'ask',
+          goalMaxContinuations: 20,
+          goalTokenBudget: 1000,
+          goalAuditorModel: 'x/y',
+        },
+      }),
+      Date.now()
+    )
+
+    const settings = settingsService.getSettings()
+
+    expect(settings.preferences.sessionDefaults).toEqual({ permissionMode: 'ask' })
   })
 })

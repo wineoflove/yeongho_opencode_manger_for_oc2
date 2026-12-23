@@ -1,8 +1,10 @@
 import { z } from "zod";
+import { trimUrlTrailingSlashes } from "../utils/url";
 import {
   DevicePairingCodeSchema,
   RemoteAccessHeaderListSchema,
   formatRemoteAccessHeaderParam,
+  parseManagerBrowserPairingLink,
 } from "./device-pairing";
 
 export const LOCAL_OPENCODE_SERVER_ID = "local";
@@ -27,9 +29,9 @@ export const OpenCodeServerSchema = z.object({
   updatedAt: z.number(),
 });
 
-export const OpenCodeServerPairingSchema = z.object({
-  pairUrl: HttpUrlSchema,
-  code: z.string().min(16).max(256),
+export const OpenCodeConnectPairingSchema = z.object({
+  connectCode: z.string().regex(/^[A-Za-z0-9_-]+$/).min(1).max(256),
+  candidateUrls: z.array(HttpUrlSchema).min(1).max(16).optional(),
 });
 
 export const CreateOpenCodeServerRequestSchema = z
@@ -38,7 +40,7 @@ export const CreateOpenCodeServerRequestSchema = z
     baseUrl: HttpUrlSchema,
     username: z.string().trim().min(1).max(100).default(OPENCODE_SERVER_USERNAME),
     password: z.string().min(1).max(1024).optional(),
-    pairing: OpenCodeServerPairingSchema.optional(),
+    pairing: OpenCodeConnectPairingSchema.optional(),
     enabled: z.boolean().default(true),
   })
   .refine((value) => !(value.password && value.pairing), "Provide either a password or a pairing code, not both");
@@ -49,7 +51,7 @@ export const UpdateOpenCodeServerRequestSchema = z
     baseUrl: HttpUrlSchema.optional(),
     username: z.string().trim().min(1).max(100).optional(),
     password: z.string().min(1).max(1024).nullable().optional(),
-    pairing: OpenCodeServerPairingSchema.optional(),
+    pairing: OpenCodeConnectPairingSchema.optional(),
     enabled: z.boolean().optional(),
   })
   .refine((value) => !(value.password && value.pairing), "Provide either a password or a pairing code, not both");
@@ -75,13 +77,6 @@ export const OpenCodeServerStatusSchema = z.object({
   error: z.string().nullable(),
 });
 
-export const OpenCodeServerLinkSchema = z.object({
-  kind: z.literal("opencode"),
-  name: z.string().trim().min(1).max(100),
-  baseUrl: HttpUrlSchema,
-  pairing: OpenCodeServerPairingSchema,
-});
-
 export const ManagerAppLinkSchema = z.object({
   kind: z.literal("manager"),
   name: z.string().trim().min(1).max(100),
@@ -91,31 +86,116 @@ export const ManagerAppLinkSchema = z.object({
 });
 
 export type OpenCodeServer = z.infer<typeof OpenCodeServerSchema>;
-export type OpenCodeServerPairing = z.infer<typeof OpenCodeServerPairingSchema>;
+export type OpenCodeConnectPairing = z.infer<typeof OpenCodeConnectPairingSchema>;
 export type CreateOpenCodeServerRequest = z.input<typeof CreateOpenCodeServerRequestSchema>;
 export type UpdateOpenCodeServerRequest = z.input<typeof UpdateOpenCodeServerRequestSchema>;
 export type TestOpenCodeServerRequest = z.input<typeof TestOpenCodeServerRequestSchema>;
 export type OpenCodeServerTestResult = z.infer<typeof OpenCodeServerTestResultSchema>;
 export type OpenCodeServerStatus = z.infer<typeof OpenCodeServerStatusSchema>;
-export type OpenCodeServerLink = z.infer<typeof OpenCodeServerLinkSchema>;
 export type ManagerAppLink = z.infer<typeof ManagerAppLinkSchema>;
 
-/** Builds the `ocm://link` URL encoded into a pairing QR code. */
-export function buildOpenCodeServerLink(link: OpenCodeServerLink): string {
-  const params = buildLinkParams(link);
-  params.set("pair", link.pairing.pairUrl);
-  params.set("code", link.pairing.code);
-  return buildLinkUrl(params);
+export interface OpenCodeConnectLink {
+  name: string;
+  baseUrl: string;
+  urls: string[];
+  pairing: OpenCodeConnectPairing;
 }
 
-/** Parses an `ocm://link` URL from a QR code or pasted text; returns null when it is not a valid link. */
-export function parseOpenCodeServerLink(text: string): OpenCodeServerLink | null {
-  return readLink(OpenCodeServerLinkSchema, text, (url) => ({
-    pairing: { pairUrl: url.searchParams.get("pair"), code: url.searchParams.get("code") },
-  }));
+const CONNECT_CODE_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
+const CONNECT_LINK_PATH_PATTERN = /^(.*)\/auth\/connect\/([A-Za-z0-9_-]{1,256})$/;
+
+function normalizeBaseUrl(value: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (url.username || url.password || url.search || url.hash) return null;
+  return `${url.origin}${trimUrlTrailingSlashes(url.pathname)}`;
 }
 
-/** Builds the `ocm://link` URL for a manager app pairing QR code, including remote-access headers. */
+const ConnectPayloadSchema = z.object({
+  code: z.string().regex(CONNECT_CODE_PATTERN),
+  urls: z.array(z.string()).min(1).max(16),
+  name: z.string().optional(),
+});
+
+function buildConnectLink(
+  name: string,
+  urls: string[],
+  connectCode: string,
+): OpenCodeConnectLink | null {
+  const baseUrl = urls[0];
+  if (baseUrl === undefined) return null;
+  const pairing: OpenCodeConnectPairing =
+    urls.length > 1 ? { connectCode, candidateUrls: urls } : { connectCode };
+  return { name, baseUrl, urls, pairing };
+}
+
+function parseConnectPayload(text: string): OpenCodeConnectLink | null {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    return null;
+  }
+
+  const parsed = ConnectPayloadSchema.safeParse(payload);
+  if (!parsed.success) return null;
+
+  const urls: string[] = [];
+  for (const raw of parsed.data.urls) {
+    const normalized = normalizeBaseUrl(raw);
+    if (normalized === null) return null;
+    if (!urls.includes(normalized)) urls.push(normalized);
+  }
+
+  const baseUrl = urls[0];
+  if (baseUrl === undefined) return null;
+
+  const name = parsed.data.name?.trim();
+  return buildConnectLink(
+    name !== undefined && name.length > 0 ? name : new URL(baseUrl).hostname,
+    urls,
+    parsed.data.code,
+  );
+}
+
+function parseConnectUrl(text: string): OpenCodeConnectLink | null {
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (url.username || url.password || url.search || url.hash) return null;
+  const match = CONNECT_LINK_PATH_PATTERN.exec(url.pathname);
+  if (!match) return null;
+  const prefix = match[1];
+  const connectCode = match[2];
+  if (prefix === undefined || connectCode === undefined) return null;
+  const baseUrl = `${url.origin}${trimUrlTrailingSlashes(prefix)}`;
+  return buildConnectLink(url.hostname, [baseUrl], connectCode);
+}
+
+export function parseOpenCodeConnectLink(text: string): OpenCodeConnectLink | null {
+  const trimmed = text.trim();
+  const link = trimmed.startsWith("{") ? parseConnectPayload(trimmed) : parseConnectUrl(trimmed);
+  if (link === null) return null;
+  return { ...link, name: link.name.slice(0, 100) };
+}
+
+export function parseManagerSignInLink(text: string): { origin: string; code: string } | null {
+  const browser = parseManagerBrowserPairingLink(text);
+  if (browser !== null) return browser;
+  const appLink = parseManagerAppLink(text);
+  if (appLink === null) return null;
+  return { origin: new URL(appLink.baseUrl).origin, code: appLink.code };
+}
+
 export function buildManagerAppLink(link: ManagerAppLink): string {
   const params = buildLinkParams(link);
   params.set("code", link.code);
@@ -123,7 +203,6 @@ export function buildManagerAppLink(link: ManagerAppLink): string {
   return buildLinkUrl(params);
 }
 
-/** Parses an `ocm://link` manager app link; returns null when it is not a valid manager link. */
 export function parseManagerAppLink(text: string): ManagerAppLink | null {
   return readLink(ManagerAppLinkSchema, text, (url) => {
     const headers: Array<{ name: string; value: string }> = [];
@@ -134,11 +213,6 @@ export function parseManagerAppLink(text: string): ManagerAppLink | null {
     }
     return { headers };
   });
-}
-
-/** Reads the `v` parameter of an `ocm://link` URL, or null when the text is not an `ocm://link` URL. */
-export function readOpenCodeServerLinkVersion(text: string): string | null {
-  return parseOpenCodeServerLinkUrl(text)?.searchParams.get("v") ?? null;
 }
 
 function parseOpenCodeServerLinkUrl(text: string): URL | null {
@@ -186,10 +260,10 @@ function readLinkQueryFields(text: string): { url: URL; fields: LinkQueryFields 
   };
 }
 
-function readLink<T>(
+function readLink<T, Details extends object>(
   schema: z.ZodType<T>,
   text: string,
-  readDetails: (url: URL) => Record<string, unknown> | null,
+  readDetails: (url: URL) => Details | null,
 ): T | null {
   const link = readLinkQueryFields(text);
   if (!link) return null;
@@ -201,12 +275,10 @@ function readLink<T>(
 
 const REMOTE_DIRECTORY_KEY_PATTERN = /^(srv_[A-Za-z0-9_-]+)\|(.+)$/s;
 
-/** Builds the event-stream subscription key for a directory; local directories stay unchanged. */
 export function buildServerDirectoryKey(serverId: string, directory: string): string {
   return serverId === LOCAL_OPENCODE_SERVER_ID ? directory : `${serverId}|${directory}`;
 }
 
-/** Splits an event-stream subscription key into its server id and directory. */
 export function parseServerDirectoryKey(key: string): { serverId: string; directory: string } {
   const match = REMOTE_DIRECTORY_KEY_PATTERN.exec(key);
   return match?.[1] && match[2] ? { serverId: match[1], directory: match[2] } : { serverId: LOCAL_OPENCODE_SERVER_ID, directory: key };

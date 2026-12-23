@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { buildServerDirectoryKey, LOCAL_OPENCODE_SERVER_ID } from '@opencode-manager/shared/schemas'
-import type { SessionInfo, V2Event } from '@opencode-manager/shared/opencode'
+import {
+  buildServerDirectoryKey,
+  LOCAL_OPENCODE_SERVER_ID,
+  type OpenCodeStreamEvent,
+} from '@opencode-manager/shared/schemas'
+import type { SessionInfo } from '@opencode-manager/shared/opencode'
 import { invalidateSessionListCaches, invalidateShellCaches, shellsQueryKey } from '@/lib/queryInvalidation'
 import {
   applyShellExit,
@@ -16,14 +20,10 @@ import { useSendErrorStore } from '@/stores/sendErrorStore'
 import { openCodeEventStream } from '@/lib/opencode-event-stream'
 import type { EventStreamSubscription } from '@/lib/opencode-event-stream'
 import { serverScopedKey } from '@/lib/serverScope'
-import { useOpenCodeServerId } from '@/contexts/OpenCodeServerContext'
 import { t } from '@/i18n/translate'
+import { useOpenCodeServerId } from '@/contexts/opencode-server-context'
 
-type V2StreamEvent = V2Event & { directory?: string; serverId?: string }
-
-const getEventDirectory = (event: V2StreamEvent): string | undefined => {
-  return typeof event.directory === 'string' ? event.directory : undefined
-}
+const getEventDirectory = (event: OpenCodeStreamEvent): string | undefined => event.directory
 
 const invalidateSessionQueryIfCached = (
   queryClient: ReturnType<typeof useQueryClient>,
@@ -48,15 +48,14 @@ const patchSessionIfCached = (
 
 export const useSSE = (directory?: string | string[], currentSessionId?: string) => {
   const serverId = useOpenCodeServerId()
-  const directoriesList = useMemo(() => {
-    if (!directory) return [] as string[]
+  const directoriesList = useMemo<string[]>(() => {
+    if (!directory) return []
     if (Array.isArray(directory)) return directory.filter(Boolean)
     return [directory]
   }, [directory])
   const directoryKey = directoriesList.join('|')
   const primaryDirectory = directoriesList[0]
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const directorySet = useMemo(() => new Set(directoriesList), [directoryKey])
+  const directorySet = useMemo(() => new Set(directoriesList), [directoriesList])
   const queryClient = useQueryClient()
   const mountedRef = useRef(true)
   const sessionIdRef = useRef(currentSessionId)
@@ -74,7 +73,7 @@ export const useSSE = (directory?: string | string[], currentSessionId?: string)
     [directorySet, primaryDirectory],
   )
 
-  const handleSSEEvent = useCallback((event: V2StreamEvent) => {
+  const handleSSEEvent = useCallback((event: OpenCodeStreamEvent) => {
     if ((event.serverId ?? LOCAL_OPENCODE_SERVER_ID) !== serverId) return
     const eventDirectory = getEventDirectory(event)
     const cacheDirectory = resolveCacheDirectory(eventDirectory)
@@ -194,12 +193,6 @@ export const useSSE = (directory?: string | string[], currentSessionId?: string)
       return
     }
 
-    const handleMessage = (data: unknown) => {
-      if (data && typeof data === 'object' && 'type' in data) {
-        handleSSEEvent(data as V2StreamEvent)
-      }
-    }
-
     const handleStatusChange = (connected: boolean) => {
       if (!mountedRef.current) return
       setIsConnected(connected)
@@ -225,7 +218,7 @@ export const useSSE = (directory?: string | string[], currentSessionId?: string)
 
     const subscription = openCodeEventStream.subscribeGlobalMonitor({
       directories: directoriesList.map((entry) => buildServerDirectoryKey(serverId, entry)),
-      onEvent: handleMessage,
+      onEvent: handleSSEEvent,
       onStatusChange: handleStatusChange,
       onResync: handleResync,
     })

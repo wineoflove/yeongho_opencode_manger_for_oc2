@@ -9,8 +9,18 @@ interface NotificationRouteVariables {
   session?: Session['session'];
 }
 
+export type NotificationRoutesService = Pick<NotificationService,
+  | 'getVapidPublicKey'
+  | 'saveSubscription'
+  | 'removeSubscription'
+  | 'getSubscriptions'
+  | 'removeSubscriptionById'
+  | 'isConfigured'
+  | 'sendTestNotification'
+>
+
 export function createNotificationRoutes(
-  notificationService: NotificationService,
+  notificationService: NotificationRoutesService & Partial<Pick<NotificationService, 'sendTelegramTest'>>,
   telegramSettings?: TelegramSettingsService
 ) {
   const app = new Hono<{ Variables: NotificationRouteVariables }>();
@@ -39,7 +49,7 @@ export function createNotificationRoutes(
 
   app.post("/telegram/test", async (c) => {
     try {
-      if (!telegramSettings) return c.json({ error: "Telegram settings are unavailable" }, 500);
+      if (!telegramSettings || !notificationService.sendTelegramTest) return c.json({ error: "Telegram settings are unavailable" }, 500);
       return c.json(await notificationService.sendTelegramTest(telegramSettings.getTransport()));
     } catch {
       return c.json({ error: "Telegram settings are unavailable" }, 500);

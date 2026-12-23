@@ -11,6 +11,7 @@ import type { DeleteSessionTarget } from "@/hooks/useOpenCode";
 import type { Session } from "@/api/types";
 import { useSessionPins, useToggleSessionPin } from "@/hooks/useSessionPins";
 import { getSessionKey, buildPinnedSessionKeys } from "@/lib/sessionKey";
+import { useOpenCodeServerId } from "@/contexts/opencode-server-context";
 import { partitionSessions } from "./session-partition";
 import { DeleteSessionDialog } from "./DeleteSessionDialog";
 import { SessionCard } from "./SessionCard";
@@ -30,14 +31,11 @@ interface SessionListProps {
   directory?: string;
   directories?: string[];
   createDirectory?: string;
+  project?: { id: string; subpath?: string };
   onSelectSession: (sessionID: string) => void;
   renderSessions?: (args: SessionListRenderArgs) => ReactNode;
 }
 
-/**
- * Lets a caller lay out the loaded root sessions itself, for example grouped by worktree.
- * Search, paging, pinning, selection and delete stay owned by SessionList.
- */
 export interface SessionListRenderArgs {
   sessions: Session[];
   searchQuery: string;
@@ -48,6 +46,7 @@ export const SessionList = ({
   directory,
   directories,
   createDirectory,
+  project,
   onSelectSession,
   renderSessions,
 }: SessionListProps) => {
@@ -77,7 +76,7 @@ export const SessionList = ({
     isFetchingNextPage,
     isFetchNextPageError,
     canFetchNextPage,
-  } = useSessionSearch(directoriesList);
+  } = useSessionSearch(directoriesList, { project });
   const deleteSession = useDeleteSession(directoriesList);
   const createSession = useCreateSession(
     sessionCreateDirectory,
@@ -85,11 +84,12 @@ export const SessionList = ({
       onSelectSession(newSession.id);
     },
   );
+  const serverId = useOpenCodeServerId();
   const { data: sessionPins } = useSessionPins();
   const togglePin = useToggleSessionPin();
   const pinnedKeys = useMemo(
-    () => buildPinnedSessionKeys(sessionPins ?? []),
-    [sessionPins],
+    () => buildPinnedSessionKeys(sessionPins ?? [], serverId),
+    [sessionPins, serverId],
   );
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [sessionToDelete, setSessionToDelete] = useState<
@@ -153,6 +153,7 @@ export const SessionList = ({
     togglePin.mutate({
       sessionId: session.id,
       directory,
+      serverId,
       pinned: !pinnedKeys.has(key),
     });
   };

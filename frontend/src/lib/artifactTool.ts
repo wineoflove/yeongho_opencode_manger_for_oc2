@@ -1,4 +1,5 @@
 import type { SessionMessageAssistantTool } from '@opencode-manager/shared/opencode'
+import { z } from 'zod'
 import { MANAGER_TOOL_NAME, MANAGER_TOOL_SHOW_ARTIFACT_ACTION, ShowArtifactParamsSchema } from '@opencode-manager/shared/schemas'
 
 interface ShowArtifactCall {
@@ -17,9 +18,9 @@ export function readShowArtifactCall(part: SessionMessageAssistantTool): ShowArt
   if (part.state.input.action !== MANAGER_TOOL_SHOW_ARTIFACT_ACTION) return undefined
   const parsed = ShowArtifactParamsSchema.safeParse(part.state.input.params)
   if (!parsed.success) return undefined
-  const resolvedPath = part.state.metadata?.path
+  const resolvedPath = z.string().min(1).safeParse(part.state.metadata?.path)
   return {
     ...parsed.data,
-    resolvedPath: typeof resolvedPath === 'string' && resolvedPath.length > 0 ? resolvedPath : undefined,
+    resolvedPath: resolvedPath.success ? resolvedPath.data : undefined,
   }
 }

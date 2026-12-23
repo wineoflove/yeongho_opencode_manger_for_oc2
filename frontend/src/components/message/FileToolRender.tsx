@@ -1,8 +1,10 @@
 import React, { useMemo } from 'react'
-import type { FileDiffInfo, SessionMessageAssistantTool } from '@opencode-manager/shared/opencode'
-import { useSettings } from '@/hooks/useSettings'
+import { z } from 'zod'
+import type { SessionMessageAssistantTool } from '@opencode-manager/shared/opencode'
+import { useSettingPreference } from '@/hooks/useSettings'
 import { useMobile } from '@/hooks/useMobile'
-import { isLocalOpenCodeServer, useOpenCodeServerId } from '@/contexts/OpenCodeServerContext'
+import { JsonObjectSchema, type JsonObject } from '@opencode-manager/shared/utils'
+import { readJsonArray, readJsonString } from '@/components/jsonValue'
 import { DiffStats } from './DiffStats'
 import { CodePreview, detectLanguage } from './CodePreview'
 import { DiffLines } from './DiffLines'
@@ -14,20 +16,16 @@ import { cn } from '@/lib/utils'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { t } from '@/i18n/translate'
 
-function isFileDiff(data: unknown): data is FileDiffInfo {
-  return (
-    typeof data === 'object' &&
-    data !== null &&
-    'file' in data &&
-    'patch' in data &&
-    'additions' in data &&
-    'deletions' in data &&
-    typeof (data as FileDiffInfo).file === 'string' &&
-    typeof (data as FileDiffInfo).patch === 'string' &&
-    typeof (data as FileDiffInfo).additions === 'number' &&
-    typeof (data as FileDiffInfo).deletions === 'number'
-  )
-}
+const fileDiffSchema = z.object({
+  file: z.string(),
+  patch: z.string(),
+  additions: z.number(),
+  deletions: z.number(),
+  status: z.enum(['added', 'deleted', 'modified']).optional(),
+  more: z.literal(true).optional(),
+})
+
+type FileDiff = z.infer<typeof fileDiffSchema>
 
 export function getRelativePath(filePath: string): string {
   const reposIndex = filePath.indexOf('/repos/')
@@ -54,7 +52,7 @@ const MOBILE_PATCH_PREVIEW_LINE_COUNT = 4
 
 interface FileToolRenderProps {
   part: SessionMessageAssistantTool
-  filediff?: FileDiffInfo
+  filediff?: FileDiff
   filePath?: string
   content?: string
   toolName: string
@@ -62,19 +60,21 @@ interface FileToolRenderProps {
 }
 
 function FileToolRender({ part, filediff, filePath, content, toolName, onFileClick }: FileToolRenderProps) {
-  const { preferences } = useSettings()
+  const expandDiffs = useSettingPreference('expandDiffs', true)
+  const expandToolCalls = useSettingPreference('expandToolCalls', false)
   const isMobile = useMobile()
-  const isRemoteServer = !isLocalOpenCodeServer(useOpenCodeServerId())
   const isReadTool = toolName === 'Read'
   const hasDiff = Boolean(filediff)
   const hasExpandableContent = !isReadTool && (filediff || content)
-  const isFileLink = Boolean(onFileClick) && !isRemoteServer
+  const isFileLink = Boolean(onFileClick)
 
-  const defaultExpanded =
-    hasDiff || toolName === 'Write' ? (preferences?.expandDiffs ?? true) : (preferences?.expandToolCalls ?? false)
+  const defaultExpanded = hasDiff || toolName === 'Write'
+    ? expandDiffs
+    : expandToolCalls
   const [detailsOpen, setDetailsOpen] = useToolDetailsState(defaultExpanded)
   const relativePath = filePath ? getRelativePath(filePath) : undefined
-  const detailsTitle = relativePath ? `${toolName} ${relativePath}` : toolName
+  const toolLabel = t(toolName)
+  const detailsTitle = relativePath ? `${toolLabel} ${relativePath}` : toolLabel
   const diffRows = useMemo(() => (filediff ? parseUnifiedDiff(filediff.patch) : []), [filediff])
   const language = useMemo(() => detectLanguage(filePath ?? ''), [filePath])
   const previewLineCount = isMobile ? MOBILE_PATCH_PREVIEW_LINE_COUNT : PATCH_PREVIEW_LINE_COUNT
@@ -110,11 +110,11 @@ function FileToolRender({ part, filediff, filePath, content, toolName, onFileCli
           <button
             type="button"
             onClick={() => hasExpandableContent && setDetailsOpen(!detailsOpen)}
-            aria-label={relativePath ? `${toolName} ${relativePath}` : toolName}
+            aria-label={detailsTitle}
             className="flex w-full min-w-0 items-center gap-2 font-mono text-xs text-muted-foreground text-left transition-colors hover:text-foreground"
           >
             <span className="flex-shrink-0">←</span>
-            <span className="flex-shrink-0 font-medium text-foreground">{toolName}</span>
+            <span className="flex-shrink-0 font-medium text-foreground">{toolLabel}</span>
             {pathLabel}
             <span className="ml-auto flex flex-shrink-0 items-center gap-2">
               <DiffStats additions={filediff.additions} deletions={filediff.deletions} />
@@ -132,7 +132,7 @@ function FileToolRender({ part, filediff, filePath, content, toolName, onFileCli
               <button
                 type="button"
                 onClick={() => setDetailsOpen(true)}
-                aria-label={t('Show diff for {name}', { name: relativePath ?? toolName })}
+                aria-label={t('Show diff for {name}', { name: relativePath ?? toolLabel })}
                 className="block w-full text-left"
               >
                 <DiffLines rows={previewRows} language={language} />
@@ -174,7 +174,7 @@ function FileToolRender({ part, filediff, filePath, content, toolName, onFileCli
         className={cn(TRANSCRIPT_ROW_CLASS, 'group hover:text-foreground transition-colors')}
       >
         <span className="flex-shrink-0 text-success">✓</span>
-        <span className="flex-shrink-0 font-medium text-foreground">{toolName}</span>
+        <span className="flex-shrink-0 font-medium text-foreground">{toolLabel}</span>
         {pathLabel}
         <span className="ml-auto flex flex-shrink-0 items-center gap-2">
           <span className="text-muted-foreground text-xs">{getDuration()}</span>
@@ -198,19 +198,21 @@ function FileToolRender({ part, filediff, filePath, content, toolName, onFileCli
   )
 }
 
-function fileDiffs(part: SessionMessageAssistantTool): FileDiffInfo[] {
+function fileDiffs(part: SessionMessageAssistantTool): FileDiff[] {
   if (part.state.status !== 'completed') return []
-  const metadata = part.state.metadata
-  const files: unknown[] = Array.isArray(metadata?.files) ? metadata.files : [metadata?.filediff]
-  return files.filter(isFileDiff)
+  const metadata = JsonObjectSchema.safeParse(part.state.metadata)
+  if (!metadata.success) return []
+  const files = readJsonArray(metadata.data.files) ?? [metadata.data.filediff]
+  return files.flatMap((file) => {
+    const parsed = fileDiffSchema.safeParse(file)
+    return parsed.success ? [parsed.data] : []
+  })
 }
 
-/** Returns the file path a file tool was called with, accepting both the `path` and legacy `filePath` input keys. */
-export function getToolInputPath(input: Record<string, unknown> | undefined): string | undefined {
-  const path = input?.path
-  if (typeof path === 'string' && path) return path
-  const filePath = input?.filePath
-  return typeof filePath === 'string' && filePath ? filePath : undefined
+export function getToolInputPath(input: JsonObject | undefined): string | undefined {
+  const path = readJsonString(input?.path)
+  if (path) return path
+  return readJsonString(input?.filePath) || undefined
 }
 
 export function getToolSpecificRender(
@@ -225,7 +227,7 @@ export function getToolSpecificRender(
   if (part.name === 'edit' || part.name === 'patch') {
     const diffs = fileDiffs(part)
     if (diffs.length === 0) return null
-    const toolName = part.name === 'edit' ? t('Edit') : t('Patch')
+    const toolName = part.name === 'edit' ? 'Edit' : 'Patch'
     return (
       <>
         {diffs.map((filediff, index) => (
@@ -243,10 +245,8 @@ export function getToolSpecificRender(
   }
 
   if (part.name === 'write' && inputPath) {
-    const content = input.content as string | undefined
-    return (
-      <FileToolRender part={part} filePath={inputPath} content={content} toolName="Write" onFileClick={onFileClick} />
-    )
+    const content = readJsonString(part.state.input.content)
+    return <FileToolRender part={part} filePath={inputPath} content={content} toolName="Write" onFileClick={onFileClick} />
   }
 
   if (part.name === 'read' && inputPath) {

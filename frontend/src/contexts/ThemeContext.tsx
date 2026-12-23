@@ -1,10 +1,8 @@
-/* eslint-disable react-refresh/only-export-components */
-import { createContext, useContext, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useSettings } from '@/hooks/useSettings'
 import { useAuth } from '@/hooks/useAuth'
-import { applyColorTheme, getDocumentThemeMode, type ThemeMode } from '@/lib/theme/colorTheme'
-
-const ThemeContext = createContext<ThemeMode | null>(null)
+import { applyColorTheme, applyFontSize, getDocumentThemeMode, type ThemeMode } from '@/lib/theme/colorTheme'
+import { ThemeContext } from './theme-context'
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const { isAuthenticated } = useAuth()
@@ -13,6 +11,13 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const hasPreferences = preferences !== undefined
   const theme = preferences?.theme || 'dark'
   const colorTheme = preferences?.colorTheme
+  const fontSize = preferences?.fontSize
+
+  useEffect(() => {
+    if (!hasPreferences) return
+
+    applyFontSize(document.documentElement, fontSize)
+  }, [hasPreferences, fontSize])
 
   useEffect(() => {
     if (!hasPreferences) return
@@ -38,8 +43,4 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, [hasPreferences, theme, colorTheme])
 
   return <ThemeContext.Provider value={themeMode}>{children}</ThemeContext.Provider>
-}
-
-export function useThemeMode(): ThemeMode | null {
-  return useContext(ThemeContext)
 }

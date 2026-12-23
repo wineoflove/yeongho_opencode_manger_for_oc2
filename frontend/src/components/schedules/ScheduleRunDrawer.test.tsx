@@ -1,96 +1,56 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import type { ComponentProps } from 'react'
-import { render, screen, fireEvent } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { fireEvent, screen, within } from '@testing-library/react'
 import { ScheduleRunDrawer } from './ScheduleRunDrawer'
-import type { ScheduleRunWithContext } from '@/api/schedules'
-import type { Repo } from '@/api/types'
+import { renderWithProviders } from '@/test/render'
+import { makeRepo, makeScheduleRunWithContext } from '@/test/fixtures/api'
 
-const mocks = vi.hoisted(() => ({
-  useScheduleRunDetail: vi.fn(),
-  useMarkScheduleRunViewed: vi.fn(),
-  getRepo: vi.fn(),
-}))
+const repo = makeRepo({ id: 5, name: 'my-repo', localPath: 'repos/my-repo', fullPath: '/abs/repos/my-repo' })
 
-vi.mock('@/hooks/useSchedules', () => ({
-  useScheduleRunDetail: mocks.useScheduleRunDetail,
-  useMarkScheduleRunViewed: mocks.useMarkScheduleRunViewed,
-}))
-
-vi.mock('@/api/repos', () => ({
-  getRepo: mocks.getRepo,
-}))
-
-vi.mock('@/components/file-browser/FileBrowserSheet', () => ({
-  FileBrowserSheet: () => null,
-}))
-
-const repo: Repo = {
-  id: 5,
-  name: 'my-repo',
-  localPath: 'repos/my-repo',
-  fullPath: '/abs/repos/my-repo',
-  defaultBranch: 'main',
-  cloneStatus: 'ready',
-  clonedAt: 0,
-}
-
-function makeRun(overrides: Partial<ScheduleRunWithContext> = {}): ScheduleRunWithContext {
-  return {
+function makeRun(overrides: Partial<ReturnType<typeof makeScheduleRunWithContext>> = {}) {
+  return makeScheduleRunWithContext({
     id: 1,
     jobId: 7,
     repoId: 5,
-    triggerSource: 'manual',
     status: 'completed',
     startedAt: 0,
     finishedAt: 60_000,
     viewedAt: 123,
     createdAt: 0,
-    sessionId: null,
-    sessionTitle: null,
-    logText: null,
-    responseText: null,
-    errorText: null,
     runBranch: 'feature/x',
     commitHash: 'abc1234def',
-    worktreePath: null,
     jobName: 'Daily report',
     repoName: 'my-repo',
     repoPath: '/abs/repos/my-repo',
     ...overrides,
-  }
+  })
 }
 
 function renderDrawer(props: Partial<ComponentProps<typeof ScheduleRunDrawer>> = {}) {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  })
-  return render(
-    <MemoryRouter>
-      <QueryClientProvider client={queryClient}>
-        <ScheduleRunDrawer
-          run={makeRun()}
-          open
-          onClose={vi.fn()}
-          onCancelRun={vi.fn()}
-          cancelPending={false}
-          {...props}
-        />
-      </QueryClientProvider>
-    </MemoryRouter>,
+  return renderWithProviders(
+    <ScheduleRunDrawer
+      run={makeRun()}
+      open
+      onClose={vi.fn()}
+      onCancelRun={vi.fn()}
+      cancelPending={false}
+      {...props}
+    />,
+    {
+      auth: false,
+      theme: false,
+      toaster: false,
+      fetchRoutes: [
+        { method: 'GET', path: '/api/repos/5', respond: () => ({ json: repo }) },
+        { method: 'GET', path: '/api/repos/5/schedules/7/runs/1', respond: () => ({ json: { run: makeRun() } }) },
+        { method: 'POST', path: '/api/schedules/all/runs/:runId/viewed', respond: () => ({ json: { updated: true } }) },
+      ],
+    },
   )
 }
 
 describe('ScheduleRunDrawer', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    mocks.useScheduleRunDetail.mockReturnValue({ data: undefined, isLoading: false })
-    mocks.useMarkScheduleRunViewed.mockReturnValue({ mutate: vi.fn(), isPending: false })
-    mocks.getRepo.mockResolvedValue(repo)
-  })
-
-  it('renders the title and meta row', () => {
+  it('renders the title and meta row', async () => {
     renderDrawer()
 
     expect(screen.getByRole('heading', { name: 'Daily report' })).toBeInTheDocument()
@@ -106,6 +66,50 @@ describe('ScheduleRunDrawer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next unread (3)' }))
 
     expect(onNextUnread).toHaveBeenCalledTimes(1)
+  })
+
+  it('groups previous and next run navigation with enabled and disabled states', () => {
+    const onPrev = vi.fn()
+    renderDrawer({ onPrev })
+
+    const nav = screen.getByRole('group', { name: 'Run navigation' })
+    expect(document.querySelector('[data-slot="side-drawer-actions"]')).toBeInTheDocument()
+    const previous = within(nav).getByRole('button', { name: 'Previous run' })
+    const next = within(nav).getByRole('button', { name: 'Next run' })
+
+    expect(previous).toBeEnabled()
+    expect(next).toBeDisabled()
+
+    fireEvent.click(previous)
+    fireEvent.click(next)
+
+    expect(onPrev).toHaveBeenCalledTimes(1)
+  })
+
+  it('calls onNext from the grouped next run button', () => {
+    const onNext = vi.fn()
+    renderDrawer({ onNext })
+
+    fireEvent.click(within(screen.getByRole('group', { name: 'Run navigation' })).getByRole('button', { name: 'Next run' }))
+
+    expect(onNext).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders no navigation controls or actions wrapper when none are provided', () => {
+    renderDrawer()
+
+    expect(screen.queryByRole('group', { name: 'Run navigation' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /next unread/i })).not.toBeInTheDocument()
+
+    expect(document.querySelector('[data-slot="side-drawer-actions"]')).toBeNull()
+  })
+
+  it('renders no next unread button when the count is zero', () => {
+    const onNextUnread = vi.fn()
+    renderDrawer({ onNextUnread, nextUnreadCount: 0, onNext: vi.fn() })
+
+    expect(screen.queryByRole('button', { name: /next unread/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Run navigation' })).toBeInTheDocument()
   })
 
   it('calls onClose when the close button is clicked', () => {

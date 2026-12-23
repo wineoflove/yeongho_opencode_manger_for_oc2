@@ -13,6 +13,7 @@ import {
   formatActivityWindow,
   hasUnmatchedActiveDirectory,
   needsWorktreeLookup,
+  projectActivityFromIndex,
   repoActivityFromIndex,
   resolveSessionBranch,
   rootSessionID,
@@ -24,7 +25,7 @@ const NOW = 1_000_000_000_000
 const WINDOW_MS = 60_000
 
 function createSession(id: string, updated: number, directory: string, parentID?: string): Session {
-  return {
+  const session: Session = {
     id,
     projectID: 'proj-1',
     title: `Session ${id}`,
@@ -32,8 +33,9 @@ function createSession(id: string, updated: number, directory: string, parentID?
     location: { directory },
     cost: 0,
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-    ...(parentID ? { parentID } : {}),
   }
+  if (parentID) session.parentID = parentID
+  return session
 }
 
 function createRepo(overrides: Partial<Repo> & { id: number; fullPath: string }): Repo {
@@ -103,7 +105,7 @@ describe('rootSessionID', () => {
   it('terminates on a parent cycle', () => {
     const parents = new Map<string, string | null>([['a', 'b'], ['b', 'a']])
 
-    expect(typeof rootSessionID('a', parents)).toBe('string')
+    expect(['a', 'b']).toContain(rootSessionID('a', parents))
   })
 })
 
@@ -160,6 +162,121 @@ describe('collectActiveRoots', () => {
     })
 
     expect(roots.running.size).toBe(1)
+  })
+
+  it('reuses cached roots for identical input references and recomputes when an input changes', () => {
+    const initialPending: string[] = []
+    const nextPending: string[] = ['pending-session']
+    const input = {
+      statuses: statuses({ session: { type: 'busy' } }),
+      parents: new Map<string, string | null>(),
+      runningShells: new Map<string, { sessionID: string }>(),
+      pendingInputSessionIDs: initialPending,
+    }
+
+    const cached = collectActiveRoots(input)
+    expect(collectActiveRoots(input)).toBe(cached)
+
+    const changedStatuses = { ...input, statuses: statuses({}) }
+    const fromStatuses = collectActiveRoots(changedStatuses)
+    expect(fromStatuses).not.toBe(cached)
+    expect(collectActiveRoots(changedStatuses)).toBe(fromStatuses)
+
+    const changedParents = { ...changedStatuses, parents: new Map<string, string | null>() }
+    const fromParents = collectActiveRoots(changedParents)
+    expect(fromParents).not.toBe(fromStatuses)
+    expect(collectActiveRoots(changedParents)).toBe(fromParents)
+
+    const changedShells = {
+      ...changedParents,
+      runningShells: new Map<string, { sessionID: string }>(),
+    }
+    const fromShells = collectActiveRoots(changedShells)
+    expect(fromShells).not.toBe(fromParents)
+    expect(collectActiveRoots(changedShells)).toBe(fromShells)
+
+    const changedPending = { ...changedShells, pendingInputSessionIDs: nextPending }
+    const fromPending = collectActiveRoots(changedPending)
+    expect(fromPending).not.toBe(fromShells)
+    expect(collectActiveRoots(changedPending)).toBe(fromPending)
+  })
+
+  it('reuses cached roots for equal pending lists and recomputes after an in-place mutation', () => {
+    const parents = new Map<string, string | null>()
+    const runningShells = new Map<string, { sessionID: string }>()
+    const sharedStatuses = statuses({})
+    const firstPending = ['first']
+    const first = collectActiveRoots({
+      statuses: sharedStatuses,
+      parents,
+      runningShells,
+      pendingInputSessionIDs: firstPending,
+    })
+    const second = collectActiveRoots({
+      statuses: sharedStatuses,
+      parents,
+      runningShells,
+      pendingInputSessionIDs: ['first'],
+    })
+
+    expect(second).toBe(first)
+
+    firstPending[0] = 'second'
+    const afterMutation = collectActiveRoots({
+      statuses: sharedStatuses,
+      parents,
+      runningShells,
+      pendingInputSessionIDs: firstPending,
+    })
+
+    expect(afterMutation).not.toBe(first)
+    expect(afterMutation.needsInput.has('second')).toBe(true)
+    expect(afterMutation.needsInput.has('first')).toBe(false)
+  })
+
+  it('keeps distinct inputs in the bounded cache without evicting each other', () => {
+    const sharedStatuses = statuses({
+      alpha: { type: 'busy' },
+      beta: { type: 'busy' },
+      gamma: { type: 'busy' },
+    })
+    const sharedShells = new Map<string, { sessionID: string }>()
+    const inputs = [
+      {
+        statuses: sharedStatuses,
+        parents: new Map<string, string | null>([['alpha', null]]),
+        runningShells: sharedShells,
+        pendingInputSessionIDs: ['pending-alpha'],
+      },
+      {
+        statuses: sharedStatuses,
+        parents: new Map<string, string | null>([['beta', null]]),
+        runningShells: sharedShells,
+        pendingInputSessionIDs: ['pending-beta'],
+      },
+      {
+        statuses: sharedStatuses,
+        parents: new Map<string, string | null>([['gamma', null]]),
+        runningShells: sharedShells,
+        pendingInputSessionIDs: ['pending-gamma'],
+      },
+    ]
+    const firstResults = inputs.map((input) => collectActiveRoots(input))
+
+    expect(collectActiveRoots(inputs[0])).toBe(firstResults[0])
+    expect(collectActiveRoots(inputs[1])).toBe(firstResults[1])
+    expect(collectActiveRoots(inputs[2])).toBe(firstResults[2])
+  })
+
+  it('returns frozen roots', () => {
+    const roots = collectActiveRoots({
+      statuses: statuses({}),
+      parents: new Map(),
+      runningShells: new Map(),
+      pendingInputSessionIDs: [],
+    })
+
+    expect(Object.isFrozen(roots)).toBe(true)
   })
 })
 
@@ -267,6 +384,20 @@ describe('buildRepoActivityIndex and repoActivityFromIndex', () => {
     }
 
     expect(buildRepoActivityIndex(input)).toBe(buildRepoActivityIndex(input))
+  })
+
+  it('reuses the cached index for distinct pending arrays with equal values', () => {
+    const base = {
+      statuses: statuses({ session: { type: 'busy' } }),
+      parents: new Map<string, string | null>(),
+      runningShells: noShells,
+      directories: new Map([['session', '/repos/a']]),
+    }
+
+    const first = buildRepoActivityIndex({ ...base, pendingInputSessionIDs: ['pending'] })
+    const second = buildRepoActivityIndex({ ...base, pendingInputSessionIDs: ['pending'] })
+
+    expect(second).toBe(first)
   })
 })
 
@@ -388,6 +519,79 @@ describe('buildServerActivityIndex and serverActivityFromIndex', () => {
     }
 
     expect(buildServerActivityIndex(input)).toBe(buildServerActivityIndex(input))
+  })
+
+  it('matches a worktree session to its project by project id', () => {
+    const index = buildServerActivityIndex({
+      statuses: statuses({ 'ses_wt': { type: 'busy' } }),
+      parents: new Map(),
+      runningShells: noShells,
+      directories: new Map([['ses_wt', 'srv_kitchen|/home/me/app/.worktrees/feature']]),
+      sessionServers: new Map(),
+      sessionProjects: new Map([['ses_wt', 'proj_app']]),
+      pendingInputSessionIDs: [],
+    })
+
+    expect(
+      projectActivityFromIndex(
+        'srv_kitchen',
+        { id: 'proj_app', canonical: '/home/me/app', sandboxes: [] },
+        index,
+      ),
+    ).toBe('running')
+    expect(
+      projectActivityFromIndex(
+        'srv_kitchen',
+        { id: 'proj_other', canonical: '/home/user', sandboxes: [] },
+        index,
+      ),
+    ).toBeNull()
+  })
+
+  it('matches a project by any of its sandboxes', () => {
+    const index = buildServerActivityIndex({
+      statuses: statuses({ session: { type: 'busy' } }),
+      parents: new Map(),
+      runningShells: noShells,
+      directories: new Map([['session', 'srv_kitchen|/home/me/app/.worktrees/feature']]),
+      sessionServers: new Map(),
+      pendingInputSessionIDs: [],
+    })
+
+    expect(
+      projectActivityFromIndex(
+        'srv_kitchen',
+        {
+          id: 'proj_app',
+          canonical: '/home/me/app',
+          sandboxes: ['', '/home/me/app/.worktrees/feature'],
+        },
+        index,
+      ),
+    ).toBe('running')
+  })
+
+  it('prefers needs-input over running for a project', () => {
+    const index = buildServerActivityIndex({
+      statuses: statuses({ busy: { type: 'busy' }, waiting: { type: 'busy' } }),
+      parents: new Map(),
+      runningShells: noShells,
+      directories: new Map([
+        ['busy', 'srv_kitchen|/home/me/app'],
+        ['waiting', 'srv_kitchen|/home/me/app/.worktrees/feature'],
+      ]),
+      sessionServers: new Map(),
+      sessionProjects: new Map([['waiting', 'proj_app']]),
+      pendingInputSessionIDs: ['waiting'],
+    })
+
+    expect(
+      projectActivityFromIndex(
+        'srv_kitchen',
+        { id: 'proj_app', canonical: '/home/me/app', sandboxes: [] },
+        index,
+      ),
+    ).toBe('needs-input')
   })
 })
 

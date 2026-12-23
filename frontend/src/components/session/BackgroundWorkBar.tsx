@@ -3,12 +3,17 @@ import { Bot, Check, ChevronDown, ChevronUp, ExternalLink, Loader2, MoveDownRigh
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionMessageInfo } from '@opencode-manager/shared/opencode'
 import { readShellOutput } from '@/api/opencode'
-import { useOpenCodeServerId } from '@/contexts/OpenCodeServerContext'
+import { useOpenCodeServerId } from '@/contexts/opencode-server-context'
+import { ActivitySpinner } from '@/components/ui/activity-spinner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useBackgroundSession, useChildSessionReconciliation } from '@/hooks/useOpenCode'
+import { cn } from '@/lib/utils'
+import { useDialogParam } from '@/hooks/useDialogParam'
+import { useMultiRuns } from '@/hooks/useMultiRuns'
 import { useKillShell, useSessionShells } from '@/hooks/useSessionShells'
-import { useSessionStatus } from '@/stores/sessionStatusStore'
+import { useSessionStatus, type SessionStatusType } from '@/stores/sessionStatusStore'
+import type { MultiRun, MultiRunTarget } from '@opencode-manager/shared/schemas'
 import { BackgroundTaskStatusIcon } from './BackgroundTaskStatusIcon'
 import {
   BACKGROUNDABLE_TOOLS,
@@ -27,6 +32,7 @@ import { t, tn } from '@/i18n/translate'
 
 const SHELL_OUTPUT_LIMIT = 50_000
 const SHELL_OUTPUT_POLL_INTERVAL_MS = 1000
+const EMPTY_MULTI_RUNS: MultiRun[] = []
 
 function hasBackgroundableWork(messages: SessionMessageInfo[]): boolean {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -37,6 +43,33 @@ function hasBackgroundableWork(messages: SessionMessageInfo[]): boolean {
     )
   }
   return false
+}
+
+interface RunningMultiRunEntry {
+  id: string
+  runName: string
+  model: string
+}
+
+function collectRunningMultiRunEntries(
+  runs: MultiRun[],
+  statuses: Record<string, SessionStatusType>,
+): RunningMultiRunEntry[] {
+  const entries: RunningMultiRunEntry[] = []
+  for (const run of runs) {
+    for (const entry of run.entries) {
+      if (entry.status === 'starting') {
+        entries.push({ id: `${run.id}:${entry.id}`, runName: run.name, model: entry.model })
+        continue
+      }
+      if (entry.status !== 'started' || !entry.sessionId) continue
+      const status = statuses[entry.sessionId]
+      if (status && status.type !== 'idle') {
+        entries.push({ id: `${run.id}:${entry.id}`, runName: run.name, model: entry.model })
+      }
+    }
+  }
+  return entries
 }
 
 interface ShellOutputState {
@@ -116,7 +149,7 @@ function ShellOutputView({ shell, directory, running }: { shell: ShellRecord; di
   }, [output])
 
   return (
-    <div className="max-h-[60vh] overflow-auto rounded bg-accent p-2">
+    <div className="max-h-[60vh] min-w-0 overflow-auto rounded bg-accent p-2">
       <pre className="whitespace-pre-wrap break-all text-xs">
         {truncated && <span className="text-muted-foreground">{t('[earlier output omitted]')}{'\n'}</span>}
         {output || <span className="text-muted-foreground">{running ? t('Waiting for output…') : t('No output')}</span>}
@@ -142,50 +175,101 @@ function BackgroundTaskRow({
   killShell,
   onChildSessionClick,
   onView,
+  compact = false,
 }: {
   task: BackgroundTask
   killShell: ReturnType<typeof useKillShell>
   onChildSessionClick?: (sessionId: string) => void
   onView: (shell: ShellRecord) => void
+  compact?: boolean
 }) {
-  return (
-    <li className="flex flex-wrap items-center gap-2 border-b border-border px-2 py-1 last:border-b-0">
-      <BackgroundTaskKindIcon task={task} />
-      <span className="min-w-0 flex-1 truncate font-mono" title={task.label}>{task.label}</span>
-      <span className="flex items-center gap-1 text-muted-foreground">
-        <BackgroundTaskStatusIcon status={task.status} className="h-3 w-3" />
-        {lifecycleLabel(task.status)}
+  const shell = task.kind === 'shell' ? task.shell : undefined
+  const childSessionID = task.kind === 'subagent' ? task.childSessionID : undefined
+  const labelContent = (
+    <>
+      <span className="mt-0.5 flex shrink-0">
+        <BackgroundTaskKindIcon task={task} />
       </span>
-      {task.kind === 'shell' && task.shell && (
-        <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => onView(task.shell!)}>
-          {t('Output')}
-        </Button>
+      <span
+        className={cn(
+          'min-w-0 flex-1 line-clamp-2 text-left text-foreground',
+          task.kind === 'shell' ? 'break-all font-mono' : 'break-words',
+        )}
+        title={task.label}
+      >
+        {task.label}
+      </span>
+    </>
+  )
+  return (
+    <li
+      className={cn(
+        'flex min-w-0 flex-col gap-1.5 border-b border-border px-2.5 py-2 last:border-b-0',
+        !compact && 'sm:flex-row sm:items-center sm:gap-2 sm:px-2 sm:py-1.5',
       )}
-      {task.kind === 'shell' && task.status === 'running' && task.shell && (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-6 gap-1 px-2 text-xs text-destructive hover:text-destructive"
-          disabled={killShell.isPending && killShell.variables === task.shell.id}
-          onClick={() => killShell.mutate(task.shell!.id)}
-          aria-label={t('Kill {name}', { name: task.label })}
+    >
+      {shell ? (
+        <button
+          type="button"
+          onClick={() => onView(shell)}
+          className="flex min-w-0 flex-1 items-start gap-1.5 text-left"
         >
-          <Square className="h-3 w-3" />
-          {t('Kill')}
-        </Button>
-      )}
-      {task.kind === 'subagent' && task.childSessionID && onChildSessionClick && (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-6 gap-1 px-2 text-xs"
-          onClick={() => onChildSessionClick(task.childSessionID!)}
-          aria-label={t('View {name}', { name: task.label })}
+          {labelContent}
+        </button>
+      ) : childSessionID && onChildSessionClick ? (
+        <button
+          type="button"
+          onClick={() => onChildSessionClick(childSessionID)}
+          className="flex min-w-0 flex-1 items-start gap-1.5 text-left"
         >
-          <ExternalLink className="h-3 w-3" />
-          {t('View')}
-        </Button>
+          {labelContent}
+        </button>
+      ) : (
+        <div className="flex min-w-0 flex-1 items-start gap-1.5">{labelContent}</div>
       )}
+      <div
+        className={cn(
+          'flex shrink-0 items-center justify-between gap-2 pl-5',
+          !compact && 'sm:justify-end sm:pl-0',
+        )}
+      >
+        <span className="flex shrink-0 items-center gap-1 text-muted-foreground">
+          <BackgroundTaskStatusIcon status={task.status} className="h-3 w-3" />
+          {lifecycleLabel(task.status)}
+        </span>
+        <div className="flex shrink-0 items-center gap-1">
+          {shell && (
+            <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => onView(shell)}>
+              {t('Output')}
+            </Button>
+          )}
+          {shell && task.status === 'running' && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 gap-1 px-2 text-xs text-destructive hover:text-destructive"
+              disabled={killShell.isPending && killShell.variables === shell.id}
+              onClick={() => killShell.mutate(shell.id)}
+              aria-label={t('Kill {name}', { name: task.label })}
+            >
+              <Square className="h-3 w-3" />
+              {t('Kill')}
+            </Button>
+          )}
+          {childSessionID && onChildSessionClick && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 gap-1 px-2 text-xs"
+              onClick={() => onChildSessionClick(childSessionID)}
+              aria-label={t('View {name}', { name: task.label })}
+            >
+              <ExternalLink className="h-3 w-3" />
+              {t('View')}
+            </Button>
+          )}
+        </div>
+      </div>
     </li>
   )
 }
@@ -196,9 +280,20 @@ interface BackgroundWorkBarProps {
   messages: SessionMessageInfo[]
   isSessionActive: boolean
   onChildSessionClick?: (sessionId: string) => void
+  variant?: 'bar' | 'pill'
+  multiRunTarget?: MultiRunTarget
 }
 
-export function BackgroundWorkBar({ sessionID, directory, messages, isSessionActive, onChildSessionClick }: BackgroundWorkBarProps) {
+export function BackgroundWorkBar({
+  sessionID,
+  directory,
+  messages,
+  isSessionActive,
+  onChildSessionClick,
+  variant = 'bar',
+  multiRunTarget,
+}: BackgroundWorkBarProps) {
+  const isPill = variant === 'pill'
   const { shells, listLoaded } = useSessionShells(sessionID, directory)
   const collected = useMemo(() => collectBackgroundParts(messages), [messages])
   const childLifecycles = useSessionStatus(
@@ -215,6 +310,25 @@ export function BackgroundWorkBar({ sessionID, directory, messages, isSessionAct
       return lifecycles
     }),
   )
+  const multiRunsQuery = useMultiRuns(multiRunTarget, isPill && multiRunTarget !== undefined)
+  const multiRuns = multiRunsQuery.data ?? EMPTY_MULTI_RUNS
+  const multiRunStatuses = useSessionStatus(
+    useShallow((state) => {
+      const statuses: Record<string, SessionStatusType> = {}
+      for (const run of multiRuns) {
+        for (const entry of run.entries) {
+          if (entry.status !== 'started' || !entry.sessionId) continue
+          statuses[entry.sessionId] = state.statuses.get(entry.sessionId) ?? { type: 'idle' }
+        }
+      }
+      return statuses
+    }),
+  )
+  const runningMultiRunEntries = useMemo(
+    () => (isPill ? collectRunningMultiRunEntries(multiRuns, multiRunStatuses) : []),
+    [isPill, multiRuns, multiRunStatuses],
+  )
+  const [, setMultiRunsOpen] = useDialogParam('multiRuns')
   const killShell = useKillShell(directory)
   const backgroundSession = useBackgroundSession()
   const [expanded, setExpanded] = useState(false)
@@ -229,20 +343,113 @@ export function BackgroundWorkBar({ sessionID, directory, messages, isSessionAct
   )
 
   const hasRunningTask = tasks.some((task) => isRunningLifecycle(task.status))
+  const hasRunningMultiRun = runningMultiRunEntries.length > 0
   const canBackground = isSessionActive && hasBackgroundableWork(messages)
   const liveViewingShell = viewing ? shells.find((shell) => shell.id === viewing.id) : undefined
   const viewingShell = liveViewingShell ?? viewing
   const viewingRunning = liveViewingShell !== undefined && isRunningLifecycle(shellLifecycle(liveViewingShell))
 
-  if (!canBackground && tasks.length === 0 && viewing === null) return null
+  if (isPill) {
+    if (tasks.length === 0 && !hasRunningMultiRun && viewing === null) return null
+  } else if (!canBackground && tasks.length === 0 && viewing === null) {
+    return null
+  }
+
+  const reconcilers = tasks.map((task) =>
+    task.kind === 'subagent' && task.childSessionID ? (
+      <BackgroundTaskReconciler key={`reconcile:${task.id}`} sessionID={task.childSessionID} />
+    ) : null,
+  )
+  const taskRows = tasks.map((task) => (
+    <BackgroundTaskRow
+      key={`${task.kind}:${task.id}`}
+      task={task}
+      killShell={killShell}
+      onChildSessionClick={onChildSessionClick}
+      onView={setViewing}
+      compact={isPill}
+    />
+  ))
+  const shellDialog = (
+    <Dialog open={viewing !== null} onOpenChange={(open) => { if (!open) setViewing(null) }}>
+      <DialogContent className="w-[calc(100%-1.5rem)] max-w-3xl overflow-hidden rounded-lg p-4 sm:p-6">
+        <DialogHeader className="min-w-0 pr-6 text-left">
+          <DialogTitle className="max-h-24 overflow-y-auto whitespace-pre-wrap break-all font-mono text-sm">
+            {viewingShell?.command ?? viewing?.command}
+          </DialogTitle>
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <DialogDescription>
+              {viewingRunning ? t('Running') : liveViewingShell === undefined ? t('Status unavailable') : t('Finished')}
+            </DialogDescription>
+            {viewingRunning && viewingShell && (
+              <Button
+                variant="destructive"
+                size="sm"
+                className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+                disabled={killShell.isPending && killShell.variables === viewingShell.id}
+                onClick={() => killShell.mutate(viewingShell.id)}
+                aria-label={t('Kill {name}', { name: viewingShell.command })}
+              >
+                <Square className="h-3 w-3" />
+                {t('Kill')}
+              </Button>
+            )}
+          </div>
+        </DialogHeader>
+        {viewingShell && <ShellOutputView key={viewingShell.id} shell={viewingShell} directory={directory} running={viewingRunning} />}
+      </DialogContent>
+    </Dialog>
+  )
+
+  if (isPill) {
+    const runningCount = tasks.length + runningMultiRunEntries.length
+    return (
+      <div className={cn('flex max-w-full min-w-0 flex-col-reverse items-start gap-2 text-xs', expanded && 'w-full')}>
+        {reconcilers}
+        <button
+          type="button"
+          onClick={() => setExpanded((value) => !value)}
+          className="flex min-h-9 w-fit items-center gap-1.5 rounded-full border border-border bg-card/95 px-3 text-foreground shadow-sm backdrop-blur-sm transition-colors hover:bg-accent"
+          aria-expanded={expanded}
+        >
+          <ActivitySpinner className="text-warning" />
+           {runningCount} {t('running')}
+          {expanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+        </button>
+        {expanded && (
+          <div className="max-h-56 w-full min-w-0 overflow-y-auto overflow-x-hidden rounded-xl border border-border bg-card/95 shadow-md backdrop-blur-sm">
+            {tasks.length > 0 && <ul className="w-full min-w-0">{taskRows}</ul>}
+            {hasRunningMultiRun && (
+              <ul className="w-full min-w-0">
+                {runningMultiRunEntries.map((entry) => (
+                  <li key={entry.id} className="min-w-0 border-b border-border px-2 last:border-b-0">
+                    <button
+                      type="button"
+                      onClick={() => setMultiRunsOpen(true)}
+                      className="flex min-h-11 min-w-0 w-full items-center gap-2 text-left"
+                    >
+                      <ActivitySpinner className="shrink-0 text-info" />
+                      <span className="min-w-0 flex-1 truncate">{entry.runName}</span>
+                      <span className="max-w-[40%] truncate text-muted-foreground">{entry.model}</span>
+                      <span className="flex shrink-0 items-center gap-1 text-info">
+                        <ExternalLink className="h-3 w-3" />
+                        {t('View')}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+        {shellDialog}
+      </div>
+    )
+  }
 
   return (
     <div className="mb-1 flex flex-col gap-1 px-1 text-xs">
-      {tasks.map((task) =>
-        task.kind === 'subagent' && task.childSessionID ? (
-          <BackgroundTaskReconciler key={`reconcile:${task.id}`} sessionID={task.childSessionID} />
-        ) : null,
-      )}
+      {reconcilers}
       <div className="flex flex-wrap items-center gap-2">
         {canBackground && (
           <Button
@@ -274,30 +481,10 @@ export function BackgroundWorkBar({ sessionID, directory, messages, isSessionAct
       </div>
 
       {expanded && tasks.length > 0 && (
-        <ul className="rounded-md border border-border bg-card">
-          {tasks.map((task) => (
-            <BackgroundTaskRow
-              key={`${task.kind}:${task.id}`}
-              task={task}
-              killShell={killShell}
-              onChildSessionClick={onChildSessionClick}
-              onView={setViewing}
-            />
-          ))}
-        </ul>
+        <ul className="min-w-0 overflow-hidden rounded-md border border-border bg-card">{taskRows}</ul>
       )}
 
-      <Dialog open={viewing !== null} onOpenChange={(open) => { if (!open) setViewing(null) }}>
-        <DialogContent className="sm:max-w-3xl">
-          <DialogHeader>
-            <DialogTitle className="truncate font-mono text-sm">{viewingShell?.command ?? viewing?.command}</DialogTitle>
-            <DialogDescription>
-              {viewingRunning ? t('Running in the background') : liveViewingShell === undefined ? t('Status unavailable') : t('Finished')}
-            </DialogDescription>
-          </DialogHeader>
-          {viewingShell && <ShellOutputView key={viewingShell.id} shell={viewingShell} directory={directory} running={viewingRunning} />}
-        </DialogContent>
-      </Dialog>
+      {shellDialog}
     </div>
   )
 }

@@ -9,12 +9,19 @@ import { t } from '@/i18n/translate'
 
 const STT_START_TIMEOUT_MS = 10_000
 
-/** Whether the user's speech-to-text configuration can capture in this browser. */
 export interface SttAvailability {
-  /** Whether speech-to-text is enabled in the user's voice settings. */
   isEnabled: boolean
-  /** Whether the configured speech-to-text provider can capture in this browser. */
   isSupported: boolean
+}
+
+const WHISPER_NON_SPEECH_PATTERN = /^(?:\[(?:blank[_ ]audio|silence|music|noise|applause|laughter|inaudible|no[_ ]speech|background[_ ]noise|static|sigh|cough)\s*\]|\((?:blank[_ ]audio|silence|music|noise|applause|laughter|inaudible|no[_ ]speech|background[_ ]noise|static|sigh|cough)\s*\)|♪[^♪]*♪|\s)+$/i
+
+export function sanitizeExternalSttTranscript(text: string): string {
+  const trimmed = text.trim()
+  if (!trimmed) return ''
+  if (WHISPER_NON_SPEECH_PATTERN.test(trimmed)) return ''
+  if (!/[\p{L}\p{N}]/u.test(trimmed)) return ''
+  return trimmed
 }
 
 function resolveSttAvailability(config: STTConfig): SttAvailability {
@@ -25,23 +32,13 @@ function resolveSttAvailability(config: STTConfig): SttAvailability {
   }
 }
 
-/**
- * Reads whether speech-to-text can capture, without creating a recorder.
- *
- * @returns The enabled flag from the user's voice settings and the browser support of its provider.
- */
 export function useSttAvailability(): SttAvailability {
   const { preferences } = useSettings()
   return resolveSttAvailability(preferences?.stt ?? DEFAULT_STT_CONFIG)
 }
 
 export interface StartRecordingOptions {
-  /** Enables automatic end-of-speech for the browser provider. Ignored by the external provider. */
   endpointing?: SttEndpointingOptions
-  /**
-   * Called when the browser provider ends the capture by itself. Receives the
-   * final transcript so a caller can send it without waiting for a render.
-   */
   onEndOfSpeech?: (reason: SttEndOfSpeechReason, finalText: string) => void
 }
 
@@ -66,8 +63,11 @@ export function useSTT(userId = 'default') {
   const startupTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const startOpIdRef = useRef(0)
   const recorderConfiguredRef = useRef(false)
+  const isStartingRef = useRef(false)
   const interimRafRef = useRef<number | null>(null)
   const pendingInterimRef = useRef<string>('')
+  const externalEndOfSpeechRef = useRef<((reason: SttEndOfSpeechReason, finalText: string) => void) | null>(null)
+  const externalEndpointedRef = useRef(false)
   
   useEffect(() => {
     userIdRef.current = userId
@@ -91,6 +91,7 @@ export function useSTT(userId = 'default') {
   const resetToIdle = useCallback((clearInterim = false) => {
     setIsRecording(false)
     setIsStarting(false)
+    isStartingRef.current = false
     setIsProcessing(false)
     setIsEndpointing(false)
     setState('idle')
@@ -134,6 +135,7 @@ export function useSTT(userId = 'default') {
 
     rec.onStart(() => {
       setIsStarting(false)
+      isStartingRef.current = false
       setIsRecording(true)
       setIsProcessing(false)
       setState('listening')
@@ -153,6 +155,7 @@ export function useSTT(userId = 'default') {
     recorder.setOnStateChange((recState) => {
       if (recState === 'recording') {
         setIsStarting(false)
+        isStartingRef.current = false
         setIsRecording(true)
         setIsProcessing(false)
         setState('listening')
@@ -173,6 +176,13 @@ export function useSTT(userId = 'default') {
     })
 
     recorder.setOnNoSpeech(() => {
+      if (externalEndpointedRef.current && externalEndOfSpeechRef.current) {
+        const cb = externalEndOfSpeechRef.current
+        externalEndOfSpeechRef.current = null
+        externalEndpointedRef.current = false
+        setIsEndpointing(false)
+        cb('no-speech', '')
+      }
       resetToIdle(true)
     })
 
@@ -193,9 +203,22 @@ export function useSTT(userId = 'default') {
           abortControllerRef.current.signal
         )
         
-        setTranscript((prev) => appendTranscriptSegment(prev, result.text))
+        const nextText = sanitizeExternalSttTranscript(result.text)
+        if (nextText !== '') {
+          setTranscript((prev) => appendTranscriptSegment(prev, nextText))
+        }
         setInterimTranscript('')
+        if (externalEndpointedRef.current) {
+          const cb = externalEndOfSpeechRef.current
+          externalEndOfSpeechRef.current = null
+          externalEndpointedRef.current = false
+          setIsEndpointing(false)
+          cb?.('pause', nextText)
+        }
       } catch (err) {
+        externalEndOfSpeechRef.current = null
+        externalEndpointedRef.current = false
+        setIsEndpointing(false)
         if (err instanceof Error && (
           err.name === 'CanceledError' ||
           (err instanceof FetchError && (err.code === 'CANCELED' || err.statusCode === 499))
@@ -270,12 +293,14 @@ export function useSTT(userId = 'default') {
         clearStartupTimeout()
         if (startOpIdRef.current !== startOpId) return false
         setIsStarting(false)
+        isStartingRef.current = false
 
         return true
       } catch (err) {
         clearStartupTimeout()
         if (startOpIdRef.current !== startOpId) return false
         setIsStarting(false)
+        isStartingRef.current = false
         setIsProcessing(false)
         if (err instanceof Error && err.message === 'Microphone start timed out') {
           abortAndResetOnTimeout()
@@ -302,7 +327,7 @@ export function useSTT(userId = 'default') {
       return false
     }
 
-    const endpointing = isExternalProvider ? undefined : options?.endpointing
+    const endpointing = options?.endpointing
     const onEndOfSpeech = endpointing ? options?.onEndOfSpeech : undefined
 
     setTranscript('')
@@ -315,14 +340,44 @@ export function useSTT(userId = 'default') {
     const startOpId = ++startOpIdRef.current
     clearStartupTimeout()
     setIsStarting(true)
+    isStartingRef.current = true
 
     if (isExternalProvider) {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort()
+        abortControllerRef.current = null
+      }
       const recorder = ensureAudioRecorder()
 
+      externalEndOfSpeechRef.current = onEndOfSpeech ?? null
+      externalEndpointedRef.current = false
+
       setIsProcessing(true)
-      const started = await runStartupWithTimeout(() => recorder.start(), startOpId)
+      const started = await runStartupWithTimeout(
+        () => recorder.start(endpointing ? {
+          endpointing,
+          onEndOfSpeech: (reason: SttEndOfSpeechReason) => {
+            const cb = externalEndOfSpeechRef.current
+            if (!cb) return
+            if (reason === 'pause') {
+              externalEndpointedRef.current = true
+              setIsProcessing(true)
+              return
+            }
+            externalEndOfSpeechRef.current = null
+            externalEndpointedRef.current = false
+            setIsEndpointing(false)
+            cb('no-speech', '')
+          },
+        } : undefined),
+        startOpId,
+      )
       if (started) {
         setIsProcessing(false)
+      } else if (startOpIdRef.current === startOpId) {
+        setIsEndpointing(false)
+        externalEndOfSpeechRef.current = null
+        externalEndpointedRef.current = false
       }
       return started
     } else {
@@ -354,19 +409,31 @@ export function useSTT(userId = 'default') {
   }, [isSupported, isEnabled, isExternalProvider, config.language, clearStartupTimeout, ensureAudioRecorder, runStartupWithTimeout])
 
   const stopRecording = useCallback(() => {
-    if (isExternalProvider && audioRecorder.current) {
-      if (audioRecorder.current.getState() !== 'recording') {
+    externalEndOfSpeechRef.current = null
+    externalEndpointedRef.current = false
+    if (isExternalProvider) {
+      if (isStartingRef.current) {
+        startOpIdRef.current += 1
+        clearStartupTimeout()
+        audioRecorder.current?.abort()
+        isStartingRef.current = false
+        resetToIdle(true)
+        return
+      }
+      if (!audioRecorder.current || audioRecorder.current.getState() !== 'recording') {
         return
       }
       setIsProcessing(true)
       audioRecorder.current.stop()
-    } else {
-      setIsProcessing(true)
-      recognizer.current.stop()
+      return
     }
-  }, [isExternalProvider])
+    setIsProcessing(true)
+    recognizer.current.stop()
+  }, [clearStartupTimeout, isExternalProvider, resetToIdle])
 
   const abortRecording = useCallback(() => {
+    externalEndOfSpeechRef.current = null
+    externalEndpointedRef.current = false
     if (isExternalProvider && audioRecorder.current) {
       audioRecorder.current.abort()
     } else {
@@ -383,6 +450,8 @@ export function useSTT(userId = 'default') {
   }, [isExternalProvider, resetToIdle])
 
   const reset = useCallback(() => {
+    externalEndOfSpeechRef.current = null
+    externalEndpointedRef.current = false
     setTranscript('')
     setIsError(false)
     setError(null)

@@ -1,4 +1,5 @@
 import { OpenCode } from '@opencode/client'
+import { z } from 'zod'
 import { OPENCODE_SERVER_USERNAME } from '../schemas/opencode-servers'
 
 export { OPENCODE_SERVER_USERNAME }
@@ -22,6 +23,7 @@ export type {
   ModelInfo,
   ModelRef,
   PermissionRequest,
+  PermissionReply,
   PromptAgentAttachment,
   PromptFileAttachment,
   PromptMention,
@@ -50,6 +52,38 @@ export type {
 export { ClientError, isIntegrationNotFoundError, isMcpServerNotFoundError, isSessionNotFoundError, isWorktreeError } from '@opencode/client'
 
 export { assistantText, sessionIDFromEvent, toolContentText } from './content'
+
+export type {
+  OpenCodeAgentConfig,
+  OpenCodeCommandConfig,
+  OpenCodeConfigInfo,
+  OpenCodeManagedConfigSections,
+  OpenCodePermissionRule,
+  OpenCodeProviderConfig,
+  OpenCodeProviderModelConfig,
+} from './config'
+
+export {
+  OpenCodeAgentConfigSchema,
+  OpenCodeCommandConfigSchema,
+  OpenCodeManagedConfigSectionsSchema,
+  OpenCodePermissionRuleSchema,
+  OpenCodeProviderConfigSchema,
+  OpenCodeProviderModelConfigSchema,
+} from './config'
+
+export {
+  GOAL_CHANGED_EVENT_TYPE,
+  GOAL_COMMAND_NAME,
+  GOAL_RPC_ID,
+  GOAL_USER_PAUSE_REASONS,
+  goalChangeFromEvent,
+  isGoalOpen,
+  isGoalOutcome,
+  readSessionGoal,
+} from './goal'
+
+export type { GoalState, GoalStatus, SessionGoalRead, SessionGoalRpc } from './goal'
 
 export { configModelRef, formatOpenCodeModelRef, parseOpenCodeModelRef, selectConfiguredModelRef } from './modelRef'
 
@@ -97,29 +131,14 @@ export type {
 } from './mcp'
 
 export {
-  createOpenCodePairingNonce,
-  createOpenCodePairingProof,
-  decryptOpenCodePairingCredentials,
-  encryptOpenCodePairingCredentials,
-  isOpenCodePairingCredentials,
-  isOpenCodePairingNonce,
-  verifyOpenCodePairingProof,
-} from './pairing'
-
-export type {
-  OpenCodePairingCredentials,
-  OpenCodePairingDecryptOptions,
-  OpenCodePairingEncryptedCredentials,
-  OpenCodePairingKeyOptions,
-} from './pairing'
-
-export {
+  OPENCODE_MIN_VERSION,
   OPENCODE_PINNED_VERSION,
   OPENCODE_SUPPORTED_VERSION_RANGE,
   buildOpenCodeReleaseAsset,
   compareOpenCodeVersions,
   describeUnsupportedOpenCodeVersion,
   isStableOpenCodeVersion,
+  isSameOpenCodeMajor,
   isSupportedOpenCodeVersion,
   normalizeOpenCodeVersion,
   parseOpenCodeVersion,
@@ -187,10 +206,9 @@ export function createOpenCodeApi(options: OpenCodeApiOptions): OpenCodeApi {
   return OpenCode.make({
     baseUrl: options.baseUrl,
     fetch: options.fetch,
-    headers: {
-      ...options.headers,
-      ...(options.password ? { Authorization: buildOpenCodeBasicAuth(options.password) } : {}),
-    },
+    headers: options.password
+      ? { ...options.headers, Authorization: buildOpenCodeBasicAuth(options.password) }
+      : options.headers,
   })
 }
 
@@ -202,7 +220,11 @@ export function openCodeLocation(directory: string | undefined): OpenCodeLocatio
   return directory ? { location: { directory } } : undefined
 }
 
-const OPENCODE_ERROR_STATUS_BY_TAG: Record<string, number> = {
+interface OpenCodeErrorStatusByTag {
+  [tag: string]: number
+}
+
+const OPENCODE_ERROR_STATUS_BY_TAG: OpenCodeErrorStatusByTag = {
   InvalidRequestError: 400,
   RpcError: 400,
   InvalidCursorError: 400,
@@ -235,16 +257,19 @@ const OPENCODE_ERROR_STATUS_BY_TAG: Record<string, number> = {
   ServiceUnavailableError: 503,
 }
 
-export function openCodeErrorStatus(error: unknown): number | undefined {
-  if (error === null || typeof error !== 'object') return undefined
+const OpenCodeErrorIdentitySchema = z.object({
+  _tag: z.string().optional(),
+  name: z.string().optional(),
+})
 
-  const tag = (error as { _tag?: unknown })._tag
-  if (typeof tag === 'string' && OPENCODE_ERROR_STATUS_BY_TAG[tag] !== undefined) {
-    return OPENCODE_ERROR_STATUS_BY_TAG[tag]
+export function openCodeErrorStatus(cause: unknown): number | undefined {
+  const identity = OpenCodeErrorIdentitySchema.safeParse(cause)
+  if (!identity.success) return undefined
+
+  const { _tag, name } = identity.data
+  if (_tag !== undefined && OPENCODE_ERROR_STATUS_BY_TAG[_tag] !== undefined) {
+    return OPENCODE_ERROR_STATUS_BY_TAG[_tag]
   }
-
-  const name = (error as { name?: unknown }).name
-  if (typeof name === 'string') return OPENCODE_ERROR_STATUS_BY_TAG[name]
-
+  if (name !== undefined) return OPENCODE_ERROR_STATUS_BY_TAG[name]
   return undefined
 }

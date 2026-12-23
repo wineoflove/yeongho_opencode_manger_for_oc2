@@ -75,8 +75,8 @@ export function useLaunchMultiRun(target: MultiRunTarget) {
         showToast.warning(t('Started {started}, failed {failed}', { started, failed }))
       }
     },
-    onError: (error: unknown) => {
-      showToast.error(error instanceof Error ? error.message : t('Failed to launch multi-run'))
+    onError: (cause: unknown) => {
+      showToast.error(cause instanceof Error ? cause.message : t('Failed to launch multi-run'))
     },
   })
 }
@@ -126,8 +126,8 @@ export function useDiscardMultiRunEntry(target: MultiRunTarget) {
       invalidateMultiRunCaches(queryClient, target)
       showToast.success(t('Run discarded'))
     },
-    onError: (error: unknown) => {
-      showToast.error(error instanceof Error ? error.message : t('Failed to discard run'))
+    onError: (cause: unknown) => {
+      showToast.error(cause instanceof Error ? cause.message : t('Failed to discard run'))
     },
   })
 }

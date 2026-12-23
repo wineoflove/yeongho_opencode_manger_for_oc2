@@ -8,9 +8,42 @@ import {
   ScheduleOverviewResponseSchema,
 } from '@opencode-manager/shared/schemas'
 import type { ScheduleRunWorktreesMode } from '@opencode-manager/shared/types'
-import { ScheduleService, ScheduleServiceError } from '../services/schedules'
 import type { ScheduleOverviewReader } from '../services/overview-source'
+import { type ScheduleService, ScheduleServiceError } from '../services/schedules'
 import { parseId, handleServiceError } from '../utils/route-helpers'
+
+export type ScheduleRoutesService = Pick<ScheduleService,
+  | 'cancelRun'
+  | 'cancelServerRun'
+  | 'clearRunHistory'
+  | 'clearServerRunHistory'
+  | 'countUnreadRuns'
+  | 'createJob'
+  | 'createServerJob'
+  | 'deleteJob'
+  | 'deleteRun'
+  | 'deleteServerJob'
+  | 'deleteServerRun'
+  | 'getJob'
+  | 'getRun'
+  | 'getServerJob'
+  | 'getServerRun'
+  | 'listAllJobsWithRepos'
+  | 'listAllRuns'
+  | 'listJobs'
+  | 'listRuns'
+  | 'listServerJobs'
+  | 'listServerRuns'
+  | 'listUnreadRuns'
+  | 'listWorktrees'
+  | 'markAllRunsViewed'
+  | 'markRunViewed'
+  | 'removeWorktrees'
+  | 'runJob'
+  | 'runServerJob'
+  | 'updateJob'
+  | 'updateServerJob'
+>
 
 function parseServerId(value: string | undefined): string {
   if (!value) {
@@ -57,7 +90,7 @@ function parseWorktreesMode(value: string | undefined): ScheduleRunWorktreesMode
   return result.data
 }
 
-export function createScheduleRoutes(scheduleService: ScheduleService, overview?: Pick<ScheduleOverviewReader, 'get'>) {
+export function createScheduleRoutes(scheduleService: ScheduleRoutesService, overview?: Pick<ScheduleOverviewReader, 'get'>) {
   const app = new Hono()
 
   if (overview) {
@@ -299,11 +332,7 @@ export function createScheduleRoutes(scheduleService: ScheduleService, overview?
   return app
 }
 
-/**
- * Schedule routes for a project directory on a linked OpenCode server. They mirror the
- * repo routes without worktree endpoints, because remote runs execute in place.
- */
-export function createServerScheduleRoutes(scheduleService: ScheduleService) {
+export function createServerScheduleRoutes(scheduleService: ScheduleRoutesService) {
   const app = new Hono()
 
   app.get('/', (c) => {

@@ -8,7 +8,7 @@ export const messagesEnforced: readonly string[] = [
   "src/components/message/DiffLines.tsx",
   "src/components/message/DiffStats.tsx",
   "src/components/message/EditableUserMessage.tsx",
-  "src/components/message/ExplorationGroup.tsx",
+  "src/components/message/TranscriptGroup.tsx",
   "src/components/message/MessageError.tsx",
   "src/components/message/MessagePart.tsx",
   "src/components/message/PromptSuggestions.tsx",

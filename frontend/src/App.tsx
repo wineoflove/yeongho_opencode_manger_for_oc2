@@ -1,8 +1,8 @@
 
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
-import { createBrowserRouter, RouterProvider, Outlet, useNavigate, useLocation, useParams, Navigate } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createBrowserRouter, RouterProvider, Outlet, useNavigate, useParams, Navigate } from 'react-router-dom'
+import { useEffect, type ReactNode } from 'react'
 import { FileNavigationGuard } from '@/components/file-browser/FileNavigationGuard'
-import { useEffect, useRef, useCallback, type ReactNode } from 'react'
 import { DEVICE_PAIRING_PATH, LOCAL_OPENCODE_SERVER_ID } from '@opencode-manager/shared/schemas'
 import { Toaster } from 'sonner'
 import { Repos } from './pages/Repos'
@@ -10,6 +10,7 @@ import { RepoDetail } from './pages/RepoDetail'
 import { LinkedServerRedirect } from './pages/LinkedServerRedirect'
 import { RemoteProject } from './pages/RemoteProject'
 import { SessionDetail } from './pages/SessionDetail'
+import { NewSessionDraft } from './components/session/NewSessionDraft'
 import { Schedules } from './pages/Schedules'
 import { GlobalSchedules } from './pages/GlobalSchedules'
 import { Login } from './pages/Login'
@@ -21,25 +22,25 @@ import { SettingsDialog } from './components/settings/SettingsDialog'
 import { VersionNotifier } from './components/VersionNotifier'
 import { PwaUpdatePrompt } from '@/components/PwaUpdatePrompt'
 import { MobileTabBar } from '@/components/navigation/MobileTabBar'
-import { MobileSheetHost } from '@/components/navigation/MobileSheetHost'
+import { MobileDrawerShell } from '@/components/navigation/MobileDrawerShell'
+import { CatchUpOverlay } from '@/components/navigation/CatchUpOverlay'
 import { RouteErrorBoundary } from '@/components/ui/route-error-boundary'
 import { NotFoundState } from '@/components/ui/not-found-state'
 import { DesktopSidebar } from '@/components/navigation/DesktopSidebar'
-import { useRightEdgeSwipe, useSwipeBack } from './hooks/useMobile'
-import { useMobileTabBar } from '@/hooks/useMobileTabBar'
+
 import { TTSProvider } from './contexts/TTSContext'
-import { ThemeProvider, useThemeMode } from './contexts/ThemeContext'
+import { ThemeProvider } from './contexts/ThemeContext'
+import { useThemeMode } from './contexts/theme-context'
 import { AuthProvider } from './contexts/AuthContext'
 import { QueryCachePersistenceProvider } from './contexts/QueryCachePersistenceContext'
 import { KeyboardShortcutsProvider } from './contexts/KeyboardShortcutsContext'
-import { EventProvider, usePermissions, useEventContext } from '@/contexts/EventContext'
-import { OpenCodeServerProvider, isLocalOpenCodeServer } from '@/contexts/OpenCodeServerContext'
+import { EventProvider } from '@/contexts/EventContext'
+import { useEventContext } from '@/contexts/event-context'
+import { OpenCodeServerProvider } from '@/contexts/OpenCodeServerContext'
 import { RepoWorktreesProvider } from '@/contexts/RepoWorktreesContext'
-import { SwipeNavigationProvider, useSwipeNavigation } from '@/contexts/SwipeNavigationContext'
-import { PermissionRequestDialog } from './components/session/PermissionRequestDialog'
+import { SwipeNavigationProvider } from '@/contexts/SwipeNavigationContext'
 import { SSHHostKeyDialog } from './components/ssh/SSHHostKeyDialog'
 import { loginLoader, setupLoader, registerLoader, protectedLoader } from './lib/auth-loaders'
-import { getSwipeBackTarget, isSessionDetailRoute } from '@/lib/navigation'
 import { onNotificationClick } from '@/lib/serviceWorker'
 import { applyPersistedQueryDefaults } from '@/lib/queryPersistence'
 import { useAuth } from '@/hooks/useAuth'
@@ -48,11 +49,12 @@ import { useOpenCodeServerActions } from '@/hooks/useOpenCodeServerActions'
 import { useGlobalShortcutActions } from '@/hooks/useGlobalShortcutActions'
 import { useSidebarServerRouteSync } from '@/hooks/useSidebarServerSelection'
 import { usePushSubscriptionSessionSync } from '@/hooks/usePushSubscriptionSessionSync'
-import { sessionQueryOptions } from '@/hooks/useOpenCode'
+import { useMobile } from '@/hooks/useMobile'
 import { RestartServerDialog } from '@/components/settings/RestartServerDialog'
 import { useLocale } from '@/i18n/locale'
 import { t } from '@/i18n/translate'
 import { useLocaleSync } from '@/hooks/useLocaleSync'
+import { PermissionDialogWrapper } from '@/components/session/PermissionDialogWrapper'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -115,47 +117,6 @@ function HealthMonitor() {
   )
 }
 
-export function PermissionDialogWrapper() {
-  const {
-    current: currentPermission,
-    pendingCount,
-    respond: replyToPermission,
-    showDialog,
-    setShowDialog,
-    navigateToCurrent,
-    viewedSessionId,
-    currentDirectory,
-    currentIsFromDifferentSession,
-  } = usePermissions()
-  const { getRepoIdForSession } = useEventContext()
-  const isRemotePermission = currentPermission !== null && !isLocalOpenCodeServer(currentPermission.serverId)
-  const { data: session } = useQuery(
-    sessionQueryOptions(
-      currentPermission?.sessionID,
-      currentDirectory ?? undefined,
-      currentPermission?.serverId ?? LOCAL_OPENCODE_SERVER_ID,
-    ),
-  )
-
-  const canOpenCurrentSession = currentPermission !== null
-    && (isRemotePermission || getRepoIdForSession(currentPermission.sessionID) !== null)
-    && (currentIsFromDifferentSession || viewedSessionId === null)
-
-  return (
-    <PermissionRequestDialog
-      permission={currentPermission}
-      pendingCount={pendingCount}
-      isFromDifferentSession={currentIsFromDifferentSession}
-      sessionTitle={session?.title ?? undefined}
-      repoDirectory={currentDirectory}
-      onOpenSession={canOpenCurrentSession ? navigateToCurrent : undefined}
-      onRespond={replyToPermission}
-      open={showDialog}
-      onOpenChange={setShowDialog}
-    />
-  )
-}
-
 function GlobalShortcuts() {
   useGlobalShortcutActions()
   return null
@@ -187,6 +148,17 @@ function NotFoundRoute() {
   )
 }
 
+function PhoneCatchUpOverlay() {
+  const isMobile = useMobile()
+  if (!isMobile) return null
+  return <CatchUpOverlay />
+}
+
+export function HomeRoute() {
+  const isMobile = useMobile()
+  return isMobile ? <NewSessionDraft /> : <Repos />
+}
+
 function ServerScope({ children }: { children: ReactNode }) {
   const { serverId } = useParams<{ serverId: string }>()
 
@@ -203,6 +175,7 @@ function RootLayout() {
       <QueryCachePersistenceProvider>
         <ThemeProvider>
           <TTSProvider>
+            <div aria-hidden="true" className="pointer-events-none fixed inset-x-0 top-0 z-40 h-[max(env(safe-area-inset-top),0.75rem)] md:h-[env(safe-area-inset-top)] bg-background" />
             <ThemedToaster />
             <Outlet />
             <FileNavigationGuard />
@@ -215,63 +188,6 @@ function RootLayout() {
 
 export function AppShell() {
   const navigate = useNavigate()
-  const location = useLocation()
-  const rootRef = useRef<HTMLDivElement>(null)
-  const { openSheet, open } = useMobileTabBar()
-
-  const swipeNav = useSwipeNavigation()
-
-  const getRouteSwipeBackTarget = useCallback(
-    () => swipeNav?.backTarget() ?? getSwipeBackTarget(location.pathname, location.search),
-    [swipeNav, location.pathname, location.search]
-  )
-
-  const canSwipeBack = useCallback(
-    () => !swipeNav?.isSuspended() && getRouteSwipeBackTarget() !== null,
-    [swipeNav, getRouteSwipeBackTarget]
-  )
-
-  const handleSwipeBack = useCallback(() => {
-    const target = getRouteSwipeBackTarget()
-    if (target) navigate(target)
-  }, [getRouteSwipeBackTarget, navigate])
-
-  const { bind: bindRouteSwipe } = useSwipeBack(
-    () => {},
-    {
-      enabled: true,
-      suspendsRouteSwipe: false,
-      canBack: canSwipeBack,
-      onBack: handleSwipeBack,
-    }
-  )
-
-  const canOpenMoreWithSwipe = () => {
-    return isSessionDetailRoute(location.pathname) && !openSheet
-  }
-
-  const { bind: bindMoreSwipe } = useRightEdgeSwipe(
-    () => open('more'),
-    {
-      enabled: canOpenMoreWithSwipe(),
-      edgeWidth: 32,
-      threshold: 60,
-    }
-  )
-
-  useEffect(() => {
-    const cleanup = bindRouteSwipe(rootRef.current)
-    return () => {
-      cleanup?.()
-    }
-  }, [bindRouteSwipe])
-
-  useEffect(() => {
-    const cleanup = bindMoreSwipe(rootRef.current)
-    return () => {
-      cleanup?.()
-    }
-  }, [bindMoreSwipe])
 
   useEffect(
     () =>
@@ -291,15 +207,17 @@ export function AppShell() {
           <LocaleSync />
           <div className="flex h-dvh w-full min-w-0 flex-col">
             <PwaUpdatePrompt />
-            <div ref={rootRef} className="flex flex-1 min-h-0 w-full min-w-0">
+            <div className="flex flex-1 min-h-0 w-full min-w-0">
               <DesktopSidebar />
-              <main className="flex-1 min-w-0 min-h-0 flex flex-col">
-                <Outlet />
-              </main>
+              <MobileDrawerShell>
+                <main className="flex-1 min-w-0 min-h-0 flex flex-col">
+                  <Outlet />
+                </main>
+              </MobileDrawerShell>
             </div>
           </div>
           <MobileTabBar />
-          <MobileSheetHost />
+          <PhoneCatchUpOverlay />
           <PermissionDialogWrapper />
           <SSHHostKeyDialogWrapper />
           <SettingsDialog />
@@ -341,6 +259,11 @@ const router = createBrowserRouter([
         children: [
           {
             path: '/',
+            element: <HomeRoute />,
+            loader: protectedLoader,
+          },
+          {
+            path: '/repos',
             element: <Repos />,
             loader: protectedLoader,
           },

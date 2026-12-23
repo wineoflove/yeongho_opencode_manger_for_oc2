@@ -1,991 +1,617 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  render,
-  screen,
-  waitFor,
-  within,
-  fireEvent,
-} from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-import { SessionList } from "./SessionList";
+import { describe, expect, it, vi } from 'vitest'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import type { Session } from '@/api/types'
+import type { ReactNode } from 'react'
+import { IsRestoringProvider } from '@tanstack/react-query'
+import { installElementScrollMetrics } from '@/test/browserFakes'
+import { makeOpenCodeServer, makeSession } from '@/test/fixtures/api'
+import { createSessionServer, type SessionServer } from '@/test/fixtures/sessionServer'
+import type { FetchRoute, FetchRouteResult } from '@/test/fetchFake'
+import { setLocale } from '@/i18n/locale'
+import { renderWithProviders } from '@/test/render'
+import { SessionList, type SessionListRenderArgs } from './SessionList'
 
-vi.mock("@/hooks/useMessageSearch", () => ({
-  useMessageSearch: () => ({
-    supported: true,
-    enabled: true,
-    waiting: false,
-    isPending: false,
-    isError: false,
-    hits: [],
-    hasNextPage: false,
-  }),
-}));
+function session(id: string, title: string, directory: string, updated = Date.now(), parentID?: string) {
+  const info = makeSession({
+    id,
+    title,
+    location: { directory },
+    time: { created: updated, updated },
+  })
+  if (parentID) info.parentID = parentID
+  return info
+}
 
-const {
-  createSessionMock,
-  deleteSessionMock,
-  sessionsData,
-  createSessionState,
-  fetchNextPageMock,
-  hasNextPageRef,
-  isFetchingNextPageRef,
-  isFetchNextPageErrorRef,
-  isLoadingRef,
-  isPendingRef,
-  isPlaceholderDataRef,
-  useRealSessionsHookRef,
-  lastSessionsHookArgs,
-  sessionPinsData,
-  togglePinMock,
-  setArchivedMock,
-} = vi.hoisted(() => ({
-  createSessionMock: vi.fn(),
-  deleteSessionMock: vi.fn(),
-  sessionsData: [] as Array<{
-    id: string;
-    title: string;
-    location: { directory: string };
-    parentID?: string;
-    time: { updated: number };
-  }>,
-  createSessionState: { directory: undefined as string | undefined },
-  fetchNextPageMock: vi.fn(),
-  hasNextPageRef: { current: false },
-  isFetchingNextPageRef: { current: false },
-  isFetchNextPageErrorRef: { current: false },
-  isLoadingRef: { current: false },
-  isPendingRef: { current: false },
-  isPlaceholderDataRef: { current: false },
-  useRealSessionsHookRef: { current: false },
-  lastSessionsHookArgs: {
-    current: undefined as
-      | {
-          directories: string[];
-          options?: {
-            search?: string;
-            limit?: number;
-            keepPreviousResults?: boolean;
-          };
-        }
-      | undefined,
-  },
-  sessionPinsData: [] as Array<{
-    sessionId: string;
-    directory: string;
-    pinnedAt: number;
-  }>,
-  togglePinMock: vi.fn(),
-  setArchivedMock: vi.fn(),
-}));
+function deferred() {
+  let resolve: (result: FetchRouteResult) => void = () => undefined
+  const promise = new Promise<FetchRouteResult>((settle) => {
+    resolve = settle
+  })
+  return { promise, resolve }
+}
 
-vi.mock("@/hooks/useOpenCode", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/hooks/useOpenCode")>();
-  return {
-    ...actual,
-    useSessionsAcrossDirectories: (
-      directories: string[],
-      options?: {
-        search?: string;
-        limit?: number;
-        keepPreviousResults?: boolean;
-      },
-    ) => {
-      if (useRealSessionsHookRef.current) {
-        return actual.useSessionsAcrossDirectories(directories, options);
-      }
-      lastSessionsHookArgs.current = { directories, options };
-      const search = options?.search?.toLowerCase() ?? "";
-      const data = search
-        ? sessionsData.filter((session) =>
-            session.title.toLowerCase().includes(search),
-          )
-        : sessionsData;
-      return {
-        data,
-        isLoading: isLoadingRef.current,
-        isPending: isPendingRef.current || isLoadingRef.current,
-        isPlaceholderData: isPlaceholderDataRef.current,
-        fetchNextPage: fetchNextPageMock,
-        hasNextPage: hasNextPageRef.current,
-        isFetchingNextPage: isFetchingNextPageRef.current,
-        isFetchNextPageError: isFetchNextPageErrorRef.current,
-      };
+interface RenderSessionListOptions {
+  server: SessionServer
+  directories?: string[]
+  createDirectory?: string
+  renderSessions?: (args: SessionListRenderArgs) => ReactNode
+  onSelectSession?: (sessionID: string) => void
+  serverId?: string
+  routes?: FetchRoute[]
+  restoring?: boolean
+}
+
+function renderSessionList(options: RenderSessionListOptions) {
+  return renderWithProviders(
+    <IsRestoringProvider value={options.restoring ?? false}>
+      <SessionList
+        directories={options.directories ?? ['/w/a']}
+        createDirectory={options.createDirectory}
+        onSelectSession={options.onSelectSession ?? vi.fn()}
+        renderSessions={options.renderSessions}
+      />
+    </IsRestoringProvider>,
+    {
+      auth: false,
+      theme: false,
+      tts: false,
+      fetchRoutes: [...(options.routes ?? []), ...options.server.routes],
+      serverId: options.serverId,
     },
-    useCreateSession: (directory?: string) => {
-      createSessionState.directory = directory;
-      return { mutate: createSessionMock };
-    },
-    useDeleteSession: () => ({
-      mutateAsync: deleteSessionMock,
-      isPending: false,
-    }),
-  };
-});
+  )
+}
 
-vi.mock("@/hooks/useSessionPins", () => ({
-  SESSION_PINS_QUERY_KEY: ["session-pins"],
-  useSessionPins: () => ({ data: sessionPinsData }),
-  useToggleSessionPin: () => ({ mutate: togglePinMock }),
-}));
+function cursorRequests(server: SessionServer) {
+  return server.sessionRequests().filter((request) => request.searchParams.has('cursor'))
+}
 
-vi.mock("@/hooks/useSessionArchive", () => ({
-  useSetSessionsArchived: () => ({ mutate: setArchivedMock, isPending: false }),
-}));
+function firstPage(limit: number) {
+  return ({ sessions }: { sessions: Session[] }) => ({
+    json: { data: sessions.slice(0, limit), cursor: { next: String(limit) } },
+  })
+}
 
-vi.mock("@/hooks/useChangeWalkthrough", () => ({
-  useWalkthroughHelperSessionIds: () => new Set<string>(),
-}));
+function setScrollMetrics(element: HTMLElement, scrollHeight: number, clientHeight: number, scrollTop: number) {
+  const metrics = installElementScrollMetrics({ scrollHeight, clientHeight })
+  metrics.setScrollTop(element, scrollTop)
+  fireEvent.scroll(element)
+}
 
-describe("SessionList", () => {
-  beforeEach(() => {
-    sessionsData.splice(
-      0,
-      sessionsData.length,
-      {
-        id: "ses_same",
-        title: "audit: mic-warmup 1/2 #2",
-        location: { directory: "/w/a" },
-        time: { updated: Date.now() },
-      },
-      {
-        id: "ses_same",
-        title: "audit: mic-warmup 1/2 #2",
-        location: { directory: "/w/b" },
-        time: { updated: Date.now() },
-      },
-      {
-        id: "ses_same",
-        title: "audit: mic-warmup 1/2 #2",
-        location: { directory: "/w/c" },
-        time: { updated: Date.now() },
-      },
-    );
-    createSessionMock.mockReset();
-    createSessionState.directory = undefined;
-    deleteSessionMock.mockReset();
-    deleteSessionMock.mockResolvedValue(undefined);
-    fetchNextPageMock.mockReset();
-    hasNextPageRef.current = false;
-    isFetchingNextPageRef.current = false;
-    isFetchNextPageErrorRef.current = false;
-    isLoadingRef.current = false;
-    isPendingRef.current = false;
-    isPlaceholderDataRef.current = false;
-    useRealSessionsHookRef.current = false;
-    lastSessionsHookArgs.current = undefined;
-    sessionPinsData.splice(0, sessionPinsData.length);
-    togglePinMock.mockReset();
-    setArchivedMock.mockReset();
-  });
+describe('SessionList', () => {
+  it('splits sessions into active and archived tabs and archives or restores them', async () => {
+    const user = userEvent.setup()
+    const archived = session('ses_old', 'old session', '/w/a')
+    archived.time.archived = Date.now() - 60_000
+    const server = createSessionServer({
+      sessions: [session('ses_live', 'live session', '/w/a'), archived],
+    })
+    const { fetchFake } = renderSessionList({
+      server,
+      routes: [{
+        method: 'PATCH',
+        path: '/api/opencode/api/session/:sessionID',
+        respond: () => ({ status: 204 }),
+      }],
+    })
 
-  it("splits sessions into active and archived tabs and archives or restores them", async () => {
-    const user = userEvent.setup();
-    sessionsData.splice(
-      0,
-      sessionsData.length,
-      { id: "ses_live", title: "live session", location: { directory: "/w/a" }, time: { updated: Date.now() } },
-      {
-        id: "ses_old",
-        title: "old session",
-        location: { directory: "/w/a" },
-        time: { updated: Date.now(), archived: Date.now() - 60_000 },
-      },
-    );
+    expect(await screen.findByText('live session')).toBeInTheDocument()
+    expect(screen.queryByText('old session')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Session actions' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Archive' }))
+    await waitFor(() =>
+      expect(fetchFake.lastRequest('PATCH', '/api/opencode/api/session/ses_live')?.body).toEqual({ archived: true }),
+    )
 
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
+    await user.click(screen.getByRole('tab', { name: 'Archived' }))
+    expect(screen.queryByText('live session')).not.toBeInTheDocument()
+    expect(screen.getByText('old session')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Restore/ }))
+    await waitFor(() =>
+      expect(fetchFake.lastRequest('PATCH', '/api/opencode/api/session/ses_old')?.body).toEqual({ archived: false }),
+    )
+  })
 
-    expect(screen.getByText("live session")).toBeInTheDocument();
-    expect(screen.queryByText("old session")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Session actions" }));
-    await user.click(screen.getByText("Archive"));
-    expect(setArchivedMock).toHaveBeenCalledWith({ sessionIDs: ["ses_live"], archived: true });
-
-    await user.click(screen.getByRole("tab", { name: "Archived" }));
-    expect(screen.queryByText("live session")).not.toBeInTheDocument();
-    expect(screen.getByText("old session")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /Restore/ }));
-    expect(setArchivedMock).toHaveBeenLastCalledWith({ sessionIDs: ["ses_old"], archived: false });
-  });
-
-  it("archives the selected sessions in manage mode", async () => {
-    const user = userEvent.setup();
-    sessionsData.splice(
-      0,
-      sessionsData.length,
-      { id: "ses_1", title: "first", location: { directory: "/w/a" }, time: { updated: Date.now() } },
-      { id: "ses_2", title: "second", location: { directory: "/w/a" }, time: { updated: Date.now() } },
-    );
-
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
-
-    await user.click(screen.getByRole("button", { name: "Manage sessions" }));
-    await user.click(screen.getByRole("button", { name: "Select All" }));
-    await user.click(screen.getByRole("button", { name: "Archive" }));
-
-    expect(setArchivedMock).toHaveBeenCalledWith(
-      { sessionIDs: ["ses_1", "ses_2"], archived: true },
-      expect.objectContaining({ onSuccess: expect.any(Function) }),
-    );
-  });
-
-  it("selects duplicate session IDs independently by directory", async () => {
-    const user = userEvent.setup();
-
-    render(
-      <SessionList
-        directories={["/w/a", "/w/b", "/w/c"]}
-        onSelectSession={vi.fn()}
-      />,
-    );
-
-    await user.click(screen.getByRole("button", { name: "Manage sessions" }));
-    await user.click(screen.getByRole("button", { name: "Select All" }));
-
-    expect(screen.getByText("3 selected")).toBeTruthy();
-
-    await user.click(screen.getByRole("button", { name: "Delete" }));
-
-    const dialog = screen.getByRole("dialog", { name: "Delete Sessions" });
-    expect(dialog).toBeTruthy();
-    expect(screen.getByText("3")).toBeTruthy();
-
-    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+  it('archives the selected sessions in manage mode and clears selection after success', async () => {
+    const user = userEvent.setup()
+    const server = createSessionServer({
+      sessions: [session('ses_1', 'first', '/w/a'), session('ses_2', 'second', '/w/a')],
+    })
+    const { fetchFake } = renderSessionList({
+      server,
+      routes: [{
+        method: 'PATCH',
+        path: '/api/opencode/api/session/:sessionID',
+        respond: () => ({ status: 204 }),
+      }],
+    })
+    await screen.findByText('first')
+    await user.click(screen.getByRole('button', { name: 'Manage sessions' }))
+    await user.click(screen.getByRole('button', { name: 'Select All' }))
+    await user.click(screen.getByRole('button', { name: 'Archive' }))
 
     await waitFor(() => {
-      expect(deleteSessionMock).toHaveBeenCalledWith([
-        { id: "ses_same", directory: "/w/a" },
-        { id: "ses_same", directory: "/w/b" },
-        { id: "ses_same", directory: "/w/c" },
-      ]);
-    });
-  });
-
-  it("deduplicates repeated session records from the same workspace directory", async () => {
-    const user = userEvent.setup();
-    sessionsData.splice(
-      0,
-      sessionsData.length,
-      {
-        id: "ses_same",
-        title: "audit: mic-warmup 1/2 #2",
-        location: { directory: "/w/a" },
-        time: { updated: Date.now() },
-      },
-      {
-        id: "ses_same",
-        title: "audit: mic-warmup 1/2 #2",
-        location: { directory: "/w/a" },
-        time: { updated: Date.now() },
-      },
-      {
-        id: "ses_same",
-        title: "audit: mic-warmup 1/2 #2",
-        location: { directory: "/w/a" },
-        time: { updated: Date.now() },
-      },
-    );
-
-    render(
-      <SessionList
-        directories={["/w/a", "/w/a", "/w/a"]}
-        onSelectSession={vi.fn()}
-      />,
-    );
-
-    expect(screen.getAllByText("audit: mic-warmup 1/2 #2")).toHaveLength(1);
-
-    await user.click(screen.getByRole("button", { name: "Manage sessions" }));
-    await user.click(screen.getByRole("button", { name: "Select All" }));
-
-    expect(screen.getByText("1 selected")).toBeTruthy();
-  });
-
-  it("creates sessions in the explicit create directory", async () => {
-    const user = userEvent.setup();
-    sessionsData.splice(0, sessionsData.length);
-
-    render(
-      <SessionList
-        directories={["/w/a", "/w/b"]}
-        createDirectory="/w/b"
-        onSelectSession={vi.fn()}
-      />,
-    );
-
-    await user.click(screen.getByText("No sessions yet"));
-
-    expect(createSessionState.directory).toBe("/w/b");
-    expect(createSessionMock).toHaveBeenCalledWith({ agent: undefined });
-  });
-
-  it("passes search query and limit option to useSessionsAcrossDirectories", async () => {
-    const user = userEvent.setup();
-
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
-
-    const searchInput = screen.getByPlaceholderText("Search sessions...");
-    await user.type(searchInput, "deploy");
-
-    await waitFor(() => {
-      expect(lastSessionsHookArgs.current?.options?.search).toBe("deploy");
-      expect(lastSessionsHookArgs.current?.options?.limit).toBe(25);
-    });
-  });
-
-  it("fetches next page when scrolling near the bottom and hasNextPage is true", async () => {
-    hasNextPageRef.current = true;
-
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
-
-    const scrollContainer = screen.getByRole("region", { name: "Sessions" });
-    Object.defineProperty(scrollContainer, "scrollHeight", {
-      value: 1000,
-      configurable: true,
-    });
-    Object.defineProperty(scrollContainer, "clientHeight", {
-      value: 500,
-      configurable: true,
-    });
-    Object.defineProperty(scrollContainer, "scrollTop", {
-      value: 300,
-      configurable: true,
-    });
-
-    fireEvent.scroll(scrollContainer);
-
-    await waitFor(() => {
-      expect(fetchNextPageMock).toHaveBeenCalled();
-    });
-  });
-
-  it("does not fetch next page on scroll when isFetchingNextPage is true", async () => {
-    hasNextPageRef.current = true;
-    isFetchingNextPageRef.current = true;
-
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
-
-    const scrollContainer = screen.getByRole("region", { name: "Sessions" });
-    Object.defineProperty(scrollContainer, "scrollHeight", {
-      value: 1000,
-      configurable: true,
-    });
-    Object.defineProperty(scrollContainer, "clientHeight", {
-      value: 500,
-      configurable: true,
-    });
-    Object.defineProperty(scrollContainer, "scrollTop", {
-      value: 300,
-      configurable: true,
-    });
-
-    fireEvent.scroll(scrollContainer);
-
-    await waitFor(() => {
-      expect(fetchNextPageMock).not.toHaveBeenCalled();
-    });
-  });
-
-  it("shows search-results empty state instead of create-session card when search returns no results", async () => {
-    const user = userEvent.setup();
-    // Default beforeEach data has 3 sessions; typing search triggers mock to return empty data
-
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
-
-    await user.type(
-      screen.getByPlaceholderText("Search sessions..."),
-      "nonexistent",
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText("No sessions found")).toBeTruthy();
-    });
-    expect(screen.queryByText("No sessions yet")).toBeNull();
-    expect(screen.queryByText("Click here to start a new session")).toBeNull();
-  });
-
-  it("shows create-session card when there are no sessions and no active search", () => {
-    sessionsData.splice(0, sessionsData.length);
-
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
-
-    expect(screen.getByText("No sessions yet")).toBeTruthy();
-    expect(screen.getByText("Click here to start a new session")).toBeTruthy();
-  });
-
-  it("hands an empty list to a custom session renderer instead of the create-session card", () => {
-    sessionsData.splice(0, sessionsData.length);
-    const renderSessions = vi.fn(() => <p>Custom layout</p>);
-
-    render(
-      <SessionList
-        directories={["/w/a"]}
-        onSelectSession={vi.fn()}
-        renderSessions={renderSessions}
-      />,
-    );
-
-    expect(screen.getByText("Custom layout")).toBeTruthy();
-    expect(screen.queryByText("No sessions yet")).toBeNull();
-    expect(renderSessions).toHaveBeenCalledWith(
-      expect.objectContaining({ sessions: [], searchQuery: "" }),
-    );
-  });
-
-  it("shows loading state instead of create-session card when the first page is empty but more pages are pending", () => {
-    sessionsData.splice(0, sessionsData.length);
-    hasNextPageRef.current = true;
-
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
-
-    expect(screen.getByText("Loading sessions...")).toBeTruthy();
-    expect(screen.queryByText("No sessions yet")).toBeNull();
-    expect(screen.queryByText("Click here to start a new session")).toBeNull();
-  });
-
-  it("auto-fetches next page when all visible sessions are filtered out as child sessions", async () => {
-    sessionsData.splice(
-      0,
-      sessionsData.length,
-      {
-        id: "child1",
-        title: "child session",
-        location: { directory: "/w/a" },
-        parentID: "parent1",
-        time: { updated: Date.now() },
-      },
-      {
-        id: "child2",
-        title: "child session 2",
-        location: { directory: "/w/a" },
-        parentID: "parent2",
-        time: { updated: Date.now() },
-      },
-    );
-    hasNextPageRef.current = true;
-    isFetchingNextPageRef.current = false;
-
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
-
-    await waitFor(() => {
-      expect(fetchNextPageMock).toHaveBeenCalled();
-    });
-  });
-
-  it("auto-fetches next page when filtered sessions underfill the scroll viewport", async () => {
-    sessionsData.splice(
-      0,
-      sessionsData.length,
-      {
-        id: "root1",
-        title: "root session 1",
-        location: { directory: "/w/a" },
-        time: { updated: 4 },
-      },
-      {
-        id: "root2",
-        title: "root session 2",
-        location: { directory: "/w/a" },
-        time: { updated: 3 },
-      },
-      {
-        id: "root3",
-        title: "root session 3",
-        location: { directory: "/w/a" },
-        time: { updated: 2 },
-      },
-      {
-        id: "root4",
-        title: "root session 4",
-        location: { directory: "/w/a" },
-        time: { updated: 1 },
-      },
-      ...Array.from({ length: 21 }, (_, index) => ({
-        id: `child${index}`,
-        title: `child session ${index}`,
-        location: { directory: "/w/a" },
-        parentID: `root${index}`,
-        time: { updated: index },
-      })),
-    );
-    hasNextPageRef.current = true;
-    const scrollHeightDescriptor = Object.getOwnPropertyDescriptor(
-      HTMLElement.prototype,
-      "scrollHeight",
-    );
-    const clientHeightDescriptor = Object.getOwnPropertyDescriptor(
-      HTMLElement.prototype,
-      "clientHeight",
-    );
-    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-      configurable: true,
-      value: 300,
-    });
-    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
-      configurable: true,
-      value: 500,
-    });
-
-    try {
-      render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
-
-      await waitFor(() => {
-        expect(fetchNextPageMock).toHaveBeenCalled();
-      });
-    } finally {
-      if (scrollHeightDescriptor) {
-        Object.defineProperty(
-          HTMLElement.prototype,
-          "scrollHeight",
-          scrollHeightDescriptor,
-        );
-      } else {
-        Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
-      }
-      if (clientHeightDescriptor) {
-        Object.defineProperty(
-          HTMLElement.prototype,
-          "clientHeight",
-          clientHeightDescriptor,
-        );
-      } else {
-        Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
-      }
-    }
-  });
-
-  it("renders pinned session under a Pinned heading and excludes it from Today", () => {
-    const pinnedTime = Date.now();
-    sessionPinsData.push({
-      sessionId: "ses_a",
-      directory: "/w/a",
-      pinnedAt: pinnedTime,
-    });
-    sessionsData.splice(0, sessionsData.length, {
-      id: "ses_a",
-      title: "pinned session",
-      location: { directory: "/w/a" },
-      time: { updated: pinnedTime },
-    });
-
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
-
-    expect(screen.getByText("Pinned")).toBeTruthy();
-    expect(screen.getByText("pinned session")).toBeTruthy();
-    // Pinned sessions are excluded from Today/Older, so Today heading should not appear
-    expect(screen.queryByText("Today")).toBeNull();
-  });
-
-  it("calls togglePinMock with correct args when Pin to top is clicked", async () => {
-    const user = userEvent.setup();
-    sessionsData.splice(0, sessionsData.length, {
-      id: "ses_x",
-      title: "test session",
-      location: { directory: "/w/a" },
-      time: { updated: Date.now() },
-    });
-
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
-
-    const actionsButton = screen.getByRole("button", {
-      name: "Session actions",
-    });
-    await user.click(actionsButton);
-
-    const pinItem = screen.getByText("Pin to top");
-    await user.click(pinItem);
-
-    expect(togglePinMock).toHaveBeenCalledWith({
-      sessionId: "ses_x",
-      directory: "/w/a",
-      pinned: true,
-    });
-  });
-
-  it("shows a retry action and stops automatic pagination while a next-page error is active", async () => {
-    hasNextPageRef.current = true;
-    isFetchNextPageErrorRef.current = true;
-
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
-
-    expect(screen.getByText("Failed to load more sessions.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-
-    const scrollContainer = screen.getByRole("region", { name: "Sessions" });
-    Object.defineProperty(scrollContainer, "scrollHeight", {
-      value: 1000,
-      configurable: true,
-    });
-    Object.defineProperty(scrollContainer, "clientHeight", {
-      value: 500,
-      configurable: true,
-    });
-    Object.defineProperty(scrollContainer, "scrollTop", {
-      value: 300,
-      configurable: true,
-    });
-    fireEvent.scroll(scrollContainer);
-
-    await waitFor(() => {
-      expect(fetchNextPageMock).not.toHaveBeenCalled();
-    });
-  });
-
-  it("retries the next page when the retry action is clicked after an error", async () => {
-    hasNextPageRef.current = true;
-    isFetchNextPageErrorRef.current = true;
-    const user = userEvent.setup();
-
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
-
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-
-    expect(fetchNextPageMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows the retry action instead of the loading state when the first page is empty and the next page failed", () => {
-    sessionsData.splice(0, sessionsData.length);
-    hasNextPageRef.current = true;
-    isFetchNextPageErrorRef.current = true;
-
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
-
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-    expect(screen.queryByText("Loading sessions...")).toBeNull();
-  });
-
-  it("stops automatic pagination after a persistent next-page error and appends older roots on explicit retry with real React Query", async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-
-    const pageOneItems = [
-      ...Array.from({ length: 4 }, (_, index) => ({
-        id: `root${index}`,
-        projectID: "proj_1",
-        title: `root session ${index}`,
-        time: { created: 100 + index, updated: 100 + index },
-        location: { directory: "/w/a" },
-      })),
-      ...Array.from({ length: 21 }, (_, index) => ({
-        id: `child${index}`,
-        projectID: "proj_1",
-        parentID: `root${index}`,
-        title: `child session ${index}`,
-        time: { created: index, updated: index },
-        location: { directory: "/w/a" },
-      })),
-    ];
-
-    let cursorAttempts = 0;
-    let recovered = false;
-    let resolveRecovery: ((response: Response) => void) | undefined;
-    fetchMock.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes("cursor=cursor_next")) {
-        cursorAttempts += 1;
-        if (!recovered) {
-          return Promise.resolve(
-            new Response(JSON.stringify({ error: "persistent failure" }), {
-              status: 500,
-              headers: { "Content-Type": "application/json" },
-            }),
-          );
-        }
-        return new Promise<Response>((resolve) => {
-          resolveRecovery = resolve;
-        });
-      }
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            data: pageOneItems,
-            cursor: { next: "cursor_next" },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-    });
-
-    useRealSessionsHookRef.current = true;
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: 1, retryDelay: 0 },
-        mutations: { retry: false },
-      },
-    });
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-    );
-
-    let unmount: (() => void) | undefined;
-    try {
-      const rendered = render(
-        <SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />,
-        { wrapper },
-      );
-      unmount = rendered.unmount;
-
-      await waitFor(() => {
-        expect(screen.getByText("root session 0")).toBeTruthy();
-      });
-
-      await waitFor(() => {
-        expect(screen.getByText("Failed to load more sessions.")).toBeTruthy();
-      });
-      expect(cursorAttempts).toBe(2);
-
-      const scrollContainer = screen.getByRole("region", { name: "Sessions" });
-      fireEvent.scroll(scrollContainer);
-      fireEvent.scroll(scrollContainer);
-
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(cursorAttempts).toBe(2);
-
-      recovered = true;
-      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-
-      await waitFor(() => {
-        expect(resolveRecovery).toBeDefined();
-      });
-      expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled();
-      expect(screen.getByText("Loading more sessions...")).toBeTruthy();
-      expect(screen.getByText("root session 0")).toBeTruthy();
-      expect(screen.queryByText("child session 0")).toBeNull();
-
-      resolveRecovery?.(
-        new Response(
-          JSON.stringify({
-            data: [
-              {
-                id: "older_root",
-                projectID: "proj_1",
-                title: "older root session",
-                time: { created: 1, updated: 1 },
-                location: { directory: "/w/a" },
-              },
-            ],
-            cursor: {},
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-
-      await waitFor(() => {
-        expect(screen.getByText("older root session")).toBeTruthy();
-      });
-      expect(cursorAttempts).toBe(3);
-      expect(screen.getByText("root session 0")).toBeTruthy();
-      expect(screen.queryByText("child session 0")).toBeNull();
-      expect(screen.queryByText("Failed to load more sessions.")).toBeNull();
-    } finally {
-      unmount?.();
-      queryClient.clear();
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it("filters rows by title immediately and keeps the search input focused", async () => {
-    const user = userEvent.setup();
-    sessionsData.splice(
-      0,
-      sessionsData.length,
-      {
-        id: "ses_alpha",
-        title: "alpha task",
-        location: { directory: "/w/a" },
-        time: { updated: 2 },
-      },
-      {
-        id: "ses_beta",
-        title: "beta task",
-        location: { directory: "/w/a" },
-        time: { updated: 1 },
-      },
-    );
-
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
-
-    const searchInput = screen.getByPlaceholderText("Search sessions...");
-    await user.click(searchInput);
-    await user.type(searchInput, "alpha");
-
-    expect(screen.getByText("alpha task")).toBeTruthy();
-    expect(screen.queryByText("beta task")).toBeNull();
-    expect(searchInput).toHaveFocus();
-  });
-
-  it("keeps the search input rendered while the first page is loading", () => {
-    isLoadingRef.current = true;
-    isPendingRef.current = true;
-
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
-
-    expect(screen.getByPlaceholderText("Search sessions...")).toBeTruthy();
-    expect(screen.getByText("Loading sessions...")).toBeTruthy();
-  });
-
-  it("keeps the search input rendered while the cache is restoring", () => {
-    isPendingRef.current = true;
-
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
-
-    expect(screen.getByPlaceholderText("Search sessions...")).toBeTruthy();
-    expect(screen.getByText("Loading sessions...")).toBeTruthy();
-  });
-
-  it("keeps previous rows and the search input mounted while a new search query is fetching", async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-
-    const initialItems = [
-      {
-        id: "ses_a",
-        projectID: "proj_1",
-        title: "alpha session",
-        time: { created: 1, updated: 1 },
-        location: { directory: "/w/a" },
-      },
-      {
-        id: "ses_b",
-        projectID: "proj_1",
-        title: "beta session",
-        time: { created: 2, updated: 2 },
-        location: { directory: "/w/a" },
-      },
-    ];
-
-    let resolveSearch: ((response: Response) => void) | undefined;
-    fetchMock.mockImplementation((input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes("search=beta")) {
-        return new Promise<Response>((resolve) => {
-          resolveSearch = resolve;
-        });
-      }
-      return Promise.resolve(
-        new Response(JSON.stringify({ data: initialItems, cursor: {} }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
+      expect(fetchFake.lastRequest('PATCH', '/api/opencode/api/session/ses_1')?.body).toEqual({ archived: true })
+      expect(fetchFake.lastRequest('PATCH', '/api/opencode/api/session/ses_2')?.body).toEqual({ archived: true })
+    })
+    expect(await screen.findByRole('button', { name: 'Manage sessions' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Manage sessions' }))
+    expect(screen.getByText('0 selected')).toBeInTheDocument()
+  })
+
+  it('archives a linked-server session through its owning server rather than the local server', async () => {
+    const user = userEvent.setup()
+    const server = createSessionServer({
+      remoteServers: [makeOpenCodeServer({ id: 'srv_remote', name: 'Remote' })],
+      remoteSessions: [session('ses_r', 'remote session', '/w/a')],
+    })
+    const remotePath = '/api/opencode/servers/srv_remote/api/session/ses_r'
+    const { fetchFake } = renderSessionList({
+      server,
+      serverId: 'srv_remote',
+      routes: [{ method: 'PATCH', path: remotePath, respond: () => ({ status: 204 }) }],
+    })
+    await user.click(await screen.findByRole('button', { name: 'Session actions' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Archive' }))
+    await waitFor(() => expect(fetchFake.lastRequest('PATCH', remotePath)?.body).toEqual({ archived: true }))
+    expect(fetchFake.findRequests('PATCH', '/api/opencode/api/session/ses_r')).toHaveLength(0)
+  })
+
+  it('keeps Korean session controls and searches message bodies in the selected directories', async () => {
+    setLocale('ko')
+    const user = userEvent.setup()
+    const onSelectSession = vi.fn()
+    const server = createSessionServer({ sessions: [session('ses_a', '첫 세션', '/w/a')] })
+    const { fetchFake } = renderSessionList({
+      server,
+      onSelectSession,
+      routes: [{
+        method: 'GET',
+        path: '/api/messages/search',
+        respond: () => ({
+          json: {
+            results: [{
+              sessionId: 'ses_body',
+              sessionTitle: '본문 검색 결과',
+              directory: '/w/a',
+              archived: false,
+              messageId: 'msg_body',
+              partId: 'part_body',
+              role: 'user',
+              createdAt: 1,
+              snippet: '배포 확인',
+              highlights: [{ start: 0, end: 2 }],
+            }],
+            hasMore: false,
+            indexing: { complete: true, indexedRowid: 1, maxRowid: 1 },
+          },
         }),
-      );
-    });
+      }],
+    })
+    await screen.findByText('첫 세션')
+    expect(screen.getByRole('button', { name: '세션 관리' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: '보관됨' })).toBeInTheDocument()
+    await user.type(screen.getByPlaceholderText('세션 검색…'), '배포')
+    await user.click(await screen.findByRole('button', { name: /본문 검색 결과/ }))
 
-    useRealSessionsHookRef.current = true;
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-        mutations: { retry: false },
-      },
-    });
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-    );
+    expect(onSelectSession).toHaveBeenCalledExactlyOnceWith('ses_body')
+    const request = fetchFake.lastRequest('GET', '/api/messages/search')
+    expect(request?.searchParams.get('q')).toBe('배포')
+    expect(request?.searchParams.getAll('directories')).toEqual(['/w/a'])
+    expect(request?.searchParams.get('serverId')).toBe('local')
+  })
 
-    try {
-      render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />, {
-        wrapper,
-      });
+  it('selects duplicate session IDs independently by directory', async () => {
+    const user = userEvent.setup()
+    const server = createSessionServer({
+      sessions: ['/w/a', '/w/b', '/w/c'].map((directory) => session('ses_same', 'duplicate', directory)),
+    })
+    const { fetchFake } = renderSessionList({ server, directories: ['/w/a', '/w/b', '/w/c'] })
 
-      await waitFor(() => {
-        expect(screen.getByText("beta session")).toBeTruthy();
-      });
+    await user.click(screen.getByRole('button', { name: 'Manage sessions' }))
+    await user.click(screen.getByRole('button', { name: 'Select All' }))
 
-      await userEvent
-        .setup()
-        .type(screen.getByPlaceholderText("Search sessions..."), "beta");
+    expect(screen.getByText('3 selected')).toBeInTheDocument()
 
-      await waitFor(() => {
-        expect(resolveSearch).toBeDefined();
-      });
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+    const dialog = screen.getByRole('dialog', { name: 'Delete Sessions' })
+    expect(screen.getByText('3')).toBeInTheDocument()
 
-      expect(screen.getByText("beta session")).toBeTruthy();
-      expect(screen.getByPlaceholderText("Search sessions...")).toBeTruthy();
-      expect(screen.queryByText("Loading sessions...")).toBeNull();
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
-      resolveSearch?.(
-        new Response(
-          JSON.stringify({
-            data: [
-              {
-                id: "ses_b",
-                projectID: "proj_1",
-                title: "beta session",
-                time: { created: 2, updated: 2 },
-                location: { directory: "/w/a" },
-              },
-            ],
-            cursor: {},
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
+    await waitFor(() =>
+      expect(fetchFake.findRequests('DELETE', '/api/opencode/api/session/ses_same')).toHaveLength(3),
+    )
+  })
 
-      await waitFor(() => {
-        expect(screen.queryByText("alpha session")).toBeNull();
-      });
-      expect(screen.getByText("beta session")).toBeTruthy();
-    } finally {
-      queryClient.clear();
-      vi.unstubAllGlobals();
-    }
-  });
+  it('deduplicates repeated session records from the same workspace directory', async () => {
+    const user = userEvent.setup()
+    const server = createSessionServer({
+      sessions: [
+        session('ses_same', 'duplicate', '/w/a'),
+        session('ses_same', 'duplicate', '/w/a'),
+        session('ses_same', 'duplicate', '/w/a'),
+      ],
+    })
+    const { fetchFake } = renderSessionList({ server, directories: ['/w/a', '/w/a', '/w/a'] })
 
-  it("shows the searching state while a search is pending and the empty state once it settles", async () => {
-    const user = userEvent.setup();
-    sessionsData.splice(0, sessionsData.length, {
-      id: "ses_a",
-      title: "alpha task",
-      location: { directory: "/w/a" },
-      time: { updated: 1 },
-    });
+    expect(await screen.findAllByText('duplicate')).toHaveLength(1)
 
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: 'Manage sessions' }))
+    await user.click(screen.getByRole('button', { name: 'Select All' }))
 
-    await user.type(screen.getByPlaceholderText("Search sessions..."), "zzz");
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
 
-    expect(screen.getByText("Searching sessions...")).toBeTruthy();
-    expect(screen.queryByText("No sessions found")).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+    await user.click(
+      within(screen.getByRole('dialog', { name: 'Delete Session' })).getByRole('button', { name: 'Delete' }),
+    )
+
+    await waitFor(() =>
+      expect(fetchFake.findRequests('DELETE', '/api/opencode/api/session/ses_same')).toHaveLength(1),
+    )
+  })
+
+  it('creates sessions in the explicit create directory and opens the new session', async () => {
+    const user = userEvent.setup()
+    const server = createSessionServer()
+    const onSelectSession = vi.fn()
+    renderSessionList({ server, directories: ['/w/a', '/w/b'], createDirectory: '/w/b', onSelectSession })
+
+    await user.click(await screen.findByText('No sessions yet'))
+
+    await waitFor(() => expect(onSelectSession).toHaveBeenCalledWith('ses_new'))
+    expect(server.createdDirectories()).toEqual(['/w/b'])
+  })
+
+  it('passes the search query and page limit to the sessions request', async () => {
+    const user = userEvent.setup()
+    const server = createSessionServer({ sessions: [session('ses_a', 'alpha', '/w/a')] })
+    renderSessionList({ server })
+
+    await user.type(screen.getByPlaceholderText('Search sessions...'), 'deploy')
 
     await waitFor(() => {
-      expect(screen.getByText("No sessions found")).toBeTruthy();
-    });
-    expect(screen.queryByText("Searching sessions...")).toBeNull();
-  });
+      const request = server.sessionRequests().at(-1)
+      expect(request?.searchParams.get('search')).toBe('deploy')
+      expect(request?.searchParams.get('limit')).toBe('25')
+    })
+  })
 
-  it("does not paginate while placeholder data is shown", async () => {
-    const user = userEvent.setup();
-    isPlaceholderDataRef.current = true;
-    hasNextPageRef.current = true;
-    sessionsData.splice(0, sessionsData.length, {
-      id: "ses_a",
-      title: "alpha task",
-      location: { directory: "/w/a" },
-      time: { updated: 1 },
-    });
+  it('loads the next page when the list is near the bottom and more pages exist', async () => {
+    const server = createSessionServer({
+      sessions: Array.from({ length: 30 }, (_, index) =>
+        session(`ses_${index}`, `session ${index}`, '/w/a', 1000 - index),
+      ),
+    })
+    renderSessionList({ server })
 
-    render(<SessionList directories={["/w/a"]} onSelectSession={vi.fn()} />);
+    await waitFor(() => expect(cursorRequests(server)).toHaveLength(1))
 
-    const scrollContainer = screen.getByRole("region", { name: "Sessions" });
-    Object.defineProperty(scrollContainer, "scrollHeight", {
-      value: 1000,
-      configurable: true,
-    });
-    Object.defineProperty(scrollContainer, "clientHeight", {
-      value: 500,
-      configurable: true,
-    });
-    Object.defineProperty(scrollContainer, "scrollTop", {
-      value: 300,
-      configurable: true,
-    });
+    setScrollMetrics(screen.getByRole('region', { name: 'Sessions' }), 1000, 500, 300)
 
-    await user.type(screen.getByPlaceholderText("Search sessions..."), "zzz");
-    fireEvent.scroll(scrollContainer);
+    expect(await screen.findByText('session 29')).toBeInTheDocument()
+  })
 
-    expect(screen.getByText("Searching sessions...")).toBeTruthy();
+  it('shows the loading-more state while a next page is in flight and does not request it twice', async () => {
+    const nextPage = deferred()
+    const server = createSessionServer({
+      sessions: Array.from({ length: 30 }, (_, index) =>
+        session(`ses_${index}`, `session ${index}`, '/w/a', 1000 - index),
+      ),
+      sessionPage: ({ page, sessions, limit }) => {
+        if (page === 0) return firstPage(limit)({ sessions })
+        return nextPage.promise
+      },
+    })
+    renderSessionList({ server })
 
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(fetchNextPageMock).not.toHaveBeenCalled();
-  });
-});
+    expect(await screen.findByText('Loading more sessions...')).toBeInTheDocument()
+
+    setScrollMetrics(screen.getByRole('region', { name: 'Sessions' }), 1000, 500, 300)
+
+    expect(cursorRequests(server)).toHaveLength(1)
+  })
+
+  it('shows search-results empty state instead of the create-session card when search returns no results', async () => {
+    const user = userEvent.setup()
+    const server = createSessionServer({ sessions: [session('ses_a', 'alpha', '/w/a')] })
+    renderSessionList({ server })
+
+    await user.type(screen.getByPlaceholderText('Search sessions...'), 'nonexistent')
+
+    expect(await screen.findByText('No sessions found')).toBeInTheDocument()
+    expect(screen.queryByText('No sessions yet')).not.toBeInTheDocument()
+    expect(screen.queryByText('Click here to start a new session')).not.toBeInTheDocument()
+  })
+
+  it('shows the create-session card when there are no sessions and no active search', async () => {
+    renderSessionList({ server: createSessionServer() })
+
+    await waitFor(() => expect(screen.getByText('No sessions yet')).toBeInTheDocument())
+    expect(screen.getByText('Click here to start a new session')).toBeInTheDocument()
+  })
+
+  it('hands an empty list to a custom session renderer instead of the create-session card', async () => {
+    const renderSessions = vi.fn(() => <p>Custom layout</p>)
+    renderSessionList({ server: createSessionServer(), renderSessions })
+
+    expect(await screen.findByText('Custom layout')).toBeInTheDocument()
+    expect(screen.queryByText('No sessions yet')).toBeNull()
+    expect(renderSessions).toHaveBeenCalledWith(
+      expect.objectContaining({ sessions: [], searchQuery: '' }),
+    )
+  })
+
+  it('shows the loading state instead of the create-session card while the first page is empty but more pages are pending', async () => {
+    const server = createSessionServer({
+      sessionPage: ({ page }) =>
+        page === 0
+          ? { json: { data: [], cursor: { next: '25' } } }
+          : { json: { data: [], cursor: {} } },
+    })
+    renderSessionList({ server })
+
+    expect(await screen.findByText('Loading sessions...')).toBeInTheDocument()
+    expect(screen.queryByText('No sessions yet')).toBeNull()
+  })
+
+  it('shows the retry action instead of the loading state when the first page is empty and the next page failed', async () => {
+    const server = createSessionServer({
+      sessionPage: ({ page }) =>
+        page === 0
+          ? { json: { data: [], cursor: { next: '25' } } }
+          : { status: 500, json: { error: 'boom' } },
+    })
+    renderSessionList({ server })
+
+    expect(await screen.findByText('Failed to load sessions.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(screen.queryByText('Loading sessions...')).toBeNull()
+  })
+
+  it('auto-fetches the next page when all visible sessions are filtered out as child sessions', async () => {
+    const server = createSessionServer({
+      sessionPage: ({ page }) =>
+        page === 0
+          ? {
+              json: {
+                data: [
+                  session('child1', 'child session', '/w/a', 2, 'parent1'),
+                  session('child2', 'child session 2', '/w/a', 1, 'parent2'),
+                ],
+                cursor: { next: '25' },
+              },
+            }
+          : { json: { data: [], cursor: {} } },
+    })
+    renderSessionList({ server })
+
+    await waitFor(() => expect(cursorRequests(server)).toHaveLength(1))
+  })
+
+  it('auto-fetches the next page when filtered sessions underfill the scroll viewport', async () => {
+    const server = createSessionServer({
+      sessions: [
+        session('root1', 'root session 1', '/w/a', 5),
+        session('root2', 'root session 2', '/w/a', 4),
+        session('root3', 'root session 3', '/w/a', 3),
+        session('root4', 'root session 4', '/w/a', 2),
+        session('root5', 'root session 5', '/w/a', 1),
+        ...Array.from({ length: 21 }, (_, index) =>
+          session(`child${index}`, `child session ${index}`, '/w/a', index, `root${index}`),
+        ),
+      ],
+    })
+    installElementScrollMetrics({ scrollHeight: 300, clientHeight: 500 })
+    renderSessionList({ server })
+
+    await waitFor(() => expect(screen.getByText('root session 1')).toBeInTheDocument())
+    setScrollMetrics(screen.getByRole('region', { name: 'Sessions' }), 300, 500, 0)
+    await waitFor(() => expect(cursorRequests(server)).toHaveLength(1))
+  })
+
+  it('renders a pinned session under a Pinned heading and excludes it from Today', async () => {
+    const pinnedAt = Date.now()
+    const server = createSessionServer({
+      sessions: [session('ses_a', 'pinned session', '/w/a', pinnedAt)],
+      pins: [{ sessionId: 'ses_a', directory: '/w/a', serverId: 'local', pinnedAt }],
+    })
+    renderSessionList({ server })
+
+    expect(await screen.findByText('Pinned')).toBeInTheDocument()
+    expect(screen.getByText('pinned session')).toBeInTheDocument()
+    expect(screen.queryByText('Today')).toBeNull()
+  })
+
+  it('pins a session from the row action', async () => {
+    const user = userEvent.setup()
+    const server = createSessionServer({ sessions: [session('ses_x', 'test session', '/w/a')] })
+    const { fetchFake } = renderSessionList({ server })
+
+    await user.click(await screen.findByRole('button', { name: 'Session actions' }))
+    await user.click(screen.getByText('Pin to top'))
+
+    await waitFor(() =>
+      expect(fetchFake.lastRequest('PUT', '/api/session-pins')?.body).toEqual({
+        sessionId: 'ses_x',
+        directory: '/w/a',
+        serverId: 'local',
+        pinned: true,
+      }),
+    )
+  })
+
+  it('scopes pins to the active OpenCode server', async () => {
+    const user = userEvent.setup()
+    const pinnedAt = Date.now()
+    const server = createSessionServer({
+      remoteServers: [makeOpenCodeServer({ id: 'srv_remote', name: 'Remote' })],
+      remoteSessions: [session('ses_r', 'remote session', '/w/a', pinnedAt)],
+      pins: [{ sessionId: 'ses_r', directory: '/w/a', serverId: 'local', pinnedAt }],
+    })
+    const { fetchFake } = renderSessionList({ server, serverId: 'srv_remote' })
+
+    expect(await screen.findByText('remote session')).toBeInTheDocument()
+    await waitFor(() => expect(fetchFake.findRequests('GET', '/api/session-pins')).toHaveLength(1))
+    expect(screen.queryByText('Pinned')).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Session actions' }))
+    await user.click(screen.getByText('Pin to top'))
+
+    await waitFor(() =>
+      expect(fetchFake.lastRequest('PUT', '/api/session-pins')?.body).toEqual({
+        sessionId: 'ses_r',
+        directory: '/w/a',
+        serverId: 'srv_remote',
+        pinned: true,
+      }),
+    )
+  })
+
+  it('stops automatic pagination after a next-page failure and appends older roots on explicit retry', async () => {
+    const user = userEvent.setup()
+    const retry = deferred()
+    let cursorAttempts = 0
+    const server = createSessionServer({
+      sessions: [
+        ...Array.from({ length: 4 }, (_, index) =>
+          session(`root${index}`, `root session ${index}`, '/w/a', 100 - index),
+        ),
+        ...Array.from({ length: 21 }, (_, index) =>
+          session(`child${index}`, `child session ${index}`, '/w/a', 50 - index, `root${index}`),
+        ),
+      ],
+      sessionPage: ({ page, sessions, limit }) => {
+        if (page === 0) return firstPage(limit)({ sessions })
+        cursorAttempts += 1
+        return cursorAttempts === 1
+          ? { status: 500, json: { error: 'persistent failure' } }
+          : retry.promise
+      },
+    })
+    renderSessionList({ server })
+
+    await waitFor(() => expect(screen.getByText('Failed to load more sessions.')).toBeInTheDocument())
+    expect(cursorRequests(server)).toHaveLength(1)
+    expect(screen.queryByText('child session 0')).toBeNull()
+
+    const scrollContainer = screen.getByRole('region', { name: 'Sessions' })
+    setScrollMetrics(scrollContainer, 1000, 500, 300)
+    setScrollMetrics(scrollContainer, 1000, 500, 300)
+
+    expect(cursorRequests(server)).toHaveLength(1)
+
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+
+    await waitFor(() => expect(cursorRequests(server)).toHaveLength(2))
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled()
+    expect(screen.getByText('Loading more sessions...')).toBeInTheDocument()
+    expect(screen.getByText('root session 0')).toBeInTheDocument()
+
+    retry.resolve({
+      json: { data: [session('older_root', 'older root session', '/w/a', 1)], cursor: {} },
+    })
+
+    expect(await screen.findByText('older root session')).toBeInTheDocument()
+    expect(screen.getByText('root session 0')).toBeInTheDocument()
+    expect(screen.queryByText('Failed to load more sessions.')).toBeNull()
+  })
+
+  it('filters rows by title immediately and keeps the search input focused', async () => {
+    const user = userEvent.setup()
+    const server = createSessionServer({
+      sessions: [session('ses_alpha', 'alpha task', '/w/a', 2), session('ses_beta', 'beta task', '/w/a', 1)],
+    })
+    renderSessionList({ server })
+
+    const searchInput = screen.getByPlaceholderText('Search sessions...')
+    await user.click(searchInput)
+    await user.type(searchInput, 'alpha')
+
+    expect(screen.getByText('alpha task')).toBeInTheDocument()
+    expect(screen.queryByText('beta task')).toBeNull()
+    expect(searchInput).toHaveFocus()
+  })
+
+  it('keeps the search input rendered while the first page is loading', async () => {
+    const firstPageRequest = deferred()
+    const server = createSessionServer({
+      sessionPage: () => firstPageRequest.promise,
+    })
+    renderSessionList({ server })
+
+    expect(screen.getByPlaceholderText('Search sessions...')).toBeInTheDocument()
+    expect(await screen.findByText('Loading sessions...')).toBeInTheDocument()
+  })
+
+  it('keeps the search input rendered while the cache is restoring without fetching sessions', () => {
+    const server = createSessionServer()
+    renderSessionList({ server, restoring: true })
+
+    expect(screen.getByPlaceholderText('Search sessions...')).toBeInTheDocument()
+    expect(screen.getByText('Loading sessions...')).toBeInTheDocument()
+    expect(screen.queryByText('No sessions yet')).not.toBeInTheDocument()
+    expect(server.sessionRequests()).toHaveLength(0)
+  })
+
+  it('keeps previous rows and the search input mounted while a new search query is fetching', async () => {
+    const user = userEvent.setup()
+    const searchPage = deferred()
+    const server = createSessionServer({
+      sessions: [session('ses_a', 'alpha session', '/w/a', 2), session('ses_b', 'beta session', '/w/a', 1)],
+      sessionPage: ({ request }) =>
+        request.searchParams.get('search') === 'beta' ? searchPage.promise : undefined,
+    })
+    renderSessionList({ server })
+
+    expect(await screen.findByText('beta session')).toBeInTheDocument()
+
+    await user.type(screen.getByPlaceholderText('Search sessions...'), 'beta')
+
+    expect(screen.getByText('beta session')).toBeInTheDocument()
+    expect(screen.getByPlaceholderText('Search sessions...')).toBeInTheDocument()
+    expect(screen.queryByText('Loading sessions...')).toBeNull()
+
+    searchPage.resolve({ json: { data: [session('ses_b', 'beta session', '/w/a', 1)], cursor: {} } })
+
+    await waitFor(() => expect(screen.queryByText('alpha session')).toBeNull())
+    expect(screen.getByText('beta session')).toBeInTheDocument()
+  })
+
+  it('shows the searching state while a search is pending and the empty state once it settles', async () => {
+    const user = userEvent.setup()
+    const server = createSessionServer({ sessions: [session('ses_a', 'alpha task', '/w/a', 1)] })
+    renderSessionList({ server })
+
+    await user.type(screen.getByPlaceholderText('Search sessions...'), 'zzz')
+
+    expect(screen.getByText('Searching sessions...')).toBeInTheDocument()
+    expect(screen.queryByText('No sessions found')).toBeNull()
+
+    expect(await screen.findByText('No sessions found')).toBeInTheDocument()
+    expect(screen.queryByText('Searching sessions...')).toBeNull()
+  })
+
+  it('does not paginate while placeholder data is shown for a pending search', async () => {
+    const user = userEvent.setup()
+    const searchPage = deferred()
+    const server = createSessionServer({
+      sessions: Array.from({ length: 30 }, (_, index) =>
+        session(`ses_${index}`, `session ${index}`, '/w/a', 1000 - index),
+      ),
+      sessionPage: ({ request }) =>
+        request.searchParams.get('search') === 'zzz' ? searchPage.promise : undefined,
+    })
+    renderSessionList({ server })
+
+    await waitFor(() => expect(screen.getByText('session 0')).toBeInTheDocument())
+    await waitFor(() => expect(cursorRequests(server)).toHaveLength(1))
+
+    await user.type(screen.getByPlaceholderText('Search sessions...'), 'zzz')
+    fireEvent.scroll(screen.getByRole('region', { name: 'Sessions' }))
+
+    await waitFor(() => expect(screen.getByText('Searching sessions...')).toBeInTheDocument())
+    expect(cursorRequests(server)).toHaveLength(1)
+  })
+})

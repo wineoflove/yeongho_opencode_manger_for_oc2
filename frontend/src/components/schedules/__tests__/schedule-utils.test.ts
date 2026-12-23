@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { formatRunDuration, formatIntervalLabel, matchesScheduleJobSearch } from '@/components/schedules/schedule-utils'
+import { formatRunDuration, formatIntervalLabel, formatScheduleInbox, formatCronHumanText, matchesScheduleJobSearch } from '@/components/schedules/schedule-utils'
 import { getLocale, setLocale } from '@/i18n/locale'
-import { formatCronHumanText } from '@/components/schedules/schedule-utils'
 import type { ScheduleJob } from '@opencode-manager/shared/types'
+import { makeScheduleJob } from '@/test/fixtures/api'
 
 describe('formatRunDuration', () => {
   it('uses Korean cron descriptions and preserves invalid-expression handling', () => {
@@ -46,12 +46,18 @@ describe('formatRunDuration', () => {
   })
 })
 
+describe('formatScheduleInbox', () => {
+  it('labels every run versus failures only', () => {
+    expect(formatScheduleInbox(true)).toBe('Every run')
+    expect(formatScheduleInbox(false)).toBe('Failures only')
+  })
+})
+
 describe('matchesScheduleJobSearch', () => {
-  const job = {
-    name: 'Docs drift review',
-    description: 'Check README drift',
+  const job: ScheduleJob & { repoName: string } = {
+    ...makeScheduleJob({ name: 'Docs drift review', description: 'Check README drift', repoId: 3 }),
     repoName: 'vllm',
-  } as ScheduleJob & { repoName: string }
+  }
 
   it('matches name, description, and repo case-insensitively', () => {
     expect(matchesScheduleJobSearch(job, 'DRIFT')).toBe(true)

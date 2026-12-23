@@ -1,19 +1,23 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
-import { Database } from 'bun:sqlite'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs'
-import os from 'os'
-import path from 'path'
-import { allMigrations } from '../../src/db/migrations'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { z } from 'zod'
+import type { OpenCodeApi } from '@opencode-manager/shared/opencode'
 import { getOrCreateInternalToken } from '../../src/services/internal-token'
-import { migrate } from '../../src/db/migration-runner'
-import type { OpenCodeClient } from '../../src/services/opencode/client'
 import { createInternalTestApp } from '../helpers/internal-test-app'
+import { createStubOpenCodeClient, sessionInfo } from '../helpers/stub-opencode-client'
+import { createTestDatabase } from '../helpers/test-database'
+import { readJson } from '../helpers/read-json'
 
 const SESSION_ID = 'ses_artifact_resolve'
 
+const ArtifactPathSchema = z.object({ path: z.string() })
+const ErrorResponseSchema = z.object({ error: z.string() })
+
 describe('internal/session-artifacts routes', () => {
-  let db: Database
+  let db: ReturnType<typeof createTestDatabase>
   let app: Hono
   let token: string
   let root: string
@@ -22,9 +26,26 @@ describe('internal/session-artifacts routes', () => {
   let previousWorkspacePath: string | undefined
   const outsideError = () =>
     `Artifact path must be inside the session directory ${sessionDirectory} or the shared directory ${sharedDirectory}`
+  let getSession: ReturnType<typeof vi.fn<OpenCodeApi['session']['get']>>
+
+  function resolve(body: { path?: string }) {
+    return app.request(`/api/internal/session-artifacts/${SESSION_ID}/resolve`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  }
+
+  function appWithSessionDirectory(directory: string): Hono {
+    getSession.mockImplementation(async () => sessionInfo({
+      id: SESSION_ID,
+      location: { directory },
+    }))
+    return app
+  }
 
   beforeEach(() => {
-    root = mkdtempSync(path.join(os.tmpdir(), 'ocm-internal-artifacts-'))
+    root = mkdtempSync(path.join(tmpdir(), 'ocm-internal-artifacts-'))
     sessionDirectory = path.join(root, 'session')
     mkdirSync(sessionDirectory, { recursive: true })
     sharedDirectory = path.join(root, '.opencode')
@@ -32,31 +53,24 @@ describe('internal/session-artifacts routes', () => {
     previousWorkspacePath = process.env.WORKSPACE_PATH
     process.env.WORKSPACE_PATH = root
 
-    db = new Database(':memory:')
-    migrate(db, allMigrations)
-
-    const client = {
-      api: { session: { get: vi.fn(async () => ({ location: { directory: sessionDirectory } })) } },
-    } as unknown as OpenCodeClient
-
+    db = createTestDatabase()
+    getSession = vi.fn<OpenCodeApi['session']['get']>(async () => sessionInfo({
+      id: SESSION_ID,
+      location: { directory: sessionDirectory },
+    }))
     app = new Hono()
-    app.route('/api/internal', createInternalTestApp(db, { openCodeClient: client }))
+    app.route('/api/internal', createInternalTestApp(db, {
+      openCodeClient: createStubOpenCodeClient({ api: { session: { get: getSession } } }),
+    }))
     token = getOrCreateInternalToken(db)
   })
 
   afterEach(() => {
     if (previousWorkspacePath === undefined) delete process.env.WORKSPACE_PATH
     else process.env.WORKSPACE_PATH = previousWorkspacePath
+    db.close()
     rmSync(root, { recursive: true, force: true })
   })
-
-  function resolve(body: unknown, headers: Record<string, string> = {}) {
-    return app.request(`/api/internal/session-artifacts/${SESSION_ID}/resolve`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...headers },
-      body: JSON.stringify(body),
-    })
-  }
 
   it('returns 401 without a bearer token', async () => {
     const res = await app.request(`/api/internal/session-artifacts/${SESSION_ID}/resolve`, { method: 'POST' })
@@ -70,9 +84,10 @@ describe('internal/session-artifacts routes', () => {
     writeFileSync(filePath, '<h1>Report</h1>')
 
     const res = await resolve({ path: 'reports/report.html' })
+    const body = await readJson(res, ArtifactPathSchema)
 
     expect(res.status).toBe(200)
-    await expect(res.json()).resolves.toEqual({ path: filePath })
+    expect(body).toEqual({ path: filePath })
   })
 
   it('resolves an absolute path inside the session directory', async () => {
@@ -80,9 +95,10 @@ describe('internal/session-artifacts routes', () => {
     writeFileSync(filePath, '<h1>Report</h1>')
 
     const res = await resolve({ path: filePath })
+    const body = await readJson(res, ArtifactPathSchema)
 
     expect(res.status).toBe(200)
-    await expect(res.json()).resolves.toEqual({ path: filePath })
+    expect(body).toEqual({ path: filePath })
   })
 
   it('keeps the symlinked session directory prefix in the returned path', async () => {
@@ -93,21 +109,13 @@ describe('internal/session-artifacts routes', () => {
     const linkedRoot = path.join(root, 'linked')
     symlinkSync(realRoot, linkedRoot, 'dir')
     const linkedSessionDirectory = path.join(linkedRoot, 'session')
+    appWithSessionDirectory(linkedSessionDirectory)
 
-    const client = {
-      api: { session: { get: vi.fn(async () => ({ location: { directory: linkedSessionDirectory } })) } },
-    } as unknown as OpenCodeClient
-    const linkedApp = new Hono()
-    linkedApp.route('/api/internal', createInternalTestApp(db, { openCodeClient: client }))
-
-    const res = await linkedApp.request(`/api/internal/session-artifacts/${SESSION_ID}/resolve`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ path: 'report.html' }),
-    })
+    const res = await resolve({ path: 'report.html' })
+    const body = await readJson(res, ArtifactPathSchema)
 
     expect(res.status).toBe(200)
-    await expect(res.json()).resolves.toEqual({ path: path.join(linkedSessionDirectory, 'report.html') })
+    expect(body).toEqual({ path: path.join(linkedSessionDirectory, 'report.html') })
   })
 
   it('rejects a symlink that escapes the session directory', async () => {
@@ -116,9 +124,10 @@ describe('internal/session-artifacts routes', () => {
     symlinkSync(outside, path.join(sessionDirectory, 'link.html'))
 
     const res = await resolve({ path: 'link.html' })
+    const body = await readJson(res, ErrorResponseSchema)
 
     expect(res.status).toBe(400)
-    await expect(res.json()).resolves.toEqual({ error: outsideError() })
+    expect(body).toEqual({ error: outsideError() })
   })
 
   it('resolves an absolute path inside the workspace .opencode directory', async () => {
@@ -128,7 +137,7 @@ describe('internal/session-artifacts routes', () => {
     const res = await resolve({ path: filePath })
 
     expect(res.status).toBe(200)
-    await expect(res.json()).resolves.toEqual({ path: filePath })
+    await expect(readJson(res, ArtifactPathSchema)).resolves.toEqual({ path: filePath })
   })
 
   it('resolves a relative path that reaches the workspace .opencode directory', async () => {
@@ -138,7 +147,7 @@ describe('internal/session-artifacts routes', () => {
     const res = await resolve({ path: '../.opencode/tmp/opencode/video.html' })
 
     expect(res.status).toBe(200)
-    await expect(res.json()).resolves.toEqual({ path: filePath })
+    await expect(readJson(res, ArtifactPathSchema)).resolves.toEqual({ path: filePath })
   })
 
   it('rejects a symlink in the .opencode directory that escapes it', async () => {
@@ -150,7 +159,7 @@ describe('internal/session-artifacts routes', () => {
     const res = await resolve({ path: link })
 
     expect(res.status).toBe(400)
-    await expect(res.json()).resolves.toEqual({ error: outsideError() })
+    await expect(readJson(res, ErrorResponseSchema)).resolves.toEqual({ error: outsideError() })
   })
 
   it('rejects a workspace file outside both the session and .opencode directories', async () => {
@@ -162,7 +171,7 @@ describe('internal/session-artifacts routes', () => {
     const res = await resolve({ path: filePath })
 
     expect(res.status).toBe(400)
-    await expect(res.json()).resolves.toEqual({ error: outsideError() })
+    await expect(readJson(res, ErrorResponseSchema)).resolves.toEqual({ error: outsideError() })
   })
 
   it('returns 400 for a non-HTML file in the .opencode directory', async () => {
@@ -172,32 +181,35 @@ describe('internal/session-artifacts routes', () => {
     const res = await resolve({ path: filePath })
 
     expect(res.status).toBe(400)
-    await expect(res.json()).resolves.toEqual({ error: 'Artifact must be an .html file' })
+    await expect(readJson(res, ErrorResponseSchema)).resolves.toEqual({ error: 'Artifact must be an .html file' })
   })
 
   it('returns 404 when the file does not exist', async () => {
     const res = await resolve({ path: 'missing.html' })
+    const body = await readJson(res, ErrorResponseSchema)
 
     expect(res.status).toBe(404)
-    await expect(res.json()).resolves.toEqual({ error: 'Artifact file not found: missing.html' })
+    expect(body).toEqual({ error: 'Artifact file not found: missing.html' })
   })
 
   it('returns 400 when the path escapes the session directory', async () => {
     writeFileSync(path.join(root, 'x.html'), '<h1>Outside</h1>')
 
     const res = await resolve({ path: '../x.html' })
+    const body = await readJson(res, ErrorResponseSchema)
 
     expect(res.status).toBe(400)
-    await expect(res.json()).resolves.toEqual({ error: outsideError() })
+    expect(body).toEqual({ error: outsideError() })
   })
 
   it('returns 400 when the file is not an .html file', async () => {
     writeFileSync(path.join(sessionDirectory, 'notes.txt'), 'hello')
 
     const res = await resolve({ path: 'notes.txt' })
+    const body = await readJson(res, ErrorResponseSchema)
 
     expect(res.status).toBe(400)
-    await expect(res.json()).resolves.toEqual({ error: 'Artifact must be an .html file' })
+    expect(body).toEqual({ error: 'Artifact must be an .html file' })
   })
 
   it('returns 400 when the body is invalid', async () => {

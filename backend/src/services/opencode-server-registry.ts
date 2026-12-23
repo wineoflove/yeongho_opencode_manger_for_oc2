@@ -6,16 +6,9 @@ import {
   TestOpenCodeServerRequestSchema,
   UpdateOpenCodeServerRequestSchema,
   type OpenCodeServer,
-  type OpenCodeServerPairing,
   type OpenCodeServerTestResult,
 } from '@opencode-manager/shared/schemas'
-import {
-  buildOpenCodeBasicAuth,
-  createOpenCodePairingNonce,
-  createOpenCodePairingProof,
-  decryptOpenCodePairingCredentials,
-  isSupportedOpenCodeVersion,
-} from '@opencode-manager/shared/opencode'
+import { buildOpenCodeBasicAuth, isSupportedOpenCodeVersion } from '@opencode-manager/shared/opencode'
 import { haveSameUrlOrigin, trimUrlTrailingSlashes } from '@opencode-manager/shared/utils'
 import {
   deleteOpenCodeServer,
@@ -30,12 +23,48 @@ import { ServiceError } from '../utils/service-error'
 import { FetchOpenCodeClient, type OpenCodeClient } from './opencode/client'
 
 const PAIRING_TIMEOUT_MS = 10_000
+const PREFERRED_URL_PROBE_TIMEOUT_MS = 2_000
 const TEST_TIMEOUT_MS = 5_000
+const TOKEN_RENEWAL_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+const PAIRING_TOKEN_PATTERN = /^(\d+)\.([A-Za-z0-9_-]+)$/
 
-const PairingEncryptedPayloadSchema = z.object({
-  iv: z.string().min(1),
-  ciphertext: z.string().min(1),
+const ConnectPairingPayloadSchema = z.object({
+  token: z.string().min(1),
 })
+
+const PairCodePayloadSchema = z.object({
+  code: z.string().min(1).max(256),
+})
+
+interface PairingRedemption {
+  password: string
+  baseUrl: string
+}
+
+interface PairingRedemptionAttempt {
+  token: string | null
+  status: number | null
+}
+
+interface PairingRedemptionWinner {
+  token: string
+  baseUrl: string
+}
+
+function pairingTokenExpiryMs(token: string): number | null {
+  const match = PAIRING_TOKEN_PATTERN.exec(token)
+  if (!match) return null
+  return Number(match[1]) * 1000
+}
+
+function buildPairingCandidateUrls(baseUrl: string, candidateUrls: string[]): string[] {
+  const urls = [trimUrlTrailingSlashes(baseUrl)]
+  for (const candidate of candidateUrls) {
+    const normalized = trimUrlTrailingSlashes(candidate)
+    if (!urls.includes(normalized)) urls.push(normalized)
+  }
+  return urls
+}
 
 type CreateServerInput = z.output<typeof CreateOpenCodeServerRequestSchema>
 type UpdateServerInput = z.output<typeof UpdateOpenCodeServerRequestSchema>
@@ -79,7 +108,6 @@ export class OpenCodeServerPairingError extends OpenCodeServerError {
   }
 }
 
-/** Raised when a server address change would reuse stored credentials on a different origin. */
 export class OpenCodeServerCredentialsRequiredError extends OpenCodeServerError {
   constructor() {
     super('Changing the server address requires re-entering the password or pairing again', 400)
@@ -94,6 +122,8 @@ function reusesStoredPasswordOnNewOrigin(server: OpenCodeServer, request: Update
   if (request.password !== undefined) return false
   return !haveSameUrlOrigin(server.baseUrl, request.baseUrl)
 }
+
+const serverVersionBodySchema = z.object({ version: z.string().optional() })
 
 export class OpenCodeServerRegistry {
   private readonly clients = new Map<string, OpenCodeClient>()
@@ -114,12 +144,18 @@ export class OpenCodeServerRegistry {
   }
 
   async create(request: CreateServerInput): Promise<OpenCodeServer> {
-    const pairing = request.pairing ? await this.redeemPairing(request.pairing) : null
+    const pairing = request.pairing
+      ? await this.redeemPairing(
+          request.pairing.connectCode,
+          buildPairingCandidateUrls(request.baseUrl, request.pairing.candidateUrls ?? []),
+          request.username,
+        )
+      : null
 
     const server = insertOpenCodeServer(this.db, {
       name: request.name,
-      baseUrl: request.baseUrl,
-      username: pairing?.username ?? request.username,
+      baseUrl: pairing?.baseUrl ?? request.baseUrl,
+      username: request.username,
       enabled: request.enabled,
       password: pairing?.password ?? request.password ?? null,
     })
@@ -134,12 +170,19 @@ export class OpenCodeServerRegistry {
       throw new OpenCodeServerCredentialsRequiredError()
     }
 
-    const pairing = request.pairing ? await this.redeemPairing(request.pairing) : null
+    const pairingUsername = request.username ?? existing.username
+    const pairing = request.pairing
+      ? await this.redeemPairing(
+          request.pairing.connectCode,
+          buildPairingCandidateUrls(request.baseUrl ?? existing.baseUrl, request.pairing.candidateUrls ?? []),
+          pairingUsername,
+        )
+      : null
 
     const server = updateOpenCodeServer(this.db, serverId, {
       name: request.name,
-      baseUrl: request.baseUrl,
-      username: pairing?.username ?? request.username,
+      baseUrl: pairing?.baseUrl ?? request.baseUrl,
+      username: request.username,
       enabled: request.enabled,
       password: pairing?.password ?? request.password,
     })
@@ -194,9 +237,9 @@ export class OpenCodeServerRegistry {
 
   async test(input: TestServerSource): Promise<OpenCodeServerTestResult> {
     const target = this.resolveTestTarget(input)
-    const headers: Record<string, string> = { Accept: 'application/json' }
+    const headers = new Headers({ Accept: 'application/json' })
     if (target.password !== null) {
-      headers.Authorization = buildOpenCodeBasicAuth(target.password, target.username)
+      headers.set('Authorization', buildOpenCodeBasicAuth(target.password, target.username))
     }
 
     let response: Response
@@ -279,30 +322,89 @@ export class OpenCodeServerRegistry {
 
   private async readServerVersion(response: Response): Promise<string | null> {
     try {
-      const body = (await response.json()) as { version?: unknown }
-      return typeof body.version === 'string' && body.version.length > 0 ? body.version : null
+      const body = serverVersionBodySchema.safeParse(await response.json())
+      if (!body.success) return null
+      const version = body.data.version
+      return version !== undefined && version.length > 0 ? version : null
     } catch {
       return null
     }
   }
 
-  private async redeemPairing(pairing: OpenCodeServerPairing): Promise<{ username: string; password: string }> {
-    const nonce = createOpenCodePairingNonce()
-    const proof = await createOpenCodePairingProof(pairing.code, nonce)
+  async renewExpiringPairingTokens(): Promise<void> {
+    let servers: OpenCodeServer[]
+    try {
+      servers = this.list()
+    } catch (error) {
+      logger.warn(`Failed to list OpenCode servers for pairing token renewal: ${String(error)}`)
+      return
+    }
 
+    for (const server of servers) {
+      if (server.id === LOCAL_OPENCODE_SERVER_ID || !server.enabled) continue
+      await this.renewPairingToken(server.id)
+    }
+  }
+
+  private async renewPairingToken(serverId: string): Promise<void> {
+    try {
+      const server = this.requireServer(serverId)
+      const token = readOpenCodeServerPassword(this.db, serverId)
+      if (token === null) return
+
+      const expiry = pairingTokenExpiryMs(token)
+      if (expiry === null) return
+
+      const remaining = expiry - Date.now()
+      if (remaining > TOKEN_RENEWAL_WINDOW_MS) return
+
+      let renewed: string
+      try {
+        renewed = await this.pairWithToken(server.baseUrl, token, server.username)
+      } catch (error) {
+        if (remaining <= 0) {
+          logger.warn(
+            `The pairing token for OpenCode server ${serverId} has expired and could not be renewed; pair the server again`,
+          )
+        } else {
+          logger.warn(`Failed to renew the pairing token for OpenCode server ${serverId}: ${String(error)}`)
+        }
+        return
+      }
+
+      const current = this.get(serverId)
+      if (
+        current === null ||
+        current.baseUrl !== server.baseUrl ||
+        current.username !== server.username ||
+        readOpenCodeServerPassword(this.db, serverId) !== token
+      ) {
+        return
+      }
+
+      updateOpenCodeServer(this.db, serverId, { password: renewed })
+      this.invalidateClient(serverId)
+    } catch (error) {
+      logger.warn(`Failed to renew the pairing token for OpenCode server ${serverId}: ${String(error)}`)
+    }
+  }
+
+  private async pairWithToken(baseUrl: string, token: string, username: string): Promise<string> {
     let response: Response
     try {
-      response = await this.fetchFn(pairing.pairUrl, {
+      response = await this.fetchFn(`${trimUrlTrailingSlashes(baseUrl)}/api/pair`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ nonce, proof }),
+        headers: {
+          Accept: 'application/json',
+          Authorization: buildOpenCodeBasicAuth(token, username),
+        },
         signal: AbortSignal.timeout(PAIRING_TIMEOUT_MS),
       })
     } catch {
       throw new OpenCodeServerPairingError('Could not reach the pairing endpoint')
     }
 
-    if (response.status !== 200) {
+    if (!response.ok) {
       throw new OpenCodeServerPairingError(`Pairing was rejected with status ${response.status}`)
     }
 
@@ -313,20 +415,112 @@ export class OpenCodeServerRegistry {
       throw new OpenCodeServerPairingError('Pairing returned an invalid response')
     }
 
-    const parsed = PairingEncryptedPayloadSchema.safeParse(payload)
+    const parsed = PairCodePayloadSchema.safeParse(payload)
     if (!parsed.success) {
       throw new OpenCodeServerPairingError('Pairing returned an invalid response')
     }
 
+    const pairing = await this.redeemPairing(parsed.data.code, [trimUrlTrailingSlashes(baseUrl)], username)
+    return pairing.password
+  }
+
+  private async redeemPairing(
+    connectCode: string,
+    candidateUrls: string[],
+    username: string,
+  ): Promise<PairingRedemption> {
+    const [primaryUrl] = candidateUrls
+    if (primaryUrl === undefined) {
+      throw new OpenCodeServerPairingError('Could not reach the pairing endpoint')
+    }
+
+    if (candidateUrls.length === 1) {
+      const attempt = await this.requestPairingRedemption(connectCode, primaryUrl)
+      if (attempt.status === null) {
+        throw new OpenCodeServerPairingError('Could not reach the pairing endpoint')
+      }
+      if (attempt.status !== 200) {
+        throw new OpenCodeServerPairingError(`Pairing was rejected with status ${attempt.status}`)
+      }
+      if (attempt.token === null) {
+        throw new OpenCodeServerPairingError('Pairing returned an invalid response')
+      }
+      return { password: attempt.token, baseUrl: primaryUrl }
+    }
+
+    const attempts = new Map<string, PairingRedemptionAttempt>()
+    let winner: PairingRedemptionWinner
     try {
-      return await decryptOpenCodePairingCredentials({
-        code: pairing.code,
-        nonce,
-        iv: parsed.data.iv,
-        ciphertext: parsed.data.ciphertext,
+      winner = await Promise.any(
+        candidateUrls.map(async (url) => {
+          const attempt = await this.requestPairingRedemption(connectCode, url)
+          attempts.set(url, attempt)
+          if (attempt.token !== null) return { token: attempt.token, baseUrl: url }
+          throw new OpenCodeServerPairingError(`Pairing attempt against ${url} failed`)
+        }),
+      )
+    } catch {
+      const primaryAttempt = attempts.get(primaryUrl)
+      const alternateUnauthorized = candidateUrls.slice(1).some((url) => attempts.get(url)?.status === 401)
+      if (primaryAttempt?.status === 401) {
+        throw new OpenCodeServerPairingError('Pairing link expired or already used')
+      }
+      if (primaryAttempt?.status === 200) {
+        throw new OpenCodeServerPairingError('Pairing returned an invalid response')
+      }
+      if (primaryAttempt?.status !== undefined && primaryAttempt.status !== null) {
+        throw new OpenCodeServerPairingError(`Pairing was rejected with status ${primaryAttempt.status}`)
+      }
+      if (alternateUnauthorized) {
+        throw new OpenCodeServerPairingError(
+          'Could not reach the primary pairing URL, and an alternate URL rejected the pairing code',
+        )
+      }
+      throw new OpenCodeServerPairingError('Could not reach the pairing endpoint')
+    }
+
+    const preferredReachable =
+      winner.baseUrl === primaryUrl || (await this.isPairingBaseUrlReachable(primaryUrl, winner.token, username))
+
+    return {
+      password: winner.token,
+      baseUrl: preferredReachable ? primaryUrl : winner.baseUrl,
+    }
+  }
+
+  private async requestPairingRedemption(connectCode: string, baseUrl: string): Promise<PairingRedemptionAttempt> {
+    let response: Response
+    try {
+      response = await this.fetchFn(`${baseUrl}/auth/connect/${encodeURIComponent(connectCode)}`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(PAIRING_TIMEOUT_MS),
       })
     } catch {
-      throw new OpenCodeServerPairingError('Pairing returned invalid credentials')
+      return { token: null, status: null }
+    }
+
+    if (response.status !== 200) return { token: null, status: response.status }
+
+    try {
+      const parsed = ConnectPairingPayloadSchema.safeParse(await response.json())
+      return { token: parsed.success ? parsed.data.token : null, status: response.status }
+    } catch {
+      return { token: null, status: response.status }
+    }
+  }
+
+  private async isPairingBaseUrlReachable(baseUrl: string, token: string, username: string): Promise<boolean> {
+    try {
+      const response = await this.fetchFn(`${baseUrl}/api/info`, {
+        headers: {
+          Accept: 'application/json',
+          Authorization: buildOpenCodeBasicAuth(token, username),
+        },
+        signal: AbortSignal.timeout(PREFERRED_URL_PROBE_TIMEOUT_MS),
+      })
+      return response.status === 200
+    } catch {
+      return false
     }
   }
 

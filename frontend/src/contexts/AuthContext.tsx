@@ -1,11 +1,10 @@
-/* eslint-disable react-refresh/only-export-components */
-import { createContext, useEffect, useMemo, useState, useCallback, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, useCallback, type ReactNode } from 'react'
 import { describeUserAgent } from '@opencode-manager/shared/utils'
 import { useSession, signIn, signUp, signOut, authClient } from '@/lib/auth-client'
 import { redeemDevicePairingCode } from '@/api/devicePairing'
-import { FetchError } from '@/api/fetchWrapper'
+import { FetchError, subscribeUnauthorized } from '@/api/fetchWrapper'
 import { useNavigate, useLocation } from 'react-router-dom'
-import { getLoginRedirectTarget } from '@/lib/auth-loaders'
+import { getLoginRedirectTarget, loginRedirectPath } from '@/lib/auth-loaders'
 import {
   STORED_AUTH_USER_KEY,
   clearStoredAuthUser,
@@ -14,35 +13,12 @@ import {
   type StoredAuthUser,
 } from '@/lib/authSession'
 import { msg, t } from '@/i18n/translate'
+import { AuthContext, type AuthConfig, type AuthContextValue } from './auth-context'
 
 const RATE_LIMITED_MESSAGE = msg('Too many attempts. Wait a minute and try again.')
 const SIGN_IN_FAILED_MESSAGE = msg('Sign-in failed')
 
-interface AuthConfig {
-  enabledProviders: string[]
-  registrationEnabled: boolean
-  isFirstUser: boolean
-  adminConfigured: boolean
-}
-
-interface AuthContextValue {
-  user: StoredAuthUser | null
-  isAuthenticated: boolean
-  isLoading: boolean
-  config: AuthConfig | null
-  signInWithEmail: (email: string, password: string) => Promise<{ error?: string }>
-  signInWithProvider: (provider: 'github' | 'google' | 'discord') => Promise<{ error?: string }>
-  signInWithPasskey: () => Promise<{ error?: string }>
-  signInWithPairingCode: (code: string) => Promise<{ error?: string }>
-  signUpWithEmail: (email: string, password: string, name: string) => Promise<{ error?: string }>
-  addPasskey: (name?: string) => Promise<{ error?: string }>
-  logout: () => Promise<void>
-  refreshSession: () => Promise<void>
-}
-
-export const AuthContext = createContext<AuthContextValue | null>(null)
-
-export { useAuth } from '@/hooks/useAuth'
+const PUBLIC_AUTH_PATHS = new Set(['/login', '/pair', '/setup', '/register'])
 
 interface AuthProviderProps {
   children: ReactNode
@@ -59,18 +35,45 @@ export function AuthProvider({ children }: AuthProviderProps) {
     () => getLoginRedirectTarget(location.search),
     [location.search],
   )
+  const wasAuthenticatedRef = useRef(false)
+  const unauthorizedRef = useRef(false)
+  const redirectingRef = useRef(false)
 
   useEffect(() => {
     if (isPending) return
     const reconciledUser = reconcileStoredAuthUser(session?.user ?? null, sessionError)
     setStoredUser(reconciledUser)
-    if (reconciledUser !== null) setSignedOut(false)
-  }, [session, sessionError, isPending])
+    if (reconciledUser !== null) {
+      setSignedOut(false)
+      wasAuthenticatedRef.current = true
+      unauthorizedRef.current = false
+      redirectingRef.current = false
+      return
+    }
+    const shouldRecover = (wasAuthenticatedRef.current || unauthorizedRef.current)
+      && !PUBLIC_AUTH_PATHS.has(location.pathname)
+      && !redirectingRef.current
+    if (!shouldRecover) return
+    redirectingRef.current = true
+    navigate(
+      loginRedirectPath(`${location.pathname}${location.search}${location.hash}`),
+      { replace: true },
+    )
+  }, [session, sessionError, isPending, location.pathname, location.search, location.hash, navigate])
+
+  useEffect(() => subscribeUnauthorized(() => {
+    if (PUBLIC_AUTH_PATHS.has(location.pathname)) return
+    if (redirectingRef.current) return
+    unauthorizedRef.current = true
+    void refetch()
+  }), [location.pathname, refetch])
 
   useEffect(() => {
     const fetchConfig = async () => {
       try {
-        const response = await fetch('/api/auth-info/config')
+        const response = await fetch(
+          `/api/auth-info/config?origin=${encodeURIComponent(window.location.origin)}`,
+        )
         if (response.ok) {
           const data = await response.json()
           setConfig(data)
@@ -93,6 +96,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       return { error: result.error.message || t('Sign in failed') }
     }
     await refetch()
+    setSignedOut(false)
     navigate(redirectTarget, { replace: true })
     return {}
   }, [refetch, navigate, redirectTarget])
@@ -113,6 +117,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         return { error: result.error.message || t('Passkey sign in failed') }
       }
       await refetch()
+      setSignedOut(false)
       navigate(redirectTarget, { replace: true })
       return {}
     } catch (err) {
@@ -133,6 +138,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       }
       return { error: err instanceof Error && err.message ? err.message : t(SIGN_IN_FAILED_MESSAGE) }
     }
+    setSignedOut(false)
     navigate(redirectTarget, { replace: true })
     return {}
   }, [refetch, navigate, redirectTarget])
@@ -143,6 +149,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       return { error: result.error.message || t('Sign up failed') }
     }
     await refetch()
+    setSignedOut(false)
     navigate(redirectTarget, { replace: true })
     return {}
   }, [refetch, navigate, redirectTarget])
@@ -160,15 +167,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
     setStoredUser(null)
     clearStoredAuthUser()
     try {
-      await signOut({
-        fetchOptions: {
-          onSuccess: () => {
-            window.location.href = '/login'
-          },
-        },
-      })
-    } catch {
-      return
+      await signOut().catch(() => undefined)
+    } finally {
+      window.location.href = '/login'
     }
   }, [])
 

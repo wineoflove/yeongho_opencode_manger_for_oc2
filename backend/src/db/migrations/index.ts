@@ -43,10 +43,12 @@ import { secretsGlobalScopeIndexMigration } from './202610181410-secrets-global-
 import migration202610221800 from './202610221800-session-device-name'
 import migration202610231200 from './202610231200-push-subscription-session-id'
 import migration202610251900 from './202610251900-schedule-sandbox-config'
+import migration202610271800 from './202610271800-schedule-show-in-inbox'
 import migration202611041200 from './202611041200-schedule-run-outcome'
 import { scheduleRunSubmissionsMigration } from './202611061545-schedule-run-submissions'
 import { cliproxyUsageEventsMigration } from './202611171200-cliproxy-usage-events'
 import { sessionViewsMigration } from './202612171400-session-views'
+import migration202612182040 from './202612182040-session-pins-server-scope'
 
 export const allMigrations: Migration[] = [
   migration001,
@@ -93,8 +95,10 @@ export const allMigrations: Migration[] = [
   migration202610221800,
   migration202610231200,
   migration202610251900,
+  migration202610271800,
   migration202611041200,
   scheduleRunSubmissionsMigration,
   cliproxyUsageEventsMigration,
   sessionViewsMigration,
+  migration202612182040,
 ]

@@ -20,6 +20,7 @@ const job = (id = 2, overrides: Partial<ScheduleJobWithRepo> = {}): ScheduleJobW
   name: `job ${id}`,
   description: null,
   enabled: true,
+  showInInbox: true,
   scheduleMode: 'cron',
   cronExpression: '0 4 * * *',
   timezone: 'Asia/Seoul',

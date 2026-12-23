@@ -1,4 +1,5 @@
 import { useQuery, useMutation, useQueryClient, useInfiniteQuery, type InfiniteData } from "@tanstack/react-query";
+import { z } from "zod";
 import { useMemo, useRef, useEffect, useCallback } from "react";
 import {
   createSession,
@@ -6,6 +7,7 @@ import {
   getSession,
   listSessionPage,
   renameSession,
+  setSessionArchived,
   activateSkill,
   interruptSession,
   backgroundSession,
@@ -21,7 +23,7 @@ import {
 } from "../api/opencode";
 import { FetchError } from "../api/fetchWrapper";
 import { LOCAL_OPENCODE_SERVER_ID } from "@opencode-manager/shared/schemas";
-import { useOpenCodeServerId } from "@/contexts/OpenCodeServerContext";
+import { useOpenCodeServerId } from "@/contexts/opencode-server-context";
 import { serverScopedKey } from "@/lib/serverScope";
 import type { ModelRef, SessionInfo } from "@opencode-manager/shared/opencode";
 import { isSameModelRef } from "@opencode-manager/shared/opencode";
@@ -30,7 +32,7 @@ import { showToast } from "../lib/toast";
 import { useSendErrorStore } from "../stores/sendErrorStore";
 import { useSessionStatus, useChildLifecycleForSession } from "../stores/sessionStatusStore";
 import { isRunningLifecycle } from "../lib/backgroundWork";
-import { childSessionReconciliationQueryKey, invalidateSessionListCaches, sessionTranscriptQueryKey } from "../lib/queryInvalidation";
+import { childSessionReconciliationQueryKey, invalidateSessionListCaches, sessionListQueryServerId, sessionTranscriptQueryKey } from "../lib/queryInvalidation";
 import { PERSISTED_CACHE_MAX_AGE_MS } from "../lib/queryPersistence";
 import { buildPinnedSessionKeys, buildSessionKey } from "../lib/sessionKey";
 import { toggleSessionPin } from "../api/sessionPins";
@@ -38,6 +40,8 @@ import { SESSION_PINS_QUERY_KEY } from "./useSessionPins";
 import { admitInboxItem, type TranscriptCache } from "../lib/session-projection";
 import type { SessionPin } from "@opencode-manager/shared/schemas";
 import { t } from "@/i18n/translate";
+
+const sessionListKeyOptionsSchema = z.object({ project: z.string().optional() })
 
 const SESSION_LIST_PAGE_SIZE = 25
 
@@ -48,9 +52,9 @@ interface UseSessionsAcrossDirectoriesOptions {
   limit?: number
   keepPreviousResults?: boolean
   allDirectories?: boolean
-  project?: { id: string; subpath: string }
+  project?: { id: string; subpath?: string }
   includeChildren?: boolean
-  /** Overrides the route's server for callers that always read a specific server, such as local active work. */
+  archived?: boolean
   serverId?: string
 }
 
@@ -84,14 +88,11 @@ export const useSessionsAcrossDirectories = (
   const projectScoped = !allDirectories && projectId !== undefined;
   const singleCursor = allDirectories || projectScoped;
   const includeChildren = options?.includeChildren ?? false;
-  /**
-   * Only the unfiltered list is restored from disk, so only it keeps the longer `gcTime`; a search
-   * result stays at the default and is collected as soon as it goes unused.
-   */
+  const archived = options?.archived;
   const persistedGcTime = normalizedSearch === undefined ? PERSISTED_CACHE_MAX_AGE_MS : undefined;
   const directoryKey = uniqueDirectories.join('|');
-  const childSessionsParam = includeChildren ? { includeChildren: true } : {};
-  const isQueryEnabled = uniqueDirectories.length > 0 || allDirectories;
+  const childSessionsParam = includeChildren ? {} : { parentID: null };
+  const isQueryEnabled = uniqueDirectories.length > 0 || allDirectories || projectScoped;
 
   const query = useInfiniteQuery<
     SessionListPage,
@@ -104,7 +105,7 @@ export const useSessionsAcrossDirectories = (
       'opencode',
       'sessions',
       directoryKey,
-      { search: normalizedSearch, limit, allDirectories, project: projectId, subpath: projectSubpath, includeChildren },
+      { search: normalizedSearch, limit, allDirectories, project: projectId, subpath: projectSubpath, includeChildren, archived },
     ], serverId),
     queryFn: async ({ pageParam }) => {
       if (singleCursor) {
@@ -115,7 +116,9 @@ export const useSessionsAcrossDirectories = (
                 limit,
                 order: 'desc',
                 search: normalizedSearch,
-                ...(projectScoped ? { project: projectId, subpath: projectSubpath } : {}),
+                project: projectScoped ? projectId : undefined,
+                subpath: projectScoped ? projectSubpath : undefined,
+                archived,
                 ...childSessionsParam,
               }
             : { cursor, ...childSessionsParam },
@@ -136,6 +139,7 @@ export const useSessionsAcrossDirectories = (
                 limit,
                 order: 'desc',
                 search: normalizedSearch,
+                archived,
                 ...childSessionsParam,
               },
               serverId,
@@ -175,12 +179,13 @@ export const useSessionsAcrossDirectories = (
         nextParam: Object.keys(cursors).length > 0 ? { mode: 'directories', cursors } : undefined,
       };
     },
-    initialPageParam: undefined as SessionListPageParam | undefined,
+    initialPageParam: undefined,
     placeholderData: keepPreviousResults
       ? (previousData, previousQuery) => {
           if (!previousQuery) return undefined
           const sameDirectory = previousQuery.queryKey[2] === directoryKey
-          const previousProject = (previousQuery.queryKey[3] as { project?: string } | undefined)?.project
+          const previousKeyOptions = sessionListKeyOptionsSchema.safeParse(previousQuery.queryKey[3])
+          const previousProject = previousKeyOptions.success ? previousKeyOptions.data.project : undefined
           return sameDirectory && previousProject === projectId ? previousData : undefined
         }
       : undefined,
@@ -225,8 +230,8 @@ export const sessionQueryOptions = (
   refetchOnWindowFocus: true,
   refetchOnReconnect: true,
   staleTime: 15000,
-  retry: (failureCount: number, error: unknown) =>
-    !(error instanceof FetchError && (error.statusCode === 400 || error.statusCode === 404))
+  retry: (failureCount: number, cause: unknown) =>
+    !(cause instanceof FetchError && (cause.statusCode === 400 || cause.statusCode === 404))
     && failureCount < 3,
 });
 
@@ -261,10 +266,6 @@ export const useChildSessionReconciliation = (sessionID: string | undefined) => 
   });
 };
 
-/**
- * Creates a session in `directory` on the route's server, or on `serverIdOverride` for callers rendered
- * outside the server scope that act on a linked server.
- */
 export const useCreateSession = (
   directory?: string,
   onSuccess?: (session: { id: string }) => void,
@@ -303,17 +304,21 @@ export const useCreateSession = (
 
 export type DeleteSessionTarget = string | { id: string; directory?: string };
 
+const isSessionTargetId = (target: DeleteSessionTarget): target is string =>
+  z.string().safeParse(target).success;
+
 const getDeleteSessionTargetId = (target: DeleteSessionTarget) =>
-  typeof target === 'string' ? target : target.id;
+  isSessionTargetId(target) ? target : target.id;
 
 const getDeleteSessionTargetDirectory = (target: DeleteSessionTarget, fallbackDirectory?: string) =>
-  typeof target === 'string' ? fallbackDirectory : target.directory ?? fallbackDirectory;
+  isSessionTargetId(target) ? fallbackDirectory : target.directory ?? fallbackDirectory;
 
 const getDeleteSessionTargetKey = (target: DeleteSessionTarget, fallbackDirectory?: string) =>
   buildSessionKey(getDeleteSessionTargetDirectory(target, fallbackDirectory), getDeleteSessionTargetId(target));
 
-export const useDeleteSession = (directory?: string | string[]) => {
-  const serverId = useOpenCodeServerId();
+export const useDeleteSession = (directory?: string | string[], serverIdOverride?: string) => {
+  const routeServerId = useOpenCodeServerId();
+  const serverId = serverIdOverride ?? routeServerId;
   const queryClient = useQueryClient();
   const directories = useMemo(
     () => (Array.isArray(directory) ? directory : directory ? [directory] : []),
@@ -351,13 +356,13 @@ export const useDeleteSession = (directory?: string | string[]) => {
       return { deleted: targets.length, results }
     },
     onSuccess: ({ deleted }, variables) => {
-      removeDeletedSessionsFromListCaches(queryClient, variables);
-      cleanupSessionPins(queryClient, variables, primaryDirectory);
+      removeDeletedSessionsFromListCaches(queryClient, variables, serverId);
+      cleanupSessionPins(queryClient, variables, primaryDirectory, serverId);
       showToast.success(deleted === 1 ? t("Session deleted") : t("{count} sessions deleted", { count: deleted }));
     },
     onError: (_error, variables) => {
       invalidateSessionListCaches(queryClient);
-      cleanupSessionPins(queryClient, variables, primaryDirectory);
+      cleanupSessionPins(queryClient, variables, primaryDirectory, serverId);
       showToast.error(t("Failed to delete sessions"));
     },
   });
@@ -366,13 +371,19 @@ export const useDeleteSession = (directory?: string | string[]) => {
 const removeDeletedSessionsFromListCaches = (
   queryClient: ReturnType<typeof useQueryClient>,
   variables: DeleteSessionTarget | DeleteSessionTarget[],
+  serverId: string,
 ) => {
   const deletedIDs = new Set(
     (Array.isArray(variables) ? variables : [variables]).map(getDeleteSessionTargetId),
   );
   if (deletedIDs.size === 0) return;
   queryClient.setQueriesData<InfiniteData<SessionListPage, SessionListPageParam | undefined>>(
-    { queryKey: ['opencode', 'sessions'] },
+    {
+      predicate: (query) =>
+        query.queryKey[0] === 'opencode' &&
+        query.queryKey[1] === 'sessions' &&
+        sessionListQueryServerId(query.queryKey) === serverId,
+    },
     (current) => {
       if (!current) return current;
       let changed = false;
@@ -390,11 +401,12 @@ const removeDeletedSessionsFromListCaches = (
 const cleanupSessionPins = (
   queryClient: ReturnType<typeof useQueryClient>,
   variables: DeleteSessionTarget | DeleteSessionTarget[],
-  primaryDirectory?: string,
+  primaryDirectory: string | undefined,
+  serverId: string,
 ) => {
   const pins = queryClient.getQueryData<SessionPin[]>(SESSION_PINS_QUERY_KEY) ?? [];
   if (pins.length === 0) return;
-  const pinnedKeys = buildPinnedSessionKeys(pins);
+  const pinnedKeys = buildPinnedSessionKeys(pins, serverId);
   const targets = (Array.isArray(variables) ? variables : [variables])
     .map((target) => ({
       sessionId: getDeleteSessionTargetId(target),
@@ -403,7 +415,7 @@ const cleanupSessionPins = (
     .filter((target) => pinnedKeys.has(buildSessionKey(target.directory, target.sessionId)));
   if (targets.length === 0) return;
   void Promise.allSettled(
-    targets.map((target) => toggleSessionPin({ ...target, pinned: false })),
+    targets.map((target) => toggleSessionPin({ ...target, serverId, pinned: false })),
   ).then(() => {
     void queryClient.invalidateQueries({ queryKey: SESSION_PINS_QUERY_KEY });
   });
@@ -427,6 +439,24 @@ export const useUpdateSession = (directory?: string) => {
   });
 };
 
+export const useSetSessionArchived = (serverIdOverride?: string) => {
+  const routeServerId = useOpenCodeServerId();
+  const serverId = serverIdOverride ?? routeServerId;
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async ({ sessionID, archived }: { sessionID: string; archived: boolean; directory?: string }) => {
+      return setSessionArchived(sessionID, archived, serverId);
+    },
+    onSuccess: (_, variables) => {
+      queryClient.invalidateQueries({
+        queryKey: serverScopedKey(sessionQueryKey(variables.sessionID, variables.directory), serverId),
+      });
+      invalidateSessionListCaches(queryClient);
+    },
+  });
+};
+
 const patchCachedSessionSelection = (
   queryClient: ReturnType<typeof useQueryClient>,
   sessionID: string,
@@ -439,8 +469,9 @@ const patchCachedSessionSelection = (
   );
 };
 
-export const useSyncSessionSelection = (directory?: string) => {
-  const serverId = useOpenCodeServerId();
+export const useSyncSessionSelection = (directory?: string, serverIdOverride?: string) => {
+  const routeServerId = useOpenCodeServerId();
+  const serverId = serverIdOverride ?? routeServerId;
   const queryClient = useQueryClient();
 
   return useCallback(
@@ -473,10 +504,11 @@ export const useSyncSessionSelection = (directory?: string) => {
   );
 };
 
-export const useSendPrompt = (directory?: string) => {
-  const serverId = useOpenCodeServerId();
+export const useSendPrompt = (directory?: string, serverIdOverride?: string) => {
+  const routeServerId = useOpenCodeServerId();
+  const serverId = serverIdOverride ?? routeServerId;
   const queryClient = useQueryClient();
-  const syncSelection = useSyncSessionSelection(directory);
+  const syncSelection = useSyncSessionSelection(directory, serverIdOverride);
 
   return useMutation({
     mutationFn: async ({
@@ -498,7 +530,9 @@ export const useSendPrompt = (directory?: string) => {
       agent?: string;
       delivery?: 'steer' | 'queue';
     }) => {
-      useSessionStatus.getState().setOptimisticActive(sessionID);
+      const activity = useSessionStatus.getState();
+      activity.setSessionServer(sessionID, serverId);
+      activity.setOptimisticActive(sessionID);
 
       await syncSelection({ sessionID, model, agent });
 
@@ -582,7 +616,6 @@ export const useInterruptSession = () => {
           await interruptSession(targetSessionID, serverId);
           stopRetrying();
         } catch {
-          // Will retry on next interval
         }
       };
 

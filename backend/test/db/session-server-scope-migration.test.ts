@@ -1,14 +1,82 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { Database } from 'bun:sqlite'
+import { z } from 'zod'
 import { migrate } from '../../src/db/migration-runner'
 import { allMigrations } from '../../src/db/migrations'
 import migration from '../../src/db/migrations/202610181300-session-server-scope'
-import { getSessionGoalById, insertSessionGoal } from '../../src/db/session-goals'
 import { getSessionPermissionMode, setSessionPermissionMode } from '../../src/db/session-permission-modes'
+import { selectRow, selectRows, selectTableColumns } from '../../src/db/rows'
+import { getErrorMessage } from '../../src/utils/error-utils'
+
+const ServerIdRowSchema = z.object({ serverId: z.string() })
+const GoalIdRowSchema = z.object({ id: z.number() })
+const CountRowSchema = z.object({ count: z.number() })
+const IndexColumnSchema = z.object({ name: z.string() })
+
+interface InsertSessionGoalRowInput {
+  sessionId: string
+  serverId?: string
+  directory: string
+  objective: string
+  maxContinuations: number
+  tokenBudget: number | null
+  tokensAtStart: number
+}
+
+const INSERT_SESSION_GOAL_ROW_SQL = `
+  INSERT INTO session_goals(
+    session_id, server_id, directory, objective, status, stop_reason, turn_state,
+    continuation_count, max_continuations, token_budget, tokens_at_start, tokens_used,
+    consecutive_blocked, last_verdict, last_reason, created_at, updated_at, finished_at
+  ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+`
+
+function insertSessionGoalRow(db: Database, input: InsertSessionGoalRowInput): number {
+  const now = Date.now()
+  const result = db.prepare(INSERT_SESSION_GOAL_ROW_SQL).run(
+    input.sessionId,
+    input.serverId ?? 'local',
+    input.directory,
+    input.objective,
+    'active',
+    null,
+    'waiting',
+    0,
+    input.maxContinuations,
+    input.tokenBudget,
+    input.tokensAtStart,
+    0,
+    0,
+    null,
+    null,
+    now,
+    now,
+    null,
+  )
+  return Number(result.lastInsertRowid)
+}
+
+function tryInsertSessionGoalRow(db: Database, input: InsertSessionGoalRowInput): number | null {
+  try {
+    return insertSessionGoalRow(db, input)
+  } catch (error) {
+    if (/UNIQUE constraint failed/i.test(getErrorMessage(error))) {
+      return null
+    }
+    throw error
+  }
+}
+
+function sessionGoalServerIdRow(db: Database, id: number) {
+  return selectRow(db, ServerIdRowSchema, 'SELECT server_id AS serverId FROM session_goals WHERE id = ?', id)
+}
 
 function createTestDb(): Database {
   const db = new Database(':memory:')
-  migrate(db, allMigrations)
+  migrate(
+    db,
+    allMigrations,
+  )
   return db
 }
 
@@ -50,24 +118,22 @@ function createLegacyTables(db: Database): void {
 }
 
 function tableColumns(db: Database, table: string): string[] {
-  return (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((column) => column.name)
+  return selectTableColumns(db, table).map((column) => column.name)
 }
 
 function primaryKeyColumns(db: Database, table: string): string[] {
-  return (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string; pk: number }>)
+  return selectTableColumns(db, table)
     .filter((column) => column.pk > 0)
     .sort((left, right) => left.pk - right.pk)
     .map((column) => column.name)
 }
 
 function openGoalIndexColumns(db: Database): string[] {
-  return (db.prepare("PRAGMA index_info('idx_session_goals_open')").all() as Array<{ name: string }>).map(
-    (column) => column.name,
-  )
+  return selectRows(db, IndexColumnSchema, "PRAGMA index_info('idx_session_goals_open')").map((column) => column.name)
 }
 
 function countRows(db: Database, table: string): number {
-  return (db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count
+  return selectRow(db, CountRowSchema, `SELECT COUNT(*) AS count FROM ${table}`)?.count ?? 0
 }
 
 const GOAL_INPUT = {
@@ -97,9 +163,9 @@ describe('202610181300 session server scope migration', () => {
   })
 
   it('scopes the open goal index by server', () => {
-    const local = insertSessionGoal(db, GOAL_INPUT)
-    const remote = insertSessionGoal(db, { ...GOAL_INPUT, serverId: 'srv_remote' })
-    const duplicateRemote = insertSessionGoal(db, { ...GOAL_INPUT, serverId: 'srv_remote' })
+    const local = insertSessionGoalRow(db, GOAL_INPUT)
+    const remote = insertSessionGoalRow(db, { ...GOAL_INPUT, serverId: 'srv_remote' })
+    const duplicateRemote = tryInsertSessionGoalRow(db, { ...GOAL_INPUT, serverId: 'srv_remote' })
 
     expect(local).not.toBeNull()
     expect(remote).not.toBeNull()
@@ -144,8 +210,8 @@ describe('202610181300 session server scope migration', () => {
   })
 
   it('removes remote rows and restores session-scoped keys when rolled back', () => {
-    insertSessionGoal(db, GOAL_INPUT)
-    insertSessionGoal(db, { ...GOAL_INPUT, serverId: 'srv_x' })
+    insertSessionGoalRow(db, GOAL_INPUT)
+    insertSessionGoalRow(db, { ...GOAL_INPUT, serverId: 'srv_x' })
     setSessionPermissionMode(db, 'ses_shared', 'auto')
     setSessionPermissionMode(db, 'ses_shared', 'ask', 'srv_x')
 
@@ -173,7 +239,7 @@ describe('202610181300 session server scope migration', () => {
         VALUES(?,?,?,?,?,?,?,?)
       `)
       .run('ses_root', '/repo', 'Ship it', 'active', 'waiting', 1, Date.now(), Date.now())
-    const legacyGoalId = (legacyDb.prepare('SELECT id FROM session_goals LIMIT 1').get() as { id: number }).id
+    const legacyGoalId = selectRow(legacyDb, GoalIdRowSchema, 'SELECT id FROM session_goals LIMIT 1')?.id ?? 0
 
     migration.up(legacyDb)
     setSessionPermissionMode(legacyDb, 'ses_root', 'ask', 'srv_x')
@@ -186,7 +252,7 @@ describe('202610181300 session server scope migration', () => {
     expect(getSessionPermissionMode(legacyDb, 'ses_root')).toBe('auto')
     expect(getSessionPermissionMode(legacyDb, 'ses_root', 'srv_x')).toBe('ask')
     expect(countRows(legacyDb, 'session_permission_modes')).toBe(2)
-    expect(getSessionGoalById(legacyDb, legacyGoalId)).toMatchObject({ serverId: 'local' })
+    expect(sessionGoalServerIdRow(legacyDb, legacyGoalId)).toMatchObject({ serverId: 'local' })
 
     legacyDb.close()
   })

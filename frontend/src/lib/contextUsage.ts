@@ -6,13 +6,13 @@ export interface ContextUsage {
 
 export type ContextUsageTone = 'success' | 'warning' | 'destructive'
 
-export const CONTEXT_USAGE_TEXT_CLASS: Record<ContextUsageTone, string> = {
+export const CONTEXT_USAGE_TEXT_CLASS = {
   success: 'text-success',
   warning: 'text-warning',
   destructive: 'text-destructive',
 }
 
-export const CONTEXT_USAGE_BG_CLASS: Record<ContextUsageTone, string> = {
+export const CONTEXT_USAGE_BG_CLASS = {
   success: 'bg-success',
   warning: 'bg-warning',
   destructive: 'bg-destructive',
@@ -22,6 +22,12 @@ export function contextUsageTone(percentage: number | null): ContextUsageTone {
   if (percentage === null || percentage < 50) return 'success'
   if (percentage < 80) return 'warning'
   return 'destructive'
+}
+
+export function contextRingTone(percentage: number | null): string {
+  if (percentage === null || percentage < 80) return 'text-muted-foreground'
+  if (percentage < 95) return 'text-warning'
+  return 'text-destructive'
 }
 
 export function formatCompactTokens(tokens: number): string {

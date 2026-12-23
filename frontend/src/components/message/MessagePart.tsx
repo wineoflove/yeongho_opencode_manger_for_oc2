@@ -2,8 +2,9 @@ import { memo } from 'react'
 import type { SessionMessageAssistant } from '@opencode-manager/shared/opencode'
 import { TextPart } from './TextPart'
 import { ToolCallPart } from './ToolCallPart'
+import { ToolContentFiles, hasToolRenderableImages } from './ToolContentFiles'
 import { readShowArtifactCall } from '@/lib/artifactTool'
-import { useSettings } from '@/hooks/useSettings'
+import { useSettingPreference } from '@/hooks/useSettings'
 import { cn } from '@/lib/utils'
 import { TRANSCRIPT_DETAIL_CLASS } from './transcriptStyles'
 import type { ShellNoticeOutcome } from '@/lib/backgroundWork'
@@ -25,9 +26,8 @@ interface MessagePartProps {
 }
 
 export const MessagePart = memo(function MessagePart({ part, messageID, directory, repoFullPath, repoLocalPath, shellOutcome, onFileClick, onChildSessionClick, onOpenWalkthrough }: MessagePartProps) {
-  const { preferences } = useSettings()
-  const simpleChatMode = preferences?.simpleChatMode ?? false
-  const showReasoning = preferences?.showReasoning ?? false
+  const simpleChatMode = useSettingPreference('simpleChatMode', false)
+  const showReasoning = useSettingPreference('showReasoning', false)
 
   switch (part.type) {
     case 'text':
@@ -46,7 +46,9 @@ export const MessagePart = memo(function MessagePart({ part, messageID, director
         </details>
       )
     case 'tool':
-      if (simpleChatMode && part.name !== 'subagent' && !readShowArtifactCall(part)) return null
+      if (simpleChatMode && part.name !== 'subagent' && !readShowArtifactCall(part)) {
+        return hasToolRenderableImages(part) ? <ToolContentFiles part={part} imagesOnly className="my-1" /> : null
+      }
       return (
         <ToolCallPart
           part={part}

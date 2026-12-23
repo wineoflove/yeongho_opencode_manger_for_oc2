@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { Database } from 'bun:sqlite'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -12,7 +12,6 @@ import { allMigrations } from '../../src/db/migrations'
 import { createScheduleJob, createScheduleRun, getScheduleRunById } from '../../src/db/schedules'
 import { buildCreateSchedulePersistenceInput } from '../../src/services/schedule-config'
 import { FetchOpenCodeClient } from '../../src/services/opencode/client'
-import * as upstream from '../../src/services/opencode/upstream'
 import { ScheduleService } from '../../src/services/schedules'
 import { ScheduleWorktreeManager } from '../../src/services/schedule-worktree'
 import { GitAuthService } from '../../src/services/git-auth'
@@ -179,6 +178,7 @@ describe.skipIf(binary === null)('scheduled permission continuity', () => {
         buildCreateSchedulePersistenceInput({
           name: 'Approval restart verification',
           enabled: false,
+          showInInbox: true,
           scheduleMode: 'interval',
           intervalMinutes: 60,
           prompt: 'Wait for shell approval',
@@ -227,9 +227,7 @@ describe.skipIf(binary === null)('scheduled permission continuity', () => {
         })
         api = client.api
       }
-      vi.spyOn(upstream, 'getOpenCodeUpstreamBaseUrl').mockReturnValue(server.baseUrl)
-      sseAggregator.setPasswordResolver(() => previous.password)
-      sseAggregator.setPendingActionsFetcher({ api })
+      sseAggregator.setOpenCodeClient(client)
       service = new ScheduleService(db, client, new ScheduleWorktreeManager(new GitAuthService(), db))
       sseAggregator.setScheduledSessionsResolver(() => service?.getActiveRunSessions() ?? [])
       sseAggregator.start()
@@ -297,10 +295,8 @@ describe.skipIf(binary === null)('scheduled permission continuity', () => {
       } finally {
         removeClient?.()
         sseAggregator.shutdown()
-        sseAggregator.setPendingActionsFetcher(null)
-        sseAggregator.setPasswordResolver(null)
+        sseAggregator.setOpenCodeClient(null)
         sseAggregator.setScheduledSessionsResolver(() => [])
-        vi.restoreAllMocks()
         llm.closeAllConnections()
         await new Promise<void>((resolve, reject) => llm.close((error) => (error ? reject(error) : resolve())))
         await server?.terminate()

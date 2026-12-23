@@ -12,6 +12,7 @@ import { Header } from '@/components/ui/header'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { PendingActionsGroup } from '@/components/notifications/PendingActionsGroup'
+import { DrawerTriggerButton } from '@/components/navigation/DrawerTriggerButton'
 import { TokenStatsChart } from '@/components/stats/TokenStatsChart'
 import { StatsFilterBar } from '@/components/stats/StatsFilterBar'
 import { StatsBreakdown } from '@/components/stats/StatsBreakdown'
@@ -428,15 +429,18 @@ export function Stats() {
   const coverage =
     data && data.totals.total > 0 ? formatShare(ratio(data.attribution.accountTokens, data.totals.total)) : undefined
   const age = dataUpdatedAt > 0 ? Math.max(0, now - dataUpdatedAt) : undefined
-  const badges: Partial<Record<StatsTab, string>> = data
-    ? { overview: formatTokens(data.totals.total), ...(coverage ? { account: coverage } : {}) }
-    : {}
+  const badges: Partial<Record<StatsTab, string>> = {}
+  if (data) {
+    badges.overview = formatTokens(data.totals.total)
+    if (coverage) badges.account = coverage
+  }
   const tokensView = state.view === 'tokens'
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
       <Header>
         <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+          {isMobile && <DrawerTriggerButton className="shrink-0" />}
           <Header.Title className="shrink-0">{tokensView ? t('Token usage') : t('Workflow')}</Header.Title>
           {tokensView && data && (
             <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">

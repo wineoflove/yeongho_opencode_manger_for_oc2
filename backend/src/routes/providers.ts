@@ -21,6 +21,8 @@ import { removePoolAccounts } from '../services/provider-pool-removal'
 import { createClaudeProxyRoutes } from './claude-proxy'
 import type { ClaudeProxyClient } from '../services/claude-proxy-client'
 import { protectNativeClaudeMutations } from './claude-proxy-ownership'
+
+type IntegrationConnectKeyInput = NonNullable<Parameters<OpenCodeClient['api']['integration']['connect']['key']>[0]>
 import {
   ModelSelectionSchema,
   readOpenCodeModelState,
@@ -255,12 +257,13 @@ export function createProvidersRoutes(
       const validated = SetCredentialRequestSchema.parse(body)
 
       const integrationID = c.req.param('id')
+      const connectInput: IntegrationConnectKeyInput = {
+        integrationID,
+        key: validated.apiKey,
+        answer: validated.answer,
+      }
       await runWhenIntegrationReady(openCodeClient.api, { integrationID }, () =>
-        openCodeClient.api.integration.connect.key({
-          integrationID,
-          key: validated.apiKey,
-          ...(validated.answer ? { answer: validated.answer } : {}),
-        }),
+        openCodeClient.api.integration.connect.key(connectInput),
       )
 
       return c.json({ success: true })

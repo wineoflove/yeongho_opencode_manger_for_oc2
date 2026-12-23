@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, Loader2, QrCode, RefreshCw } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Copy, Loader2, QrCode, RefreshCw } from 'lucide-react'
 import {
   DEVICE_PAIRING_CODE_TTL_SECONDS,
   type DevicePairingLinkWarning,
   type DevicePairingLinksResponse,
 } from '@opencode-manager/shared/schemas'
 import { useCreateDevicePairingLinks, useInvalidatePairedDevices } from '@/hooks/useDevicePairing'
+import { getDevicePairingCodeStatus } from '@/api/devicePairing'
+import { copyTextToClipboard } from '@/lib/clipboard'
+import { showToast } from '@/lib/toast'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -13,11 +16,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PairingQrCode } from './PairingQrCode'
 import { t, msg } from '@/i18n/translate'
 
-const WARNING_MESSAGES: Record<DevicePairingLinkWarning, string> = {
+const WARNING_MESSAGES = {
   'plain-http': msg('This address uses plain HTTP, so the sign-in code travels unencrypted.'),
   loopback: msg('This address is localhost; other devices cannot reach it.'),
   'headers-unreadable': msg('Stored remote access headers could not be decrypted and are not included.'),
-}
+} satisfies Record<DevicePairingLinkWarning, string>
 
 const INSECURE_ORIGIN_EXPLANATION = msg(
   "The mobile app QR code needs HTTPS. Use an HTTPS address, or turn on 'Allow plain-HTTP app links on private networks' if this Manager uses a private IP address.",
@@ -32,6 +35,8 @@ const BROWSER_HINT = msg(
 )
 
 const LINKS_FAILED_MESSAGE = msg('Failed to create pairing links')
+const STATUS_POLL_INTERVAL_MS = 2000
+const STATUS_EXPIRY_MARGIN_MS = STATUS_POLL_INTERVAL_MS * 2
 
 interface ConnectDeviceDialogProps {
   open: boolean
@@ -51,19 +56,21 @@ export function ConnectDeviceDialog({ open, onOpenChange }: ConnectDeviceDialogP
   const [localExpiresAt, setLocalExpiresAt] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [revealed, setRevealed] = useState(false)
+  const [paired, setPaired] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const wasOpenRef = useRef(false)
 
   const requestLinks = useCallback(() => {
     setError(null)
+    setPaired(false)
+    const requestedAt = Date.now()
     mutate(
       {},
       {
         onSuccess: (response) => {
-          const receivedAt = Date.now()
           setLinks(response)
-          setLocalExpiresAt(receivedAt + DEVICE_PAIRING_CODE_TTL_SECONDS * 1000)
-          setNow(receivedAt)
+          setLocalExpiresAt(requestedAt + DEVICE_PAIRING_CODE_TTL_SECONDS * 1000)
+          setNow(Date.now())
         },
         onError: (requestError) => {
           setLinks(null)
@@ -82,6 +89,7 @@ export function ConnectDeviceDialog({ open, onOpenChange }: ConnectDeviceDialogP
       setLinks(null)
       setLocalExpiresAt(null)
       setRevealed(false)
+      setPaired(false)
       requestLinks()
       return
     }
@@ -92,6 +100,7 @@ export function ConnectDeviceDialog({ open, onOpenChange }: ConnectDeviceDialogP
       setLocalExpiresAt(null)
       setError(null)
       setRevealed(false)
+      setPaired(false)
       void invalidatePairedDevices()
     }
   }, [invalidatePairedDevices, open, requestLinks])
@@ -103,10 +112,38 @@ export function ConnectDeviceDialog({ open, onOpenChange }: ConnectDeviceDialogP
   }, [links, open])
 
   useEffect(() => {
-    if (!open || !links || localExpiresAt === null || isPending) return
+    if (!open || paired || !links || localExpiresAt === null || isPending) return
     if (now < localExpiresAt) return
     requestLinks()
-  }, [isPending, links, localExpiresAt, now, open, requestLinks])
+  }, [isPending, links, localExpiresAt, now, open, paired, requestLinks])
+
+  useEffect(() => {
+    const statusId = links?.statusId
+    if (!open || paired || statusId === undefined || localExpiresAt === null) return undefined
+    let cancelled = false
+    const interval = setInterval(() => {
+      if (Date.now() >= localExpiresAt - STATUS_EXPIRY_MARGIN_MS) return
+      void getDevicePairingCodeStatus(statusId)
+        .then((status) => {
+          if (cancelled || status.active) return
+          if (Date.now() >= localExpiresAt - STATUS_EXPIRY_MARGIN_MS) return
+          setPaired(true)
+          void invalidatePairedDevices()
+        })
+        .catch(() => undefined)
+    }, STATUS_POLL_INTERVAL_MS)
+    return () => {
+      cancelled = true
+      clearInterval(interval)
+    }
+  }, [invalidatePairedDevices, links?.statusId, localExpiresAt, open, paired])
+
+  const handleCopyLink = async () => {
+    if (!links) return
+    const copied = await copyTextToClipboard(links.browserLink)
+    if (copied) showToast.success(t('Sign-in link copied'))
+    else showToast.error(t('Failed to copy sign-in link'))
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -119,7 +156,22 @@ export function ConnectDeviceDialog({ open, onOpenChange }: ConnectDeviceDialogP
           <DialogDescription>{t('Scan a code with the mobile app or your phone camera to sign in.')}</DialogDescription>
         </DialogHeader>
 
-        {error ? (
+        {paired ? (
+          <div className="space-y-3">
+            <Alert>
+              <CheckCircle2 className="h-4 w-4" />
+              <AlertDescription>{t('Device paired')}</AlertDescription>
+            </Alert>
+            <Button variant="outline" onClick={requestLinks} disabled={isPending}>
+              {isPending ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <QrCode className="mr-2 h-4 w-4" />
+              )}
+              {t('Connect another device')}
+            </Button>
+          </div>
+        ) : error ? (
           <div className="space-y-3">
             <Alert variant="destructive">
               <AlertCircle className="h-4 w-4" />
@@ -186,6 +238,10 @@ export function ConnectDeviceDialog({ open, onOpenChange }: ConnectDeviceDialogP
                 <div className="mx-auto w-full max-w-64">
                   <PairingQrCode value={links.browserLink} label={t('Browser sign-in QR code')} />
                 </div>
+                <Button variant="outline" onClick={handleCopyLink}>
+                  <Copy className="mr-2 h-4 w-4" />
+                  {t('Copy link')}
+                </Button>
                 <p className="text-xs text-muted-foreground">{t(BROWSER_HINT)}</p>
               </TabsContent>
             </Tabs>

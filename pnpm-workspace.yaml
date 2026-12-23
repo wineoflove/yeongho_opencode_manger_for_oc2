@@ -5,6 +5,16 @@ packages:
   - ocm-cli
   - '!workspace/**'
 
+catalog:
+  '@opencode/client': 2.6.6
+  '@opencode/plugin': 2.6.6
+  '@opencode/schema': 2.6.6
+  '@opencode/theme': 2.6.6
+  '@opentui/core': 0.8.4
+  '@opentui/solid': 0.8.4
+  effect: 4.1.0
+  solid-js: 1.9.18
+
 onlyBuiltDependencies:
   - better-sqlite3
   - esbuild

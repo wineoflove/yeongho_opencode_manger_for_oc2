@@ -8,10 +8,10 @@ import { applyRecordedShortcut, applyTuiKeybindImport, parseTuiKeybindConfig } f
 import { showToast } from '@/lib/toast'
 import { msg, t, tn } from '@/i18n/translate'
 
-const CONVERSATION_ACTIONS = ['submit', 'abort', 'clearPrompt', 'toggleMode', 'undo', 'redo', 'compact', 'fork', 'timeline', 'exportSession', 'selectModel', 'variantCycle', 'favoriteCycle', 'halfPageUp', 'halfPageDown', 'speakVisible']
+const CONVERSATION_ACTIONS = ['submit', 'abort', 'clearPrompt', 'toggleMode', 'undo', 'redo', 'compact', 'fork', 'timeline', 'exportSession', 'selectModel', 'variantCycle', 'favoriteCycle', 'halfPageUp', 'halfPageDown', 'speakVisible', 'verbosityCycle']
 const NAVIGATION_ACTIONS = ['settings', 'sessions', 'switchPickerTab', 'newSession', 'closeSession', 'toggleSidebar', 'toggleTerminal', 'toggleSourceControl']
 
-const ACTION_LABELS: Record<string, string> = {
+const ACTION_LABELS = {
   submit: msg('Submit'),
   abort: msg('Abort'),
   clearPrompt: msg('Clear prompt'),
@@ -28,6 +28,7 @@ const ACTION_LABELS: Record<string, string> = {
   halfPageUp: msg('Half page up'),
   halfPageDown: msg('Half page down'),
   speakVisible: msg('Read visible replies'),
+  verbosityCycle: msg('Cycle transcript verbosity'),
   settings: msg('Settings'),
   sessions: msg('Sessions'),
   switchPickerTab: msg('Switch picker tab'),
@@ -36,10 +37,14 @@ const ACTION_LABELS: Record<string, string> = {
   toggleSidebar: msg('Toggle sidebar'),
   toggleTerminal: msg('Toggle terminal'),
   toggleSourceControl: msg('Toggle source control'),
+} satisfies Record<string, string>
+
+function hasActionLabel(action: string): action is keyof typeof ACTION_LABELS {
+  return Object.hasOwn(ACTION_LABELS, action)
 }
 
 const formatActionLabel = (action: string): string =>
-  Object.hasOwn(ACTION_LABELS, action) ? t(ACTION_LABELS[action]) : action.replace(/([A-Z])/g, ' $1').trim()
+  hasActionLabel(action) ? t(ACTION_LABELS[action]) : action.replace(/([A-Z])/g, ' $1').trim()
 
 interface ShortcutGroup {
   title: string
@@ -330,7 +335,7 @@ export function KeyboardShortcuts() {
       updateSettingsRef.current({
         keyboardShortcuts: applied.keyboardShortcuts,
         directShortcuts: applied.directShortcuts,
-        ...(applied.leaderKey ? { leaderKey: applied.leaderKey } : {}),
+        leaderKey: applied.leaderKey,
       })
       setTempShortcuts(applied.keyboardShortcuts)
       if (applied.leaderKey !== undefined) {

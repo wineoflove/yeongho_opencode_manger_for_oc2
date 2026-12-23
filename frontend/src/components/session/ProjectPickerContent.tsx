@@ -4,13 +4,11 @@ import { useNavigableRepos } from '@/hooks/useSidebarRepoGroups'
 import { LocalRepoNewSessionButton } from '@/components/navigation/RepoSessionNav'
 import { isRepoReady } from '@/components/navigation/sidebar-session-tree'
 import { cn, getRepoBranchLabel, getRepoDisplayName } from '@/lib/utils'
-import {
-  PickerSearchBar,
-  optionId,
-  usePickerCursor,
-  usePickerKeyNav,
-} from '@/components/session/usePickerKeyboardNav'
 import { t } from '@/i18n/translate'
+import { PickerSearchBar } from '@/components/session/PickerSearchBar'
+import { optionId, usePickerCursor, usePickerKeyNav } from '@/components/session/picker-cursor'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { MoreHorizontal } from 'lucide-react'
 
 interface ProjectPickerContentProps {
   open: boolean
@@ -20,6 +18,7 @@ interface ProjectPickerContentProps {
   switchHint: string
   searchInputRef: React.RefObject<HTMLInputElement | null>
   searchTrailing?: React.ReactNode
+  onSetDefault?: (repo: Repo) => void
 }
 
 interface ProjectPickerRow {
@@ -35,6 +34,7 @@ export function ProjectPickerContent({
   switchHint,
   searchInputRef,
   searchTrailing,
+  onSetDefault,
 }: ProjectPickerContentProps) {
   const { repos, isLoading } = useNavigableRepos()
   const listId = useId()
@@ -161,6 +161,22 @@ export function ProjectPickerContent({
                   <LocalRepoNewSessionButton repo={repo} onOpenSession={onNavigate} />
                 ) : (
                   <span className="shrink-0 pr-2 text-xs text-muted-foreground">{t('Not ready')}</span>
+                )}
+                {onSetDefault && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label={t('Actions for {name}', { name: getRepoDisplayName(repo) })}
+                        className="flex size-11 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
+                      >
+                        <MoreHorizontal aria-hidden="true" className="size-4" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem onSelect={() => onSetDefault(repo)}>{t('Set as default')}</DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 )}
               </div>
             )

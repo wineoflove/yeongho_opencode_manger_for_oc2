@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { z } from 'zod'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Loader2, Check, Download } from 'lucide-react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
@@ -8,6 +9,16 @@ import { showToast } from '@/lib/toast'
 import { refreshOpenCodeServerCaches } from '@/lib/queryInvalidation'
 import { t } from '@/i18n/translate'
 import { intlLocale } from '@/i18n/format'
+
+const installFailureSchema = z.object({
+  response: z.object({
+    data: z.object({
+      recovered: z.boolean().optional(),
+      recoveryMessage: z.string().optional(),
+      newVersion: z.string().optional(),
+    }),
+  }),
+})
 
 interface VersionSelectDialogProps {
   open: boolean
@@ -32,31 +43,16 @@ export function VersionSelectDialog({ open, onOpenChange }: VersionSelectDialogP
       showToast.success(result.message)
       onOpenChange(false)
     },
-    onError: (error) => {
-      if (error && typeof error === 'object' && 'response' in error) {
-        const response = (
-          error as {
-            response?: {
-              data?: {
-                recovered?: boolean
-                recoveryMessage?: string
-                newVersion?: string
-              }
-            }
-          }
-        ).response
-        const data = response?.data
-
-        if (data?.recovered && data.newVersion) {
-          refreshOpenCodeServerCaches(queryClient, data.newVersion)
-          showToast.success(
-            t('Install failed but server recovered at v{version}', {
-              version: data.newVersion,
-            }),
-          )
+    onError: (cause) => {
+      const parsed = installFailureSchema.safeParse(cause)
+      if (parsed.success) {
+        const { recovered, recoveryMessage, newVersion } = parsed.data.response.data
+        if (recovered && newVersion) {
+          refreshOpenCodeServerCaches(queryClient, newVersion)
+          showToast.success(t('Install failed but server recovered at v{version}', { version: newVersion }))
         } else {
           refreshOpenCodeServerCaches(queryClient)
-          showToast.error(data?.recoveryMessage || t('Failed to install version'))
+          showToast.error(recoveryMessage || t('Failed to install version'))
         }
       } else {
         refreshOpenCodeServerCaches(queryClient)

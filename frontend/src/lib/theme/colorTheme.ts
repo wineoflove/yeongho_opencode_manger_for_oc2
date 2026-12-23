@@ -1,5 +1,7 @@
+import { z } from 'zod'
 import { getOpenCodeTheme, MANAGER_COLOR_THEME_ID } from '@opencode-manager/shared/themes'
 import type { ColorThemeId, HexColor } from '@opencode-manager/shared/themes'
+import type { FontSize } from '@opencode-manager/shared/schemas'
 
 const MANAGER_THEME_TOKENS = [
   'background',
@@ -7,7 +9,9 @@ const MANAGER_THEME_TOKENS = [
   'foreground',
   'card',
   'card-hover',
+  'card-foreground',
   'border',
+  'ring',
   'primary',
   'primary-hover',
   'primary-foreground',
@@ -16,6 +20,7 @@ const MANAGER_THEME_TOKENS = [
   'input',
   'muted',
   'popover',
+  'popover-foreground',
   'destructive',
   'destructive-foreground',
   'secondary',
@@ -53,11 +58,22 @@ export type ThemeMode = 'light' | 'dark'
 
 export const APPEARANCE_STORAGE_KEY = 'ocm-appearance'
 
-interface AppearanceSnapshot {
-  dark: boolean
-  tokens: Record<string, string> | null
-  themeColor: string
+export const FONT_SIZE_STORAGE_KEY = 'ocm-font-size'
+
+const FONT_SIZE_SCALE: Record<FontSize, string> = {
+  small: '87.5%',
+  medium: '100%',
+  large: '112.5%',
+  xlarge: '125%',
 }
+
+export const AppearanceSnapshotSchema = z.object({
+  dark: z.boolean(),
+  tokens: z.record(z.string(), z.string()).nullable(),
+  themeColor: z.string(),
+})
+
+export type AppearanceSnapshot = z.infer<typeof AppearanceSnapshotSchema>
 
 const MANAGER_BROWSER_THEME_COLOR = {
   dark: '#0a0a0a',
@@ -121,11 +137,14 @@ export function resolveColorThemeTokens(
     foreground: ink,
     card: mix(4),
     'card-hover': mix(7),
+    'card-foreground': ink,
     popover: mix(5),
+    'popover-foreground': ink,
     muted: mix(6),
     accent: mix(10),
     secondary: mix(10),
     border: mix(14),
+    ring: mutedForeground,
     input: mix(16),
     'muted-foreground': mutedForeground,
     primary,
@@ -162,12 +181,16 @@ export function resolveColorThemeTokens(
   }
 }
 
-function persistAppearance(snapshot: AppearanceSnapshot): void {
+function persistStorageValue(key: string, value: string): void {
   try {
-    window.localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(snapshot))
+    window.localStorage.setItem(key, value)
   } catch {
     return
   }
+}
+
+function persistAppearance(snapshot: AppearanceSnapshot): void {
+  persistStorageValue(APPEARANCE_STORAGE_KEY, JSON.stringify(snapshot))
 }
 
 export function applyColorTheme(
@@ -192,4 +215,11 @@ export function applyColorTheme(
     ?.setAttribute('content', themeColor)
 
   persistAppearance({ dark: isDark, tokens: resolved, themeColor })
+}
+
+export function applyFontSize(root: HTMLElement, fontSize: FontSize | undefined): void {
+  const scale = FONT_SIZE_SCALE[fontSize ?? 'medium']
+
+  root.style.fontSize = scale
+  persistStorageValue(FONT_SIZE_STORAGE_KEY, scale)
 }

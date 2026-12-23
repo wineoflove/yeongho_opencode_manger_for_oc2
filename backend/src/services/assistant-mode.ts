@@ -4,7 +4,6 @@ import type { Repo } from '@opencode-manager/shared/types'
 import type {
   AssistantModeStatus,
   AssistantModeInitRequest,
-  OpenCodeConfigInput,
 } from '@opencode-manager/shared/types'
 import {
   readFileContent,
@@ -12,12 +11,19 @@ import {
   fileExists,
   ensureDirectoryExists,
 } from './file-operations'
-import { ASSISTANT_NOTIFICATION_LIMITS, AssistantSettingsPatchSchema, OpenCodeConfigSchema, DEFAULT_KEYBOARD_SHORTCUTS, DEFAULT_LEADER_KEY, MANAGER_TOOL_NAME } from '@opencode-manager/shared/schemas'
+import { ASSISTANT_NOTIFICATION_LIMITS, AssistantSettingsPatchSchema, DEFAULT_KEYBOARD_SHORTCUTS, DEFAULT_LEADER_KEY, MANAGER_TOOL_NAME } from '@opencode-manager/shared/schemas'
 import { MANAGER_COLOR_THEME_ID, OPENCODE_THEMES } from '@opencode-manager/shared/themes'
-import { ASSISTANT_REPO_ID, ASSISTANT_REPO_PATH, ASSISTANT_OPENCODE_DIR_NAME } from '@opencode-manager/shared/utils'
+import { ASSISTANT_REPO_ID, ASSISTANT_REPO_PATH, ASSISTANT_OPENCODE_DIR_NAME, JsonValueSchema, parseJsonc, parseJsonObject, parseJsonString, type JsonObject, type JsonValue } from '@opencode-manager/shared/utils'
 import { getAssistantModePath, getReposPath } from '@opencode-manager/shared/config/env'
+import type { OpenCodeApi, OpenCodeConfigInfo } from '@opencode-manager/shared/opencode'
+import { validateOpenCodeConfig } from '@opencode-manager/shared/opencode/config-validation'
 import type { Database } from 'bun:sqlite'
 import { ensureAssistantRepo } from '../db/queries'
+import { applyOpenCodeConfigEdits, removeOpenCodeConfigProperty, V1_ENTITY_PATHS, type OpenCodeConfigPathOperation } from './opencode-config-file'
+import { readConfigValueAtPath, restoreOpenCodeConfigReferences } from './opencode-config-references'
+import { readOpenCodeConfigDocuments } from './opencode-config-effective'
+import { logger } from '../utils/logger'
+import { withFileLock } from '../utils/atomic-json'
 
 
 const ASSISTANT_MODE_DIR = ASSISTANT_REPO_PATH
@@ -221,8 +227,7 @@ function matchesGeneratedAssistantDefaultAgentMd(content: string): boolean {
   return contentHash === currentHash || contentHash === previousHash || contentHash === legacyHash
 }
 
-function matchesGeneratedAssistantAgentPrompt(content: unknown): content is string {
-  if (typeof content !== 'string') return false
+function matchesGeneratedAssistantAgentPrompt(content: string): boolean {
   const currentHash = hashContent(buildAssistantAgentPrompt())
   const previousHash = hashContent(buildPreviousAssistantAgentPrompt())
   const legacyHash = hashContent(buildLegacyAssistantAgentPrompt())
@@ -301,7 +306,17 @@ function buildAssistantAgentPrompt(): string {
   ].join('\n')
 }
 
-function buildAssistantAgentPermission(): { read: 'allow'; edit: 'allow'; glob: 'allow'; grep: 'allow'; list: 'allow'; shell: 'allow'; external_directory: 'ask' } {
+interface AssistantAgentPermission {
+  read: 'allow'
+  edit: 'allow'
+  glob: 'allow'
+  grep: 'allow'
+  list: 'allow'
+  shell: 'allow'
+  external_directory: 'ask'
+}
+
+function buildAssistantAgentPermission(): AssistantAgentPermission {
   return {
     read: 'allow',
     edit: 'allow',
@@ -402,6 +417,8 @@ Body matches \`CreateScheduleJobRequest\` schema (discriminated union with \`sch
 Optional \`workspaceMode\` sets where runs execute: \`worktree\` (default, a fresh worktree removed after each run), \`kept-worktree\` (a fresh worktree kept after each run), or \`shared-worktree\` (one worktree and branch reused by every run). Kept and shared worktrees are listed with \`GET /repos/:repoId/schedules/:jobId/worktrees\`. Removing schedule worktrees is done by the user in the Manager UI.
 
 Optional \`sandbox: { enabled, resources: { cpus, memoryMib } | null }\` runs the scheduled session and its subagents in a dedicated sandbox microVM with Docker available. It works only for schedules on the local OpenCode server, requires server sandboxing to be enabled in settings, and the VM and its Docker volume are removed after each run. The run fails if the VM cannot start.
+
+Optional \`showInInbox\` (default \`true\`). When \`false\`, successful runs are stored as already viewed and send no completion push; failed runs still appear in the Reports inbox, and a session execution failure still sends the error push. \`PATCH\` accepts it too, and a change applies to runs that finish afterwards.
 
 \`\`\`json
 {
@@ -582,18 +599,15 @@ Sending is rate limited to **10 notifications per minute**. Beyond that the tool
 `
 }
 
-type AssistantSettingsKey = keyof typeof AssistantSettingsPatchSchema.shape
-
-const ASSISTANT_SETTINGS_KEY_NOTES: Partial<Record<AssistantSettingsKey, string>> = {
-  tts: 'Non-secret TTS preferences (`enabled`, `provider`, `autoPlay`, `voice`, `model`, `speed`). TTS must already be configured in the UI (the endpoint returns 400 otherwise).',
-  stt: 'Non-secret STT preferences (`enabled`, `provider`, `model`, `language`). STT must already be configured in the UI (the endpoint returns 400 otherwise).',
-}
+const ASSISTANT_SETTINGS_KEY_NOTES = new Map<string, string>([
+  ['tts', 'Non-secret TTS preferences (`enabled`, `provider`, `autoPlay`, `voice`, `model`, `speed`). TTS must already be configured in the UI (the endpoint returns 400 otherwise).'],
+  ['stt', 'Non-secret STT preferences (`enabled`, `provider`, `model`, `language`). STT must already be configured in the UI (the endpoint returns 400 otherwise).'],
+])
 
 function buildAllowedSettingsKeysList(): string {
-  const keys = Object.keys(AssistantSettingsPatchSchema.shape) as AssistantSettingsKey[]
-  return keys
+  return [...AssistantSettingsPatchSchema.keyof().options]
     .map((key) => {
-      const note = ASSISTANT_SETTINGS_KEY_NOTES[key]
+      const note = ASSISTANT_SETTINGS_KEY_NOTES.get(key)
       return note === undefined ? `- \`${key}\`` : `- \`${key}\` — ${note}`
     })
     .join('\n')
@@ -651,12 +665,14 @@ Retrieve the user's full settings, including all preferences. Stored credentials
   preferences: {
     theme: 'dark' | 'light' | 'system',
     colorTheme?: string, // one of: ${[MANAGER_COLOR_THEME_ID, ...OPENCODE_THEMES.map((theme) => theme.id)].join(', ')}
+    fontSize?: 'small' | 'medium' | 'large' | 'xlarge',
     mode: 'plan' | 'build',
     defaultModel?: string,
     defaultAgent?: string,
     autoScroll: boolean,
     expandDiffs: boolean,
     expandToolCalls: boolean,
+    transcriptVerbosity?: 'low' | 'medium' | 'high',
     showReasoning: boolean,
     simpleChatMode: boolean,
     leaderKey?: string,
@@ -782,9 +798,9 @@ Read the merged persisted global configuration and its source files. Returns \`4
 
 ### PATCH /opencode-config
 
-Change only the paths the user asked for. Send a nested \`patch\` object naming those paths and the values to set; every path you do not name is left untouched, and a \`null\` value removes a path. Only changed fields are patched into the preferred existing source: JSONC, then JSON. New installations use opencode.jsonc. Unchanged inherited values and comments are preserved.
+Change only the paths the user asked for. Send a nested \`patch\` object naming those paths and the values to set; a path you do not name keeps its current value, and a \`null\` value removes a path. Naming a v2 entity (\`agents.<name>\`, \`commands.<name>\`, \`providers.<id>\`, \`mcp.servers.<name>\`, or \`permissions\`) also deletes its v1 counterpart (\`agent.<name>\`, \`command.<name>\`, \`provider.<id>\`, \`mcp.<name>\`, or \`permission\`) in the same edit. \`{env:…}\` and \`{file:…}\` references in fields whose value is sent back unchanged are kept. Only changed fields are patched into the preferred existing source: JSONC, then JSON. New installations use opencode.jsonc. Unchanged inherited values and comments are preserved.
 
-Send \`expectedRevision\` from a read. A \`409\` means the source files changed: read again and reconcile rather than retrying stale content.
+Send \`expectedRevision\` from a read. A \`409\` with \`expectedRevision\` and \`actualRevision\` means the revision is stale, and a \`409\` with \`paths\` means the v1 entry to remove exists only in a lower-priority config source (the \`OpenCodeConfigShadowedRemovalError\` case): read again and reconcile rather than retrying stale content. A \`409\` with neither field means OpenCode has not loaded the saved configuration since a failed reload, so a patch naming an agent, command, provider or MCP server is refused: do not retry, and tell the user to restart the OpenCode server from Settings. Patches that name no such entity still apply.
 
 **Request Body:**
 \`\`\`ts
@@ -812,34 +828,35 @@ Send \`expectedRevision\` from a read. A \`409\` means the source files changed:
 \`\`\`
 
 **Response:**
-Returns the refreshed merged configuration and source files, with secrets redacted. A semantic change is applied automatically: the Manager reloads OpenCode without restarting the server, so agents, permissions, providers, models, and plugins take effect on the next message and running sessions keep running. An \`mcp\` change is applied the same way, and only the servers whose configuration changed reconnect. Comment-only changes do nothing. Saving never silently drops unsupported fields.
+Returns the refreshed merged configuration and source files, with secrets redacted. A semantic change is applied automatically: the Manager reloads OpenCode without restarting the server, so agents, permissions, providers, models, and plugins take effect on the next message and running sessions keep running. An \`mcp\` change is applied the same way, and only the servers whose configuration changed reconnect. Comment-only changes do nothing.
 
 The response adds \`restartRequired: true\` only when the automatic reload failed, for example because the OpenCode server is unavailable.
 
-Returns \`400\` for invalid configuration or a \`<redacted>\` value (\`paths\` lists them), and \`409\` for a stale revision.
+Returns \`400\` for invalid configuration or a \`<redacted>\` value (\`paths\` lists them), and \`409\` when \`expectedRevision\` is stale, the v1 entry to remove exists only in a lower-priority config source, or an entity patch arrives while an OpenCode restart is pending.
 
 ### GET /opencode-config/mcp
 
-List the configured MCP servers with their stored shape, enabled state, and live connection status. Use this to answer questions about MCP servers instead of reading the whole configuration. Header and environment values are never returned.
+List the configured MCP servers with their enabled state and live connection status. Use this to answer questions about MCP servers instead of reading the whole configuration. Header and environment values are never returned.
 
-\`type\` is \`local\` or \`remote\`, and \`command\` or \`url\` is included for the matching type. \`enabled\` reflects the stored flag. \`shape\` is \`servers\` for a native \`mcp.servers.<name>\` entry or \`legacy\` for a flat \`mcp.<name>\` entry, so you can address the entry by the path it actually uses. \`status\` is the live OpenCode status (\`connected\`, \`pending\`, \`disabled\`, \`failed\`, or \`needs_auth\`) when the server is reachable, and \`error\` carries the failure reason.
+\`type\` is \`local\` or \`remote\`, and \`command\` or \`url\` is included for the matching type. \`enabled\` reflects the stored flag. Every entry comes from a native \`mcp.servers.<name>\` entry, so address it by that path; saving \`mcp.servers.<name>\` replaces a flat \`mcp.<name>\` entry left by an older config. \`status\` is the live OpenCode status (\`connected\`, \`pending\`, \`disabled\`, \`failed\`, or \`needs_auth\`) when the server is reachable, and \`error\` carries the failure reason.
 
 **Response:**
 \`\`\`ts
 {
-  revision: string | null
+  revision: string
   servers: Array<{
     name: string
     type: 'local' | 'remote'
     command?: string[]
     url?: string
     enabled: boolean
-    shape: 'servers' | 'legacy'
     status?: 'connected' | 'pending' | 'disabled' | 'failed' | 'needs_auth'
     error?: string
   }>
 }
 \`\`\`
+
+GET /opencode-config/mcp returns \`503\` when the OpenCode server is unreachable.
 
 When the response contains \`restartRequired: true\`, tell the user to restart the OpenCode server from Settings. Never attempt the restart yourself: it would terminate your own session.
 
@@ -848,7 +865,7 @@ Only changes to how the OpenCode process is launched need a user restart from Se
 ## Safety
 
 - The settings PATCH endpoint rejects any attempt to modify credentials, API keys, or other sensitive settings; guide the user to the full UI for Git, TTS, and STT credentials
-- PATCH /opencode-config patches only the paths you name, including \`plugin\`, \`mcp\`, and \`provider\` entries; change only the keys the user explicitly asked for and never add plugins, MCP servers, or provider credentials the user did not request
+- PATCH /opencode-config patches only the paths you name, including \`plugins\`, \`mcp.servers\`, and \`providers\` entries; change only the keys the user explicitly asked for and never add plugins, MCP servers, or provider credentials the user did not request
 - GET /opencode-config redacts secrets; never reconstruct a secret you did not read, and never send a \`<redacted>\` value back
 - The settings PATCH endpoint does NOT trigger an OpenCode reload or restart
 `
@@ -1133,18 +1150,25 @@ Fork a session, optionally before a specific message. Omit \`beforeMessageId\` t
 `
 }
 
-export function buildAssistantOpenCodeConfig(): OpenCodeConfigInput {
-  const config: OpenCodeConfigInput = {
+export function buildAssistantOpenCodeConfig(): OpenCodeConfigInfo {
+  const permission = buildAssistantAgentPermission()
+  const config: OpenCodeConfigInfo = {
     default_agent: ASSISTANT_DEFAULT_AGENT_NAME,
-    permission: buildAssistantAgentPermission(),
-    agent: {
+    permissions: Object.entries(permission).map(([action, effect]) => ({
+      action,
+      resource: '*',
+      effect,
+    })),
+    agents: {
       [ASSISTANT_DEFAULT_AGENT_NAME]: { mode: 'primary' },
     },
   }
 
-  const result = OpenCodeConfigSchema.safeParse(config)
+  const result = validateOpenCodeConfig(config)
   if (!result.success) {
-    throw new Error(`Generated OpenCode config is invalid: ${result.error.message}`)
+    throw new Error(
+      `Generated OpenCode config is invalid: ${result.issues.map((issue) => `${issue.path}: ${issue.message}`).join(', ')}`,
+    )
   }
 
   return config
@@ -1164,8 +1188,6 @@ export async function ensureAssistantMode(
   const assistantAgentPath = getAssistantDefaultAgentPath(assistantDir)
 
   const agentsMdExists = await fileExists(agentsMdPath)
-  const opencodeJsonExists = await fileExists(opencodeJsonPath)
-
   const overwriteOpenCodeConfig = options?.overwriteOpenCodeConfig ?? false
 
   const overwriteAgentsMd = options?.overwriteAgentsMd ?? false
@@ -1192,47 +1214,36 @@ export async function ensureAssistantMode(
     await writeFileContent(agentsMdPath, agentsMdContent)
   }
 
-  const hasLegacyOpenCodeConfig = opencodeJsonExists && await isLegacyAssistantOpenCodeConfig(opencodeJsonPath)
+  const opencodeJsonUpdated = await withFileLock(opencodeJsonPath, async () => {
+    const opencodeJsonExists = await fileExists(opencodeJsonPath)
+    const existingOpenCodeJsonContent = opencodeJsonExists ? await readFileContent(opencodeJsonPath) : undefined
+    const parsedOpenCodeConfig = existingOpenCodeJsonContent === undefined
+      ? undefined
+      : parseAssistantOpenCodeConfig(existingOpenCodeJsonContent)
+    const hasV1OpenCodeConfig = parsedOpenCodeConfig !== undefined && hasAssistantV1OpenCodeConfig(parsedOpenCodeConfig)
+    const existingOpenCodeConfig = parsedOpenCodeConfig
 
-  let opencodeJsonUpdated = false
-  if (!opencodeJsonExists || overwriteOpenCodeConfig || hasLegacyOpenCodeConfig) {
-    const config = hasLegacyOpenCodeConfig && opencodeJsonExists
-      ? await (async () => {
-          try {
-            const existingContent = await readFileContent(opencodeJsonPath)
-            const existingConfig = JSON.parse(existingContent) as OpenCodeConfigInput
-            const mergedConfig = mergeAssistantOpenCodeConfig(existingConfig)
-            return assistantOpenCodeConfigHasGeneratedAgentPersona(mergedConfig)
-              ? stripGeneratedAssistantAgentPersona(mergedConfig)
-              : mergedConfig
-          } catch {
-            return buildAssistantOpenCodeConfig()
-          }
-        })()
-      : buildAssistantOpenCodeConfig()
-    await writeFileContent(opencodeJsonPath, JSON.stringify(config, null, 2))
-    opencodeJsonUpdated = true
-  } else if (opencodeJsonExists) {
-    try {
-      const existingContent = await readFileContent(opencodeJsonPath)
-      const existingConfig = JSON.parse(existingContent) as OpenCodeConfigInput
-      const repairedConfig = assistantOpenCodeConfigNeedsRepair(existingConfig)
-        ? mergeAssistantOpenCodeConfig(existingConfig)
-        : existingConfig
-      const updatedConfig = assistantOpenCodeConfigHasGeneratedAgentPersona(repairedConfig)
-        ? stripGeneratedAssistantAgentPersona(repairedConfig)
-        : repairedConfig
-
-      if (updatedConfig !== existingConfig) {
-        await writeFileContent(opencodeJsonPath, JSON.stringify(updatedConfig, null, 2))
-        opencodeJsonUpdated = true
-      }
-    } catch {
-      const config = buildAssistantOpenCodeConfig()
-      await writeFileContent(opencodeJsonPath, JSON.stringify(config, null, 2))
-      opencodeJsonUpdated = true
+    if (!opencodeJsonExists || overwriteOpenCodeConfig) {
+      await writeFileContent(opencodeJsonPath, JSON.stringify(buildAssistantOpenCodeConfig(), null, 2))
+      return true
     }
-  }
+    if (hasV1OpenCodeConfig) return false
+    if (existingOpenCodeConfig === undefined) {
+      await writeFileContent(opencodeJsonPath, JSON.stringify(buildAssistantOpenCodeConfig(), null, 2))
+      return true
+    }
+
+    const repairedConfig = assistantOpenCodeConfigNeedsRepair(existingOpenCodeConfig)
+      ? mergeAssistantOpenCodeConfig(existingOpenCodeConfig)
+      : existingOpenCodeConfig
+    const updatedConfig = assistantOpenCodeConfigHasGeneratedAgentPersona(repairedConfig)
+      ? stripGeneratedAssistantAgentPersona(repairedConfig)
+      : repairedConfig
+    if (updatedConfig === existingOpenCodeConfig) return false
+
+    await writeFileContent(opencodeJsonPath, JSON.stringify(updatedConfig, null, 2))
+    return true
+  })
 
   await ensureDirectoryExists(path.join(assistantDir, ASSISTANT_OPENCODE_DIR))
   await ensureDirectoryExists(path.join(assistantDir, ASSISTANT_OPENCODE_DIR, ASSISTANT_AGENTS_DIR))
@@ -1356,89 +1367,210 @@ export async function ensureAssistantMode(
   }
 }
 
-function assistantOpenCodeConfigNeedsRepair(config: OpenCodeConfigInput): boolean {
+function parseAssistantOpenCodeConfig(rawContent: string): JsonObject | undefined {
+  try {
+    return parseJsonObject(JsonValueSchema.optional().parse(parseJsonc(rawContent))) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
+function resolveV1EntityPath(v2Path: readonly string[]): string[] {
+  const mapping = V1_ENTITY_PATHS.find(
+    (entry) => entry.v2Path.length === v2Path.length && entry.v2Path.every((segment, index) => segment === v2Path[index]),
+  )
+  if (mapping === undefined) {
+    throw new Error(`No v1 config path is defined for ${v2Path.join('.')}`)
+  }
+  return [...mapping.v1Path]
+}
+
+const ASSISTANT_V1_AGENT_PATH = resolveV1EntityPath(['agents'])
+const ASSISTANT_V1_PERMISSION_PATH = resolveV1EntityPath(['permissions'])
+
+function hasAssistantV1OpenCodeConfig(config: JsonObject): boolean {
+  if (readConfigValueAtPath(config, ASSISTANT_V1_PERMISSION_PATH) !== undefined) return true
+  const v1Agents = parseJsonObject(readConfigValueAtPath(config, ASSISTANT_V1_AGENT_PATH))
+  return v1Agents !== null && parseJsonObject(v1Agents[ASSISTANT_DEFAULT_AGENT_NAME]) !== null
+}
+
+function assistantOpenCodeConfigNeedsRepair(config: JsonObject): boolean {
   if (config.default_agent !== ASSISTANT_DEFAULT_AGENT_NAME) return true
-  if (!config.agent || typeof config.agent !== 'object') return true
-  const assistantAgent = config.agent[ASSISTANT_DEFAULT_AGENT_NAME]
-  if (!assistantAgent || typeof assistantAgent !== 'object') return true
-  const mode = (assistantAgent as { mode?: unknown }).mode
-  if (mode !== 'primary' && mode !== 'all') return true
-  if ((assistantAgent as { disable?: unknown }).disable === true) return true
+  const agents = parseJsonObject(config.agents)
+  if (agents === null) return true
+  const assistantAgent = parseJsonObject(agents[ASSISTANT_DEFAULT_AGENT_NAME])
+  if (assistantAgent === null) return true
+  if (assistantAgent.mode !== 'primary' && assistantAgent.mode !== 'all') return true
+  if (assistantAgent.disabled === true) return true
   if (assistantOpenCodeConfigHasGeneratedAgentPersona(config)) return true
   return false
 }
 
-function assistantOpenCodeConfigHasGeneratedAgentPersona(config: OpenCodeConfigInput): boolean {
-  const agent = config.agent?.[ASSISTANT_DEFAULT_AGENT_NAME]
-  if (typeof agent !== 'object' || agent === null) return false
-  const prompt = (agent as { prompt?: unknown }).prompt
-  return matchesGeneratedAssistantAgentPrompt(prompt)
+function assistantOpenCodeConfigHasGeneratedAgentPersona(config: JsonObject): boolean {
+  return normalizeAssistantAgent(parseJsonObject(config.agents)?.[ASSISTANT_DEFAULT_AGENT_NAME]) !== undefined
 }
 
-function resolveValidAssistantMode(agent: unknown): 'primary' | 'all' {
-  const mode = (agent as { mode?: unknown } | undefined)?.mode
+function resolveValidAssistantMode(agent: JsonValue | undefined): 'primary' | 'all' {
+  const mode = parseJsonObject(agent)?.mode
   return mode === 'primary' || mode === 'all' ? mode : 'primary'
 }
 
-function stripGeneratedAssistantAgentPersona(config: OpenCodeConfigInput): OpenCodeConfigInput {
-  const existingAssistantAgent = config.agent?.[ASSISTANT_DEFAULT_AGENT_NAME]
-  const validMode = resolveValidAssistantMode(existingAssistantAgent)
+type NormalizedAssistantAgent = { mode: 'primary' | 'all' }
+
+function normalizeAssistantAgent(agent: JsonValue | undefined): NormalizedAssistantAgent | undefined {
+  const agentRecord = parseJsonObject(agent)
+  if (agentRecord === null) return undefined
+  const system = parseJsonString(agentRecord.system)
+  if (system === null || !matchesGeneratedAssistantAgentPrompt(system)) return undefined
+  return { mode: resolveValidAssistantMode(agentRecord) }
+}
+
+function normalizeAssistantAgentConfig(agent: JsonValue | undefined): JsonObject {
+  const normalized = normalizeAssistantAgent(agent)
+  return normalized === undefined ? { mode: resolveValidAssistantMode(agent) } : { mode: normalized.mode }
+}
+
+function stripGeneratedAssistantAgentPersona(config: JsonObject): JsonObject {
+  const existingAssistantAgent = parseJsonObject(config.agents)?.[ASSISTANT_DEFAULT_AGENT_NAME]
 
   return {
     ...config,
-    agent: {
-      ...(config.agent ?? {}),
-      [ASSISTANT_DEFAULT_AGENT_NAME]: { mode: validMode },
+    agents: {
+      ...(parseJsonObject(config.agents) ?? {}),
+      [ASSISTANT_DEFAULT_AGENT_NAME]: normalizeAssistantAgentConfig(existingAssistantAgent),
     },
   }
 }
 
-function mergeAssistantOpenCodeConfig(existing?: OpenCodeConfigInput): OpenCodeConfigInput {
-  const generated = buildAssistantOpenCodeConfig()
-  const existingAssistantAgent = existing?.agent?.[ASSISTANT_DEFAULT_AGENT_NAME]
-  const validMode = resolveValidAssistantMode(existingAssistantAgent)
+function assistantOpenCodeConfigJson(): JsonObject {
+  return parseJsonObject(buildAssistantOpenCodeConfig()) ?? {}
+}
 
-  const existingIsGenerated = existingAssistantAgent != null &&
-    typeof existingAssistantAgent === 'object' &&
-    matchesGeneratedAssistantAgentPrompt(
-      (existingAssistantAgent as { prompt?: unknown }).prompt,
-    )
-
-  let mergedAssistantAgent: Record<string, unknown>
-  if (existingIsGenerated) {
-    mergedAssistantAgent = { mode: validMode }
-  } else {
-    mergedAssistantAgent = {
-      ...(typeof existingAssistantAgent === 'object' && existingAssistantAgent !== null ? existingAssistantAgent : {}),
-      mode: validMode,
-      disable: false,
-    }
+function mergeAssistantOpenCodeConfig(existing?: JsonObject): JsonObject {
+  const generated = assistantOpenCodeConfigJson()
+  const existingAgents = parseJsonObject(existing?.agents) ?? {}
+  const existingAssistantAgent = existingAgents[ASSISTANT_DEFAULT_AGENT_NAME]
+  const mergedAssistantAgent = normalizeAssistantAgent(existingAssistantAgent) ?? {
+    ...(parseJsonObject(existingAssistantAgent) ?? {}),
+    mode: resolveValidAssistantMode(existingAssistantAgent),
+    disabled: false,
   }
 
-  return {
+  const merged: JsonObject = {
     ...generated,
-    ...existing,
+    ...(existing ?? {}),
     default_agent: ASSISTANT_DEFAULT_AGENT_NAME,
-    instructions: existing?.instructions ?? generated.instructions,
-    permission: existing?.permission ?? generated.permission,
-    agent: {
-      ...(existing?.agent ?? {}),
+    agents: {
+      ...existingAgents,
       [ASSISTANT_DEFAULT_AGENT_NAME]: mergedAssistantAgent,
     },
   }
+  const permissions = existing?.permissions ?? generated.permissions
+  if (permissions !== undefined) merged.permissions = permissions
+  return merged
 }
 
-async function isLegacyAssistantOpenCodeConfig(opencodeJsonPath: string): Promise<boolean> {
+function buildAssistantV1ConfigRemovalPaths(
+  config: JsonObject,
+  convertedPermissions: JsonValue | undefined,
+): string[][] {
+  const v1Agent = parseJsonObject(readConfigValueAtPath(config, ASSISTANT_V1_AGENT_PATH))
+  const removeWholeAgent = v1Agent !== null &&
+    Object.keys(v1Agent).length === 1 &&
+    parseJsonObject(v1Agent[ASSISTANT_DEFAULT_AGENT_NAME]) !== null
+
+  const paths: string[][] = [
+    removeWholeAgent ? ASSISTANT_V1_AGENT_PATH : [...ASSISTANT_V1_AGENT_PATH, ASSISTANT_DEFAULT_AGENT_NAME],
+  ]
+  if (convertedPermissions !== undefined && readConfigValueAtPath(config, ASSISTANT_V1_PERMISSION_PATH) !== undefined) {
+    paths.push(ASSISTANT_V1_PERMISSION_PATH)
+  }
+  return paths
+}
+
+function resolveConvertedAssistantAgent(agent: JsonValue | undefined, v1Agent: JsonValue | undefined): JsonObject {
+  const normalized = normalizeAssistantAgent(agent)
+  if (normalized !== undefined) return { mode: normalized.mode }
+  return parseJsonObject(agent) ?? normalizeAssistantAgentConfig(v1Agent)
+}
+
+function restoreAssistantAgentReferences(
+  agent: JsonObject,
+  resolved: OpenCodeConfigInfo,
+  raw: JsonObject,
+): JsonObject {
+  const restored = restoreOpenCodeConfigReferences(
+    { agents: { [ASSISTANT_DEFAULT_AGENT_NAME]: agent } },
+    resolved,
+    raw,
+  )
+  return parseJsonObject(readConfigValueAtPath(restored, ['agents', ASSISTANT_DEFAULT_AGENT_NAME])) ?? agent
+}
+
+export async function convertAssistantOpenCodeConfigToV2(api: OpenCodeApi): Promise<boolean> {
+  const assistantDir = getAssistantModeDirectory()
+  const opencodeJsonPath = path.join(assistantDir, ASSISTANT_OPENCODE_CONFIG_FILENAME)
   try {
-    const content = await readFileContent(opencodeJsonPath)
-    const config = JSON.parse(content) as {
-      permission?: { allow?: unknown; ask?: unknown }
-    }
-    if (Array.isArray(config.permission?.allow) || Array.isArray(config.permission?.ask)) return true
-    return false
-  } catch {
+    return await withFileLock(opencodeJsonPath, () => convertAssistantOpenCodeConfigFile(api, assistantDir, opencodeJsonPath))
+  } catch (error) {
+    logger.warn('Skipped the Assistant OpenCode config conversion:', error)
     return false
   }
+}
+
+async function convertAssistantOpenCodeConfigFile(
+  api: OpenCodeApi,
+  assistantDir: string,
+  opencodeJsonPath: string,
+): Promise<boolean> {
+  if (!await fileExists(opencodeJsonPath)) return false
+
+  const rawContent = await readFileContent(opencodeJsonPath)
+  const rawConfig = parseAssistantOpenCodeConfig(rawContent)
+  if (rawConfig === undefined || !hasAssistantV1OpenCodeConfig(rawConfig)) return false
+  if (readConfigValueAtPath(rawConfig, ['agents', ASSISTANT_DEFAULT_AGENT_NAME]) !== undefined ||
+      rawConfig.permissions !== undefined) return false
+
+  const documents = await readOpenCodeConfigDocuments(api, assistantDir)
+  const documentInfo = documents.get(path.resolve(opencodeJsonPath))
+  if (documentInfo === undefined) return false
+
+  const v1Assistants = parseJsonObject(readConfigValueAtPath(rawConfig, ASSISTANT_V1_AGENT_PATH))
+  const v1AssistantAgent = v1Assistants === null ? undefined : v1Assistants[ASSISTANT_DEFAULT_AGENT_NAME]
+  if (v1AssistantAgent !== undefined && documentInfo.agents?.[ASSISTANT_DEFAULT_AGENT_NAME] === undefined) {
+    logger.warn('Skipped the Assistant OpenCode config conversion: OpenCode returned no converted assistant agent')
+    return false
+  }
+  const setOperations: OpenCodeConfigPathOperation[] = [
+    {
+      path: ['agents', ASSISTANT_DEFAULT_AGENT_NAME],
+      value: restoreAssistantAgentReferences(
+        resolveConvertedAssistantAgent(
+          documentInfo.agents?.[ASSISTANT_DEFAULT_AGENT_NAME],
+          v1AssistantAgent,
+        ),
+        documentInfo,
+        rawConfig,
+      ),
+    },
+  ]
+  if (documentInfo.permissions !== undefined) {
+    setOperations.push({ path: ['permissions'], value: documentInfo.permissions })
+  }
+
+  let updatedText = applyOpenCodeConfigEdits(rawContent, setOperations)
+  for (const removalPath of buildAssistantV1ConfigRemovalPaths(rawConfig, documentInfo.permissions)) {
+    updatedText = removeOpenCodeConfigProperty(updatedText, removalPath)
+  }
+
+  const validation = validateOpenCodeConfig(JsonValueSchema.optional().parse(parseJsonc(updatedText)))
+  if (!validation.success) {
+    logger.warn('Skipped the Assistant OpenCode config conversion: the converted config is invalid', validation.issues)
+    return false
+  }
+
+  await writeFileContent(opencodeJsonPath, updatedText)
+  return true
 }
 
 export async function getAssistantModeStatus(repo: Repo): Promise<AssistantModeStatus> {

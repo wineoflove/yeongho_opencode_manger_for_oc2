@@ -12,6 +12,7 @@ import { intlLocale } from '@/i18n/format'
 
 const VIRTUALIZATION_THRESHOLD_BYTES = 50_000
 const MARKDOWN_PREVIEW_SIZE_LIMIT = 1_000_000
+const MAX_INLINE_LINE_NODES = 2_000
 const SUCCESS_TINT_BUTTON_CLASS =
   'h-7 w-7 p-0 border border-success bg-success/10 text-success hover:bg-success/20 hover:text-success dark:hover:bg-success/20'
 const DESTRUCTIVE_TINT_BUTTON_CLASS =
@@ -25,6 +26,10 @@ interface FilePreviewProps {
   onFileSaved?: () => void
   initialLineNumber?: number
   onOpenFile?: (path: string) => void
+  readOnly?: boolean
+  rawFileUrl?: string
+  resolveImageUrl?: (path: string) => string | null
+  onDownload?: () => void
 }
 
 export const FilePreview = memo(function FilePreview({
@@ -35,6 +40,10 @@ export const FilePreview = memo(function FilePreview({
   onFileSaved,
   initialLineNumber,
   onOpenFile,
+  readOnly = false,
+  rawFileUrl,
+  resolveImageUrl,
+  onDownload,
 }: FilePreviewProps) {
   const isMarkdownFile =
     file.name.toLowerCase().endsWith('.md') ||
@@ -57,14 +66,14 @@ export const FilePreview = memo(function FilePreview({
   const [localMdContent, setLocalMdContent] = useState<string | null>(null)
   const virtualizedRef = useRef<VirtualizedTextViewHandle>(null)
   const contentRef = useRef<HTMLDivElement>(null)
+  const highlightedLineRef = useRef<HTMLSpanElement>(null)
   const isMobilePreview = isMobileModal || Boolean(onCloseModal)
   const [isFullscreen, setIsFullscreen] = useState(isMobilePreview)
   const isDesktopFullscreen = isFullscreen && !isMobilePreview
-
-  const shouldVirtualize = file.size > VIRTUALIZATION_THRESHOLD_BYTES && !file.mimeType?.startsWith('image/')
+  const shouldVirtualize = !readOnly && file.size > VIRTUALIZATION_THRESHOLD_BYTES && !file.mimeType?.startsWith('image/')
   const isMarkdownTooLarge = file.size > MARKDOWN_PREVIEW_SIZE_LIMIT
   const showHtmlPreview = isHtmlFile && renderedPreview && viewMode !== 'edit'
-  const rawFileUrl = getFileApiUrl(file.path, { params: { raw: true } })
+  const effectiveRawFileUrl = rawFileUrl ?? getFileApiUrl(file.path, { params: { raw: true } })
 
   useEffect(() => {
     setFullContentLoaded(false)
@@ -98,10 +107,11 @@ export const FilePreview = memo(function FilePreview({
       const scrollPosition = (initialLineNumber - 1) * lineHeight
       setHighlightedLine(initialLineNumber)
       setTimeout(() => {
-        contentRef.current?.scrollTo({
-          top: scrollPosition,
-          behavior: 'smooth',
-        })
+        if (highlightedLineRef.current) {
+          highlightedLineRef.current.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        } else {
+          contentRef.current?.scrollTo({ top: scrollPosition, behavior: 'smooth' })
+        }
       }, 100)
       setTimeout(() => {
         setHighlightedLine(undefined)
@@ -122,6 +132,10 @@ export const FilePreview = memo(function FilePreview({
   }
 
   const handleDownload = () => {
+    if (onDownload) {
+      onDownload()
+      return
+    }
     void saveFileFromUrl(getFileApiUrl(file.path, { params: { download: true } }), file.name)
   }
 
@@ -265,13 +279,17 @@ export const FilePreview = memo(function FilePreview({
     if (file.mimeType?.startsWith('image/')) {
       return (
         <div className="flex justify-center p-4">
-          <img src={rawFileUrl} alt={file.name} className="max-w-full h-auto object-contain rounded" />
+          <img
+            src={effectiveRawFileUrl}
+            alt={file.name}
+            className="max-w-full h-auto object-contain rounded"
+          />
         </div>
       )
     }
 
     if (showHtmlPreview) {
-      return <SandboxedHtmlFrame src={rawFileUrl} title={file.name} className="h-full" />
+      return <SandboxedHtmlFrame src={effectiveRawFileUrl} title={file.name} className="h-full" />
     }
 
     if (shouldVirtualize && isTextFile) {
@@ -309,9 +327,10 @@ export const FilePreview = memo(function FilePreview({
               ) : fullContent ? (
                 <MarkdownRenderer
                   content={fullContent}
-                  onContentChange={handleFullMarkdownContentChange}
+                  onContentChange={readOnly ? undefined : handleFullMarkdownContentChange}
                   filePath={file.path}
                   onOpenFile={onOpenFile}
+                  resolveImageUrl={resolveImageUrl}
                 />
               ) : null}
             </>
@@ -320,7 +339,16 @@ export const FilePreview = memo(function FilePreview({
       )
     }
 
-    if (file.content === undefined) return null
+    if (file.content === undefined) {
+      if (readOnly) {
+        return (
+          <div className="text-center text-muted-foreground py-8">
+            File too large to preview inline — download to view content
+          </div>
+        )
+      }
+      return null
+    }
 
     if (isTextFile) {
       if (viewMode === 'edit') {
@@ -344,7 +372,9 @@ export const FilePreview = memo(function FilePreview({
         const displayContent = isMarkdownFile ? (localMdContent ?? textContent) : textContent
         if (!displayContent) {
           return (
-            <div className="text-center text-muted-foreground py-8">{t('Empty file - click Edit to add content')}</div>
+            <div className="text-center text-muted-foreground py-8">
+              {readOnly ? t('Empty file') : t('Empty file - click Edit to add content')}
+            </div>
           )
         }
 
@@ -352,14 +382,51 @@ export const FilePreview = memo(function FilePreview({
           return (
             <MarkdownRenderer
               content={displayContent}
-              onContentChange={handleLocalMarkdownContentChange}
+              onContentChange={readOnly ? undefined : handleLocalMarkdownContentChange}
               filePath={file.path}
               onOpenFile={onOpenFile}
+              resolveImageUrl={resolveImageUrl}
             />
           )
         }
 
         const lines = displayContent.split('\n')
+        if (readOnly && lines.length > MAX_INLINE_LINE_NODES) {
+          const wrapClass = lineWrap
+            ? 'whitespace-pre-wrap break-words overflow-x-hidden'
+            : 'whitespace-pre overflow-x-auto'
+          const targetIndex =
+            highlightedLine !== undefined && highlightedLine >= 1 && highlightedLine <= lines.length
+              ? highlightedLine - 1
+              : -1
+          if (targetIndex >= 0) {
+            const before = targetIndex > 0 ? `${lines.slice(0, targetIndex).join('\n')}\n` : ''
+            const after = targetIndex < lines.length - 1 ? `\n${lines.slice(targetIndex + 1).join('\n')}` : ''
+            return (
+              <pre
+                data-testid="large-text-preview"
+                className={`pb-[200px] p-3 text-sm leading-[20px] bg-muted text-foreground rounded font-mono ${wrapClass}`}
+              >
+                {before}
+                <span
+                  ref={highlightedLineRef}
+                  className="bg-warning/30 transition-colors duration-300"
+                >
+                  {lines[targetIndex] || ' '}
+                </span>
+                {after}
+              </pre>
+            )
+          }
+          return (
+            <pre
+              data-testid="large-text-preview"
+              className={`pb-[200px] p-3 text-sm leading-[20px] bg-muted text-foreground rounded font-mono ${wrapClass}`}
+            >
+              {displayContent}
+            </pre>
+          )
+        }
         return (
           <div
             className={`pb-[200px] text-sm bg-muted text-foreground rounded font-mono ${
@@ -425,9 +492,15 @@ export const FilePreview = memo(function FilePreview({
                 <span className="bg-muted px-1.5 py-0.5 rounded text-xs truncate max-w-[80px] flex-shrink-0">
                   {file.mimeType || t('Unknown')}
                 </span>
-                <span className="truncate flex-shrink-0">{formatFileSize(file.size)}</span>
-                <span className="hidden sm:inline truncate flex-shrink-0">{formatDate(file.lastModified)}</span>
-                {shouldVirtualize && <span className="text-xs text-info flex-shrink-0">{t('Virtualized')}</span>}
+                {(file.size > 0 || file.content !== undefined) && (
+                  <span className="truncate flex-shrink-0">{formatFileSize(file.size)}</span>
+                )}
+                {new Date(file.lastModified).getTime() > 0 && (
+                  <span className="hidden sm:inline truncate flex-shrink-0">{formatDate(file.lastModified)}</span>
+                )}
+                {shouldVirtualize && (
+                  <span className="text-xs text-info flex-shrink-0">{t('Virtualized')}</span>
+                )}
                 {hasVirtualizedChanges && (
                   <span className="text-xs text-warning flex-shrink-0">{t('Unsaved changes')}</span>
                 )}
@@ -455,10 +528,10 @@ export const FilePreview = memo(function FilePreview({
                 </Button>
               )}
 
-              {isHtmlFile && viewMode !== 'edit' && (
+              {!readOnly && isHtmlFile && viewMode !== 'edit' && effectiveRawFileUrl && (
                 <Button variant="outline" size="sm" asChild className="h-7 w-7 p-0">
                   <a
-                    href={rawFileUrl}
+                    href={effectiveRawFileUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     title={t('Open HTML in new tab')}
@@ -485,7 +558,7 @@ export const FilePreview = memo(function FilePreview({
                 </Button>
               )}
 
-              {isTextFile && viewMode !== 'edit' && (
+              {!readOnly && isTextFile && viewMode !== 'edit' && (
                 <Button
                   variant="outline"
                   size="sm"

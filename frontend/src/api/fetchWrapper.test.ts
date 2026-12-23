@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getLocale, setLocale, type Locale } from '@/i18n/locale'
 import { parseNetworkError } from '@/lib/opencode-errors'
+import { z } from 'zod'
+import { createFetchFake, type FetchRouteResult } from '@/test/fetchFake'
 import { FetchError, fetchWrapper } from './fetchWrapper'
 
-function respondWith(body: string, status: number) {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => new Response(body, { status })),
-  )
+function installFailingRoute(reply: FetchRouteResult): void {
+  const fetchFake = createFetchFake([{ method: 'GET', path: '/api/x', respond: () => reply }])
+  fetchFake.install()
 }
 
 describe('fetchWrapper error bodies', () => {
@@ -22,9 +22,12 @@ describe('fetchWrapper error bodies', () => {
   })
 
   it('uses the JSON error message', async () => {
-    respondWith(JSON.stringify({ error: 'Session not found', code: 'NOT_FOUND' }), 404)
+    installFailingRoute({ status: 404, json: { error: 'Session not found', code: 'NOT_FOUND' } })
 
-    await expect(fetchWrapper('/api/x')).rejects.toMatchObject({
+    const request = fetchWrapper('/api/x', z.object({}))
+
+    await expect(request).rejects.toBeInstanceOf(FetchError)
+    await expect(request).rejects.toMatchObject({
       message: 'Session not found',
       statusCode: 404,
       code: 'NOT_FOUND',
@@ -33,23 +36,24 @@ describe('fetchWrapper error bodies', () => {
 
   it('localizes local fallback errors but preserves machine-readable failure codes', async () => {
     setLocale('ko')
-    respondWith('<html>private gateway body</html>', 524)
-    await expect(fetchWrapper('/api/x')).rejects.toMatchObject({
+    installFailingRoute({ status: 524, text: '<html>private gateway body</html>' })
+    await expect(fetchWrapper('/api/x', z.object({}))).rejects.toMatchObject({
       message: '요청에 실패했습니다 (상태 코드: 524)',
       statusCode: 524,
     })
-    respondWith('not JSON', 200)
-    await expect(fetchWrapper('/api/x')).rejects.toMatchObject({
+    installFailingRoute({ status: 200, text: 'not JSON' })
+    await expect(fetchWrapper('/api/x', z.object({}))).rejects.toMatchObject({
       message: 'JSON 응답이 올바르지 않습니다',
       code: 'INVALID_JSON',
     })
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => {
+    createFetchFake([{
+      method: 'GET',
+      path: '/api/x',
+      respond: () => {
         throw new DOMException('Aborted', 'AbortError')
-      }),
-    )
-    const error = await fetchWrapper('/api/x').catch((caught: unknown) => caught)
+      },
+    }]).install()
+    const error = await fetchWrapper('/api/x', z.object({})).catch((caught: Error) => caught)
     expect(error).toMatchObject({
       message: '요청 시간이 초과되었습니다',
       statusCode: 408,
@@ -62,18 +66,61 @@ describe('fetchWrapper error bodies', () => {
   })
 
   it('keeps a plain-text error body', async () => {
-    respondWith('upstream unavailable', 502)
+    installFailingRoute({ status: 502, text: 'upstream unavailable' })
 
-    await expect(fetchWrapper('/api/x')).rejects.toMatchObject({
+    await expect(fetchWrapper('/api/x', z.object({}))).rejects.toMatchObject({
       message: 'upstream unavailable',
     })
   })
 
   it('replaces an HTML error page with a status message', async () => {
-    respondWith('<!DOCTYPE html><html><body>A timeout occurred</body></html>', 524)
+    installFailingRoute({ status: 524, text: '<!DOCTYPE html><html><body>A timeout occurred</body></html>' })
 
-    const error = await fetchWrapper('/api/x').catch((caught: unknown) => caught)
-    expect(error).toBeInstanceOf(FetchError)
-    expect((error as FetchError).message).toBe('Request failed with status 524')
+    await expect(fetchWrapper('/api/x', z.object({}))).rejects.toMatchObject({
+      message: 'Request failed with status 524',
+    })
+  })
+
+  it('renders validation detail paths that contain array indexes', async () => {
+    installFailingRoute({
+      status: 400,
+      json: {
+        error: 'Invalid request body',
+        details: [{ path: ['items', 0, 'name'], message: 'Required' }],
+      },
+    })
+
+    await expect(fetchWrapper('/api/x', z.object({}))).rejects.toMatchObject({
+      message: 'Invalid request body',
+      detail: 'items.0.name: Required',
+    })
+  })
+
+  it('validates schema-based responses', async () => {
+    installFailingRoute({ json: { count: 'not a number' } })
+
+    await expect(fetchWrapper('/api/x', z.object({ count: z.number() }))).rejects.toMatchObject({
+      statusCode: 200,
+      code: 'INVALID_RESPONSE',
+    })
+  })
+
+  it('preserves the legacy options argument and response contract', async () => {
+    const fetchFake = createFetchFake([{
+      method: 'POST',
+      path: '/api/x',
+      respond: () => ({ json: { success: true, extra: 'retained' } }),
+    }])
+    fetchFake.install()
+
+    await expect(fetchWrapper<{ success: boolean; extra: string }>('/api/x', {
+      method: 'POST',
+      params: { scope: 'fork' },
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: true }),
+    })).resolves.toEqual({ success: true, extra: 'retained' })
+    const request = fetchFake.lastRequest('POST', '/api/x')
+    expect(request?.searchParams.get('scope')).toBe('fork')
+    expect(request?.body).toEqual({ enabled: true })
   })
 })

@@ -1,7 +1,9 @@
 import * as path from 'path'
 import { existsSync } from 'fs'
 import { fileURLToPath } from 'url'
-import type { IPCServer, IPCHandler } from './ipcServer'
+import { z } from 'zod'
+import type { JsonValue } from '@opencode-manager/shared/utils'
+import type { IPCServer, IPCHandler, IpcEnvironment } from './ipcServer'
 import { CredentialProvider } from '../services/credential-provider'
 import { normalizeHost } from '../utils/git-auth'
 import { logger } from '../utils/logger'
@@ -9,7 +11,6 @@ import { logger } from '../utils/logger'
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
-/** Locates the askpass scripts from either the source tree (`src/ipc`) or the bundled backend (`dist`). */
 export function resolveAskpassScriptsDir(moduleDir: string): string {
   const sourceLayout = path.join(moduleDir, '../../scripts')
   const bundleLayout = path.join(moduleDir, '../scripts')
@@ -23,16 +24,18 @@ interface Credentials {
   password: string
 }
 
-interface AskpassRequest {
-  askpassType: 'https' | 'ssh'
-  argv: string[]
-  cwd?: string
-  repoId?: number
-}
+const AskpassRequestSchema = z.object({
+  askpassType: z.enum(['https', 'ssh']),
+  argv: z.array(z.string()),
+  cwd: z.string().optional(),
+  repoId: z.number().optional(),
+})
+
+type AskpassRequest = z.infer<typeof AskpassRequestSchema>
 
 export class AskpassHandler implements IPCHandler {
   private cache = new Map<string, Credentials>()
-  private env: Record<string, string>
+  private env: IpcEnvironment
 
   constructor(
     private ipcServer: IPCServer | undefined,
@@ -57,7 +60,8 @@ export class AskpassHandler implements IPCHandler {
     }
   }
 
-  async handle(request: AskpassRequest): Promise<string> {
+  async handle(payload: JsonValue): Promise<string> {
+    const request = AskpassRequestSchema.parse(payload)
     logger.info(`Askpass request received: type=${request.askpassType}, argv=${JSON.stringify(request.argv)}`)
     if (request.askpassType === 'https') {
       return this.handleHttpsAskpass(request)
@@ -104,8 +108,8 @@ export class AskpassHandler implements IPCHandler {
     return ''
   }
 
-  getEnv(): Record<string, string> {
-    const env: Record<string, string> = {
+  getEnv(): IpcEnvironment {
+    const env: IpcEnvironment = {
       ...this.env,
       ...(this.ipcServer?.getEnv() || {}),
     }

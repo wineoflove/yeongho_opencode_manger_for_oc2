@@ -1,6 +1,7 @@
+import { z } from 'zod'
+import { JsonValueSchema, parseJsonText, type JsonValue } from '@opencode-manager/shared/utils'
 import { FetchError } from '@opencode-manager/shared'
 import { t } from '@/i18n/translate'
-import type { ApiErrorResponse } from '@opencode-manager/shared'
 
 export { FetchError }
 
@@ -10,51 +11,58 @@ interface FetchWrapperOptions extends RequestInit {
   acceptedStatuses?: number[]
 }
 
-function formatDetails(details: unknown): string | undefined {
+const validationIssueSchema = z.object({
+  path: z.string(),
+  message: z.string(),
+})
+
+const apiErrorResponseSchema = z.object({
+  error: z.string().optional(),
+  code: z.string().optional(),
+  detail: z.string().optional(),
+  details: JsonValueSchema.optional(),
+  validationIssues: z.array(validationIssueSchema).optional(),
+  message: z.string().optional(),
+  data: z.object({ message: z.string().optional() }).optional(),
+})
+
+const validationDetailSchema = z.object({
+  path: z.array(z.union([z.string(), z.number()])).optional(),
+  message: z.string().optional(),
+})
+
+type ApiErrorBody = z.infer<typeof apiErrorResponseSchema>
+
+function formatDetails(details: JsonValue | undefined): string | undefined {
   if (Array.isArray(details)) {
     return details
-      .map((d) => {
-        if (typeof d !== 'object' || d === null) return null
-        const path = Array.isArray((d as Record<string, unknown>).path)
-          ? ((d as Record<string, unknown>).path as string[])
-          : undefined
-        const message =
-          typeof (d as Record<string, unknown>).message === 'string'
-            ? ((d as Record<string, unknown>).message as string)
-            : undefined
-        return path?.length ? `${path.join('.')}: ${message}` : message
+      .map((detail) => {
+        const parsed = validationDetailSchema.safeParse(detail)
+        if (!parsed.success) return null
+        const path = parsed.data.path
+        const message = parsed.data.message
+        return path && path.length > 0 ? `${path.join('.')}: ${message}` : message
       })
       .filter(Boolean)
       .join('; ')
   }
-  if (typeof details === 'string') return details
-  return undefined
+  const text = z.string().safeParse(details)
+  return text.success ? text.data : undefined
+}
+
+function parseErrorBody(text: string, status: number): ApiErrorBody {
+  if (!text) return { error: t('An error occurred') }
+  const parsed = apiErrorResponseSchema.safeParse(parseJsonText(text))
+  if (parsed.success) return parsed.data
+  return { error: /^\s*</.test(text) ? t('Request failed with status {status}', { status }) : text }
 }
 
 async function handleResponse(response: Response): Promise<never> {
   const text = await response.text().catch(() => '')
-  const data: ApiErrorResponse = (() => {
-    if (!text) return { error: t('An error occurred') }
-    try {
-      return JSON.parse(text) as ApiErrorResponse
-    } catch {
-      return {
-        error: /^\s*</.test(text)
-          ? t('Request failed with status {status}', {
-              status: response.status,
-            })
-          : text,
-      }
-    }
-  })()
-  const errorData = data as ApiErrorResponse & {
-    message?: string
-    data?: { message?: unknown }
-  }
-  const openCodeMessage = typeof errorData.data?.message === 'string' ? errorData.data.message : undefined
+  const data = parseErrorBody(text, response.status)
   const detail = data.detail || formatDetails(data.details)
   throw new FetchError(
-    data.error || errorData.message || openCodeMessage || t('Request failed'),
+    data.error || data.message || data.data?.message || t('Request failed'),
     response.status,
     data.code,
     detail,
@@ -63,6 +71,25 @@ async function handleResponse(response: Response): Promise<never> {
       validationIssues: data.validationIssues,
     },
   )
+}
+
+const unauthorizedListeners = new Set<() => void>()
+
+function subscribeUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener)
+  return () => {
+    unauthorizedListeners.delete(listener)
+  }
+}
+
+function notifyUnauthorized(): void {
+  unauthorizedListeners.forEach((listener) => {
+    try {
+      listener()
+    } catch {
+      return
+    }
+  })
 }
 
 function buildUrl(url: string, params?: Record<string, string | number | boolean | undefined>): URL {
@@ -93,6 +120,18 @@ async function fetchWithTimeout(url: string, options: FetchWrapperOptions = {}):
 
     if (timeoutId) clearTimeout(timeoutId)
 
+    const isRemoteServerProxy = urlObj.pathname.startsWith('/api/opencode/servers/')
+    const isManagerUnauthorized =
+      !isRemoteServerProxy || response.headers.get('x-ocm-auth-required') === '1'
+    if (
+      response.status === 401 &&
+      !acceptedStatuses?.includes(401) &&
+      !urlObj.pathname.startsWith('/api/auth/') &&
+      isManagerUnauthorized
+    ) {
+      notifyUnauthorized()
+    }
+
     if (!response.ok && !acceptedStatuses?.includes(response.status)) {
       await handleResponse(response)
     }
@@ -107,14 +146,30 @@ async function fetchWithTimeout(url: string, options: FetchWrapperOptions = {}):
   }
 }
 
-async function fetchWrapper<T = unknown>(url: string, options: FetchWrapperOptions = {}): Promise<T> {
+function fetchWrapper<T>(
+  url: string,
+  schema: z.ZodType<T>,
+  options?: FetchWrapperOptions,
+): Promise<T>
+function fetchWrapper<T = unknown>(url: string, options?: FetchWrapperOptions): Promise<T>
+async function fetchWrapper<T>(
+  url: string,
+  schemaOrOptions: z.ZodType<T> | FetchWrapperOptions = {},
+  options: FetchWrapperOptions = {},
+): Promise<T> {
+  const schema = 'safeParse' in schemaOrOptions ? schemaOrOptions : undefined
+  if (!('safeParse' in schemaOrOptions)) options = schemaOrOptions
   const response = await fetchWithTimeout(url, options)
 
-  try {
-    return await response.json()
-  } catch {
+  const body = await response.json().catch(() => {
     throw new FetchError(t('Invalid JSON response'), response.status, 'INVALID_JSON')
+  })
+  if (!schema) return body
+  const parsed = schema.safeParse(body)
+  if (!parsed.success) {
+    throw new FetchError(t('Unexpected response body'), response.status, 'INVALID_RESPONSE', parsed.error.message)
   }
+  return parsed.data
 }
 
 async function fetchWrapperVoid(url: string, options: FetchWrapperOptions = {}): Promise<void> {
@@ -126,4 +181,4 @@ async function fetchWrapperBlob(url: string, options: FetchWrapperOptions = {}):
   return response.blob()
 }
 
-export { fetchWrapper, fetchWrapperVoid, fetchWrapperBlob }
+export { fetchWrapper, fetchWrapperVoid, fetchWrapperBlob, subscribeUnauthorized }

@@ -85,11 +85,7 @@ const ManagerToolNotificationParamsSchema = z
 const ManagerToolRequestParamsSchema = z
   .object({
     method: z.enum(MANAGER_TOOL_ALLOWED_METHODS).describe('The HTTP method for the internal API route.'),
-    path: z
-      .string()
-      .min(1)
-      .max(500)
-      .describe('The internal API route path, such as /settings or /repos/0/schedules. Query strings are allowed.'),
+    path: z.string().min(1).max(500).describe('The internal API route path, such as /settings or /repos/0/schedules. Query strings are allowed.'),
     body: z.record(z.string(), z.unknown()).optional().describe('The JSON request body, for POST and PATCH routes.'),
   })
   .strict()
@@ -118,7 +114,23 @@ const ManagerToolReportOutcomeParamsSchema = ScheduleOutcomeReportInputSchema.st
   'Report the real task outcome of this scheduled run once, at the end. Run completion only means the agent turn ended; this records whether the task succeeded.',
 )
 
-const MANAGER_TOOL_ACTION_PARAMS_SCHEMAS: Record<(typeof MANAGER_TOOL_ACTIONS)[number], z.ZodType> = {
+interface ManagerToolActionRequiredKeys {
+  [action: string]: string[]
+}
+
+interface ManagerToolActionParamSchemas {
+  send_notification: z.ZodType
+  request: z.ZodType
+  open_walkthrough: z.ZodType
+  show_artifact: z.ZodType
+  walkthrough_changes: z.ZodType
+  publish_walkthrough: z.ZodType
+  learning_search: z.ZodType
+  learning_record: z.ZodType
+  report_outcome: z.ZodType
+}
+
+const MANAGER_TOOL_ACTION_PARAMS_SCHEMAS: ManagerToolActionParamSchemas = {
   send_notification: ManagerToolNotificationParamsSchema,
   request: ManagerToolRequestParamsSchema,
   open_walkthrough: ManagerToolWalkthroughParamsSchema,
@@ -136,10 +148,12 @@ const MANAGER_TOOL_ACTION_PARAMS_SCHEMAS: Record<(typeof MANAGER_TOOL_ACTIONS)[n
   report_outcome: ManagerToolReportOutcomeParamsSchema,
 }
 
-export function parseAllowedRoute(route: string): {
+interface AllowedRoute {
   method: string
   path: string
-} {
+}
+
+export function parseAllowedRoute(route: string): AllowedRoute {
   const separator = route.indexOf(' ')
   return {
     method: route.slice(0, separator),
@@ -158,15 +172,15 @@ function buildRouteMatchers(): { method: string; source: string }[] {
   })
 }
 
+const jsonSchemaRequiredKeysSchema = z.object({ required: z.array(z.string()).optional() })
+
 function requiredKeysOf(schema: z.ZodType): string[] {
-  const jsonSchema = z.toJSONSchema(schema, { io: 'input' }) as {
-    required?: string[]
-  }
-  return jsonSchema.required ?? []
+  const jsonSchema = jsonSchemaRequiredKeysSchema.safeParse(z.toJSONSchema(schema, { io: 'input' }))
+  return jsonSchema.success ? jsonSchema.data.required ?? [] : []
 }
 
-function buildManagerToolInputJsonSchema(): Record<string, unknown> {
-  const jsonSchema: Record<string, unknown> = z.toJSONSchema(
+function buildManagerToolInputJsonSchema() {
+  const jsonSchema = z.toJSONSchema(
     z
       .object({
         action: z.enum(MANAGER_TOOL_ACTIONS).describe('The OpenCode Manager action to perform.'),
@@ -191,10 +205,12 @@ function buildManagerToolInputJsonSchema(): Record<string, unknown> {
   return jsonSchema
 }
 
-function buildManagerToolActionRequiredKeys(): Record<string, string[]> {
-  return Object.fromEntries(
-    MANAGER_TOOL_ACTIONS.map((name) => [name, requiredKeysOf(MANAGER_TOOL_ACTION_PARAMS_SCHEMAS[name])]),
-  )
+function buildManagerToolActionRequiredKeys(): ManagerToolActionRequiredKeys {
+  const requiredKeys: ManagerToolActionRequiredKeys = {}
+  for (const action of MANAGER_TOOL_ACTIONS) {
+    requiredKeys[action] = requiredKeysOf(MANAGER_TOOL_ACTION_PARAMS_SCHEMAS[action])
+  }
+  return requiredKeys
 }
 
 function buildManagerToolDescription(): string {
@@ -222,7 +238,6 @@ const GOAL_SESSION_ID_PROPERTY = {
   description: 'Must be the current session ID when given; other sessions are rejected.',
 }
 
-/** Agent-facing goal tools with the same names and arguments the OpenCode 1 goal tools used. */
 export const MANAGER_GOAL_TOOLS = [
   {
     name: 'get_goal',
@@ -264,7 +279,6 @@ export const MANAGER_GOAL_TOOLS = [
   },
 ] as const
 
-/** Builds the standalone manager plugin with API actions and mobile session hooks. */
 export function buildManagerToolPluginSource(id: string): string {
   return `var REQUEST_TIMEOUT_MS = ${MANAGER_TOOL_REQUEST_TIMEOUT_MS}
 

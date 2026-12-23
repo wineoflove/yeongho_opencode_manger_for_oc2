@@ -1,19 +1,27 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { remoteProjectName, type OpenCodeProject } from '@/api/opencode'
+import { useQueries } from '@tanstack/react-query'
+import { LOCAL_OPENCODE_SERVER_ID } from '@opencode-manager/shared/schemas'
+import {
+  findRemoteProjectForSession,
+  remoteProjectName,
+  type OpenCodeProject,
+} from '@/api/opencode'
 import type { Session } from '@/api/types'
 import { ActivityStateIndicator } from '@/components/activity/ActivityStateIndicator'
-import { useSessionsAcrossDirectories } from '@/hooks/useOpenCode'
+import { sessionQueryOptions, useSessionsAcrossDirectories } from '@/hooks/useOpenCode'
 import { useActiveRemoteDirectory } from '@/hooks/useActiveRemoteDirectory'
 import { useRemoteProjectsByActivity } from '@/hooks/useRemoteProjects'
 import { useOpenCodeServers, useOpenCodeServerStatuses } from '@/hooks/useOpenCodeServers'
 import { useProjectActivityState } from '@/hooks/useActiveWork'
+import { useSessionPins } from '@/hooks/useSessionPins'
 import { useSessionSearch } from '@/hooks/useSessionSearch'
 import {
   getServerProjectPath,
   getServerSessionPath,
 } from '@/lib/navigation'
-import { getSessionKey } from '@/lib/sessionKey'
+import { buildPinnedSessionKeys, buildSessionKey, getSessionKey } from '@/lib/sessionKey'
+import { partitionSessions } from '@/components/session/session-partition'
 import {
   NewSessionButton,
   RepoNavGroup,
@@ -23,13 +31,22 @@ import {
 } from '@/components/navigation/RepoSessionNav'
 import {
   SIDEBAR_SESSIONS_PER_REPO,
+  combineQuerySessions,
   isCurrentSessionItem,
+  mergeExtraSessions,
   normalizeDirectory,
   type SidebarSessionItem,
 } from '@/components/navigation/sidebar-session-tree'
 import { t } from '@/i18n/translate'
 
-function buildRemoteItem(session: Session, serverId: string, projectLabel: string): SidebarSessionItem {
+const REMOTE_SEARCH_LIMIT = 50
+
+function buildRemoteItem(
+  session: Session,
+  serverId: string,
+  projectLabel: string,
+  isPinned: boolean,
+): SidebarSessionItem {
   return {
     key: getSessionKey(session),
     session,
@@ -38,13 +55,13 @@ function buildRemoteItem(session: Session, serverId: string, projectLabel: strin
     repoLabel: projectLabel,
     branchLabel: null,
     isWorktree: false,
-    isPinned: false,
+    isPinned,
     path: getServerSessionPath(serverId, session.id),
   }
 }
 
-function RemoteProjectActivityIndicator({ serverId, directory }: { serverId: string; directory: string }) {
-  const state = useProjectActivityState(serverId, directory)
+function RemoteProjectActivityIndicator({ serverId, project }: { serverId: string; project: OpenCodeProject }) {
+  const state = useProjectActivityState(serverId, project)
 
   return <ActivityStateIndicator state={state} />
 }
@@ -53,6 +70,7 @@ interface RemoteSessionRowsProps {
   serverId: string
   projectLabel: string
   sessions: Session[]
+  pinnedKeys: ReadonlySet<string>
   isLoading: boolean
   isError: boolean
   hasMore?: boolean
@@ -64,6 +82,7 @@ function RemoteSessionRows({
   serverId,
   projectLabel,
   sessions,
+  pinnedKeys,
   isLoading,
   isError,
   hasMore,
@@ -75,6 +94,10 @@ function RemoteSessionRows({
     () => sessions.filter((session) => !session.time.archived),
     [sessions],
   )
+  const sortedSessions = useMemo(() => {
+    const { pinned, today, older } = partitionSessions(visibleSessions, pinnedKeys, getSessionKey)
+    return [...pinned, ...today, ...older]
+  }, [visibleSessions, pinnedKeys])
 
   if (isLoading) return <SessionNavStatus>{t('Loading sessions...')}</SessionNavStatus>
   if (isError) return <SessionNavStatus>{t('Failed to load sessions')}</SessionNavStatus>
@@ -82,8 +105,13 @@ function RemoteSessionRows({
 
   return (
     <>
-      {visibleSessions.map((session) => {
-        const item = buildRemoteItem(session, serverId, projectLabel)
+      {sortedSessions.map((session) => {
+        const item = buildRemoteItem(
+          session,
+          serverId,
+          projectLabel,
+          pinnedKeys.has(getSessionKey(session)),
+        )
         return (
           <SessionNavRow
             key={item.key}
@@ -109,14 +137,57 @@ interface RemoteProjectSessionsProps {
 function RemoteProjectSessions({ serverId, project, onSelectSession }: RemoteProjectSessionsProps) {
   const { data, isLoading, isError, hasNextPage } = useSessionsAcrossDirectories([project.canonical], {
     serverId,
+    project: { id: project.id },
     limit: SIDEBAR_SESSIONS_PER_REPO,
   })
+  const { data: pins } = useSessionPins()
+  const pinnedKeys = useMemo(
+    () => buildPinnedSessionKeys(pins ?? [], serverId),
+    [pins, serverId],
+  )
+  const loadedKeys = useMemo(
+    () => new Set(data.map((session) => buildSessionKey(session.location.directory, session.id))),
+    [data],
+  )
+  const projectDirectories = useMemo(() => {
+    const directories = new Set<string>()
+    for (const rawDirectory of [project.canonical, ...(project.sandboxes ?? [])]) {
+      const normalized = normalizeDirectory(rawDirectory)
+      if (normalized) directories.add(normalized)
+    }
+    return [...directories]
+  }, [project.canonical, project.sandboxes])
+  const missingPins = useMemo(
+    () =>
+      (pins ?? []).filter((pin) => {
+        if ((pin.serverId ?? LOCAL_OPENCODE_SERVER_ID) !== serverId) return false
+        const directory = normalizeDirectory(pin.directory)
+        if (!directory) return false
+        const matchesProject = projectDirectories.some(
+          (projectDir) => directory === projectDir || directory.startsWith(`${projectDir}/`),
+        )
+        if (!matchesProject) return false
+        return !loadedKeys.has(buildSessionKey(pin.directory, pin.sessionId))
+      }),
+    [pins, serverId, projectDirectories, loadedKeys],
+  )
+  const pinnedSessions = useQueries({
+    queries: missingPins.map((pin) =>
+      sessionQueryOptions(pin.sessionId, pin.directory, serverId),
+    ),
+    combine: combineQuerySessions,
+  })
+  const sessions = useMemo(
+    () => mergeExtraSessions(data, pinnedSessions),
+    [data, pinnedSessions],
+  )
 
   return (
     <RemoteSessionRows
       serverId={serverId}
       projectLabel={remoteProjectName(project)}
-      sessions={data}
+      sessions={sessions}
+      pinnedKeys={pinnedKeys}
       isLoading={isLoading}
       isError={isError}
       hasMore={Boolean(hasNextPage)}
@@ -157,7 +228,7 @@ function RemoteProjectGroup({
       isCurrent={isCurrent}
       onOpenRepo={() => onOpenProject(getServerProjectPath(serverId, project.canonical))}
       onToggle={onToggle}
-      indicator={<RemoteProjectActivityIndicator serverId={serverId} directory={project.canonical} />}
+      indicator={<RemoteProjectActivityIndicator serverId={serverId} project={project} />}
       actions={
         <NewSessionButton
           directory={project.canonical}
@@ -173,9 +244,19 @@ function RemoteProjectGroup({
   )
 }
 
+function isProjectActive(
+  project: OpenCodeProject,
+  activeProjectId: string | null,
+  normalizedActiveDirectory: string | null,
+): boolean {
+  if (activeProjectId !== null) return project.id === activeProjectId
+  return normalizeDirectory(project.canonical) === normalizedActiveDirectory
+}
+
 interface RemoteProjectGroupsProps {
   serverId: string
   projects: OpenCodeProject[]
+  activeProjectId: string | null
   activeDirectory: string | null
   isVisible: boolean
   onOpenProject: (path: string) => void
@@ -185,6 +266,7 @@ interface RemoteProjectGroupsProps {
 function RemoteProjectGroups({
   serverId,
   projects,
+  activeProjectId,
   activeDirectory,
   isVisible,
   onOpenProject,
@@ -194,12 +276,13 @@ function RemoteProjectGroups({
   const normalizedActiveDirectory = normalizeDirectory(activeDirectory)
 
   useEffect(() => {
-    if (!isVisible || !normalizedActiveDirectory) return
-    const match = projects.find(
-      (project) => normalizeDirectory(project.canonical) === normalizedActiveDirectory,
+    if (!isVisible) return
+    if (activeProjectId === null && !normalizedActiveDirectory) return
+    const match = projects.find((project) =>
+      isProjectActive(project, activeProjectId, normalizedActiveDirectory),
     )
     if (match) setExpandedProjectId(match.id)
-  }, [isVisible, normalizedActiveDirectory, projects])
+  }, [isVisible, activeProjectId, normalizedActiveDirectory, projects])
 
   return (
     <>
@@ -211,7 +294,7 @@ function RemoteProjectGroups({
             serverId={serverId}
             project={project}
             isOpen={isExpanded}
-            isCurrent={normalizeDirectory(project.canonical) === normalizedActiveDirectory}
+            isCurrent={isProjectActive(project, activeProjectId, normalizedActiveDirectory)}
             onToggle={() =>
               setExpandedProjectId((current) => (current === project.id ? null : project.id))
             }
@@ -233,6 +316,7 @@ function RemoteProjectGroups({
 interface RemoteProjectSearchResultsProps {
   serverId: string
   projects: OpenCodeProject[]
+  activeProjectId: string | null
   activeDirectory: string | null
   search: string
   onOpenProject: (path: string) => void
@@ -242,22 +326,33 @@ interface RemoteProjectSearchResultsProps {
 function RemoteProjectSearchResults({
   serverId,
   projects,
+  activeProjectId,
   activeDirectory,
   search,
   onOpenProject,
   onSelectSession,
 }: RemoteProjectSearchResultsProps) {
-  const directories = useMemo(() => projects.map((project) => project.canonical), [projects])
   const {
     setQuery,
     filteredSessions,
     isLoading,
     isError,
-  } = useSessionSearch(directories, {
-    limit: SIDEBAR_SESSIONS_PER_REPO,
+    hasNextPage,
+    canFetchNextPage,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    fetchNextPage,
+  } = useSessionSearch([], {
+    allDirectories: true,
+    limit: REMOTE_SEARCH_LIMIT,
     serverId,
     initialQuery: search,
   })
+  const { data: pins } = useSessionPins()
+  const pinnedKeys = useMemo(
+    () => buildPinnedSessionKeys(pins ?? [], serverId),
+    [pins, serverId],
+  )
 
   useEffect(() => {
     setQuery(search)
@@ -277,19 +372,13 @@ function RemoteProjectSearchResults({
   )
 
   const sessionsByProjectId = useMemo(() => {
-    const byDirectory = new Map<string, Session[]>()
-    for (const session of filteredSessions) {
-      const directory = normalizeDirectory(session.location.directory)
-      if (!directory) continue
-      const list = byDirectory.get(directory)
-      if (list) list.push(session)
-      else byDirectory.set(directory, [session])
-    }
-
     const byProjectId = new Map<string, Session[]>()
-    for (const project of projects) {
-      const sessions = byDirectory.get(normalizeDirectory(project.canonical) ?? '')
-      if (sessions) byProjectId.set(project.id, sessions)
+    for (const session of filteredSessions) {
+      const project = findRemoteProjectForSession(projects, session)
+      if (!project) continue
+      const list = byProjectId.get(project.id)
+      if (list) list.push(session)
+      else byProjectId.set(project.id, [session])
     }
     return byProjectId
   }, [projects, filteredSessions])
@@ -303,7 +392,7 @@ function RemoteProjectSearchResults({
 
   if (isLoading) return <SessionNavStatus>{t('Loading sessions...')}</SessionNavStatus>
   if (isError) return <SessionNavStatus>{t('Failed to load sessions')}</SessionNavStatus>
-  if (visibleProjects.length === 0) return <SessionNavStatus>{t('No sessions found')}</SessionNavStatus>
+  if (visibleProjects.length === 0 && !hasNextPage) return <SessionNavStatus>{t('No sessions found')}</SessionNavStatus>
 
   return (
     <>
@@ -315,7 +404,7 @@ function RemoteProjectSearchResults({
             serverId={serverId}
             project={project}
             isOpen
-            isCurrent={normalizeDirectory(project.canonical) === normalizedActiveDirectory}
+            isCurrent={isProjectActive(project, activeProjectId, normalizedActiveDirectory)}
             onOpenProject={onOpenProject}
             onSelectSession={onSelectSession}
           >
@@ -324,6 +413,7 @@ function RemoteProjectSearchResults({
                 serverId={serverId}
                 projectLabel={remoteProjectName(project)}
                 sessions={matchedSessions}
+                pinnedKeys={pinnedKeys}
                 isLoading={false}
                 isError={false}
                 onSelectSession={onSelectSession}
@@ -338,6 +428,15 @@ function RemoteProjectSearchResults({
           </RemoteProjectGroup>
         )
       })}
+      {hasNextPage && (
+        <SessionNavLink
+          onClick={() => {
+            if (!isFetchingNextPage && (canFetchNextPage || isFetchNextPageError)) void fetchNextPage()
+          }}
+        >
+          {isFetchingNextPage ? t('Loading more...') : isFetchNextPageError ? t('Retry loading more') : t('Load more')}
+        </SessionNavLink>
+      )}
     </>
   )
 }
@@ -350,10 +449,6 @@ interface RemoteProjectNavListProps {
   onSelectSession: (path: string) => void
 }
 
-/**
- * The linked server's projects in the sidebar, styled like the local repo groups and expanded to
- * the current project or session. Searching filters project names and that server's sessions.
- */
 export function RemoteProjectNavList({
   serverId,
   isVisible,
@@ -368,7 +463,7 @@ export function RemoteProjectNavList({
   } = useOpenCodeServers()
   const { statusById } = useOpenCodeServerStatuses()
   const server = servers.find((candidate) => candidate.id === serverId)
-  const { directory: activeDirectory } = useActiveRemoteDirectory(serverId)
+  const { directory: activeDirectory, projectId: activeProjectId } = useActiveRemoteDirectory(serverId)
 
   const { projects, showsInitialLoading, showsError } = useRemoteProjectsByActivity(serverId)
   const trimmedSearch = search.trim()
@@ -392,6 +487,7 @@ export function RemoteProjectNavList({
       <RemoteProjectSearchResults
         serverId={serverId}
         projects={projects}
+        activeProjectId={activeProjectId}
         activeDirectory={activeDirectory}
         search={trimmedSearch}
         onOpenProject={onOpenProject}
@@ -404,6 +500,7 @@ export function RemoteProjectNavList({
     <RemoteProjectGroups
       serverId={serverId}
       projects={projects}
+      activeProjectId={activeProjectId}
       activeDirectory={activeDirectory}
       isVisible={isVisible}
       onOpenProject={onOpenProject}

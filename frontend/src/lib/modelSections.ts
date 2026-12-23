@@ -37,7 +37,7 @@ function createOption(provider: Provider, model: Model, value: string): ModelOpt
     value,
     label,
     providerID: provider.id,
-    modelID: model.key ?? model.id,
+    modelID: model.id,
     providerName,
     model,
     searchText: `${label} ${value} ${providerName}`.toLowerCase(),
@@ -76,7 +76,7 @@ export function buildModelSections(
     const parsed = parseOpenCodeModelRef(defaultModel)
     if (!parsed) return undefined
     const provider = providers.find((entry) => entry.id === parsed.providerID)
-    const model = provider?.models.find((entry) => (entry.key ?? entry.id) === parsed.id)
+    const model = provider?.models.find((entry) => entry.id === parsed.id)
     if (!provider || !model) return undefined
     if (!parsed.variant) pinnedValues.add(providerModelRef(provider, model))
     return createOption(provider, model, defaultModel)
@@ -95,19 +95,16 @@ export function buildModelSections(
   return sections.filter((section) => section.options.length > 0)
 }
 
-/** Keeps the first option for each value, so a favorite that is also the default lists once under Default. */
 function uniqueModelSections(sections: ModelSection[]): ModelSection[] {
   const seen = new Set<string>()
-  return sections
-    .map((section) => ({
-      ...section,
-      options: section.options.filter((option) => {
-        if (seen.has(option.value)) return false
-        seen.add(option.value)
-        return true
-      }),
-    }))
-    .filter((section) => section.options.length > 0)
+  return sections.flatMap((section): ModelSection[] => {
+    const options = section.options.filter((option) => {
+      if (seen.has(option.value)) return false
+      seen.add(option.value)
+      return true
+    })
+    return options.length > 0 ? [{ ...section, options }] : []
+  })
 }
 
 function compareSearchMatches(a: ModelOption, b: ModelOption): number {

@@ -8,7 +8,7 @@ import {
 } from '../db/schedule-submissions'
 import path from 'path'
 import type { Database } from 'bun:sqlite'
-import { Cron } from 'croner'
+import { Cron, type CronOptions } from 'croner'
 import {
   type CreateScheduleJobRequest,
   type ScheduleJob,
@@ -87,11 +87,28 @@ import { sseAggregator, type ScheduledSessionRef } from './sse-aggregator'
 import { getErrorMessage } from '../utils/error-utils'
 import { logger } from '../utils/logger'
 import { canonicalPathSync } from '../utils/fs-safe'
+import { isAbsoluteRemoteDirectory } from '../utils/remote-path'
 import { buildAssistantRepo } from './assistant-mode'
 import { createScheduleWorktreeDescriber } from './schedule-worktree-paths'
 import { SessionSandboxError, type SessionSandboxService } from './session-sandbox'
 import type { SandboxRuntimeService } from './sandbox/runtime'
 import { ASSISTANT_REPO_ID } from '@opencode-manager/shared/utils'
+
+type SessionPromptInput = Parameters<OpenCodeClient['api']['session']['prompt']>[0]
+
+interface ScheduleRunIdentity {
+  id: number
+  repoId: number | null
+  jobId: number
+  sessionId: string | null
+  sessionTitle: string | null
+  triggerSource: ScheduleRunTriggerSource
+}
+
+interface ScheduleTargetPersistence {
+  repo: Repo | null
+  repoId: number | null
+}
 
 class ScheduleServiceError extends Error {
   status: number
@@ -334,38 +351,74 @@ export interface ScheduleSandboxDependencies {
   runtime: Pick<SandboxRuntimeService, 'planShell' | 'removeSessionSandbox'>
 }
 
-export class ScheduleService {
-  private static activeRuns = new Map<number, ActiveRun>()
-  private static pendingCancels = new Map<number, PendingCancel>()
-  private static activeTeardowns = new Set<string>()
-  private onJobChange: ((job: ScheduleJob | null, jobId: number) => void) | null = null
-  private onWorktreeRemoved: ((directory: string) => Promise<void>) | null = null
+export interface ScheduleActiveRunSnapshot {
+  runId: number
+  hasSessionMonitor: boolean
+}
 
-  constructor(
-    private readonly db: Database,
-    private readonly openCodeClient: OpenCodeClient,
-    private readonly worktreeManager: ScheduleWorktreeManager,
-    private readonly serverRegistry: OpenCodeServerRegistry | null = null,
-    private readonly sandbox: ScheduleSandboxDependencies | null = null,
-  ) {}
+export class ScheduleRunRegistry {
+  private readonly activeRuns = new Map<number, ActiveRun>()
+  private readonly pendingCancels = new Map<number, PendingCancel>()
+  private readonly activeTeardowns = new Set<string>()
 
-  setJobChangeHandler(handler: ((job: ScheduleJob | null, jobId: number) => void) | null): void {
-    this.onJobChange = handler
+  snapshot(jobId: number): ScheduleActiveRunSnapshot | null {
+    const active = this.activeRuns.get(jobId)
+    if (!active) return null
+    return { runId: active.runId, hasSessionMonitor: active.sessionMonitor !== undefined }
   }
 
-  setWorktreeRemovedHandler(handler: ((directory: string) => Promise<void>) | null): void {
-    this.onWorktreeRemoved = handler
+  isActive(jobId: number): boolean {
+    return this.activeRuns.has(jobId)
   }
 
-  private static abortActiveRun(jobId: number, runId: number): void {
-    const active = ScheduleService.activeRuns.get(jobId)
+  start(jobId: number, runId: number, abort: AbortController, state: Partial<Omit<ActiveRun, 'runId' | 'abort'>> = {}): void {
+    this.activeRuns.set(jobId, { runId, abort, ...state })
+  }
+
+  getActive(jobId: number): ActiveRun | undefined {
+    return this.activeRuns.get(jobId)
+  }
+
+  clearSettledCancel(jobId: number, runId: number): void {
+    const pending = this.pendingCancels.get(jobId)
+    if (pending?.runId === runId && pending.resolved) this.clearCancel(jobId, runId)
+  }
+
+  abort(jobId: number, runId: number): void {
+    const active = this.activeRuns.get(jobId)
     if (active?.runId === runId) {
       active.abort.abort()
     }
   }
 
-  private static requestCancel(jobId: number, runId: number): Promise<CancelDecision> {
-    const existing = ScheduleService.pendingCancels.get(jobId)
+  release(jobId: number, runId: number): void {
+    if (this.activeRuns.get(jobId)?.runId === runId) {
+      this.activeRuns.delete(jobId)
+    }
+  }
+
+  attachSessionMonitor(jobId: number, runId: number, sessionMonitor: SessionMonitor): void {
+    const active = this.activeRuns.get(jobId)
+    if (active?.runId === runId) {
+      active.sessionMonitor = sessionMonitor
+    }
+  }
+
+  disposeSessionMonitor(jobId: number, runId: number): void {
+    const active = this.activeRuns.get(jobId)
+    if (active?.runId !== runId || !active.sessionMonitor) {
+      return
+    }
+    active.sessionMonitor.dispose()
+    active.sessionMonitor = undefined
+  }
+
+  hasPendingCancel(jobId: number): boolean {
+    return this.pendingCancels.has(jobId)
+  }
+
+  requestCancel(jobId: number, runId: number): Promise<CancelDecision> {
+    const existing = this.pendingCancels.get(jobId)
 
     if (existing?.runId === runId && !existing.resolved) {
       throw new ScheduleServiceError('Schedule run cancellation is already in progress', 409)
@@ -377,26 +430,18 @@ export class ScheduleService {
     }
 
     let resolve!: (decision: CancelDecision) => void
-    const decision = new Promise<CancelDecision>((r) => {
-      resolve = r
-    })
-    ScheduleService.pendingCancels.set(jobId, {
-      runId,
-      decision,
-      resolve,
-      resolved: false,
-    })
+    const decision = new Promise<CancelDecision>((r) => { resolve = r })
+    this.pendingCancels.set(jobId, { runId, decision, resolve, resolved: false })
     return decision
   }
 
-  private static settleCancel(jobId: number, runId: number, status: ScheduleRun['status'] | undefined): void {
-    const decision: CancelDecision =
-      status === 'cancelled' ? 'cancelled' : status === 'completed' || status === 'failed' ? 'settled' : 'resume'
-    ScheduleService.resolveCancel(jobId, runId, decision)
+  settleCancel(jobId: number, runId: number, status: ScheduleRun['status'] | undefined): void {
+    const decision: CancelDecision = status === 'cancelled' ? 'cancelled' : status === 'completed' || status === 'failed' ? 'settled' : 'resume'
+    this.resolveCancel(jobId, runId, decision)
   }
 
-  private static resolveCancel(jobId: number, runId: number, decision: CancelDecision): void {
-    const pending = ScheduleService.pendingCancels.get(jobId)
+  resolveCancel(jobId: number, runId: number, decision: CancelDecision): void {
+    const pending = this.pendingCancels.get(jobId)
     if (pending?.runId !== runId || pending.resolved) {
       return
     }
@@ -405,39 +450,54 @@ export class ScheduleService {
     pending.resolve(decision)
   }
 
-  private static awaitCancelDecision(jobId: number, runId: number): Promise<CancelDecision> {
-    const pending = ScheduleService.pendingCancels.get(jobId)
+  awaitCancelDecision(jobId: number, runId: number): Promise<CancelDecision> {
+    const pending = this.pendingCancels.get(jobId)
     return pending?.runId === runId ? pending.decision : Promise.resolve('resume')
   }
 
-  private static clearCancel(jobId: number, runId: number): void {
-    if (ScheduleService.pendingCancels.get(jobId)?.runId !== runId) {
+  clearCancel(jobId: number, runId: number): void {
+    if (this.pendingCancels.get(jobId)?.runId !== runId) {
       return
     }
 
-    ScheduleService.pendingCancels.delete(jobId)
+    this.pendingCancels.delete(jobId)
   }
 
-  private static releaseActiveRun(jobId: number, runId: number): void {
-    if (ScheduleService.activeRuns.get(jobId)?.runId === runId) {
-      ScheduleService.activeRuns.delete(jobId)
-    }
+  beginTeardown(key: string): boolean {
+    if (this.activeTeardowns.has(key)) return false
+    this.activeTeardowns.add(key)
+    return true
   }
 
-  private static attachSessionMonitor(jobId: number, runId: number, sessionMonitor: SessionMonitor): void {
-    const active = ScheduleService.activeRuns.get(jobId)
-    if (active?.runId === runId) {
-      active.sessionMonitor = sessionMonitor
-    }
+  endTeardown(key: string): void {
+    this.activeTeardowns.delete(key)
+  }
+}
+
+export const defaultScheduleRunRegistry = new ScheduleRunRegistry()
+
+export class ScheduleService {
+  private onJobChange: ((job: ScheduleJob | null, jobId: number) => void) | null = null
+  private onWorktreeRemoved: ((directory: string) => Promise<void>) | null = null
+
+  constructor(
+    private readonly db: Database,
+    private readonly openCodeClient: OpenCodeClient,
+    private readonly worktreeManager: Pick<
+      ScheduleWorktreeManager,
+      'prepare' | 'finalize' | 'pruneRunArtifacts' | 'listWorktrees' | 'releaseWorktree'
+    >,
+    private readonly serverRegistry: Pick<OpenCodeServerRegistry, 'get' | 'getClient'> | null = null,
+    private readonly sandbox: ScheduleSandboxDependencies | null = null,
+    private readonly runs: ScheduleRunRegistry = defaultScheduleRunRegistry,
+  ) {}
+
+  setJobChangeHandler(handler: ((job: ScheduleJob | null, jobId: number) => void) | null): void {
+    this.onJobChange = handler
   }
 
-  private static disposeActiveRunMonitor(jobId: number, runId: number): void {
-    const active = ScheduleService.activeRuns.get(jobId)
-    if (active?.runId !== runId || !active.sessionMonitor) {
-      return
-    }
-    active.sessionMonitor.dispose()
-    active.sessionMonitor = undefined
+  setWorktreeRemovedHandler(handler: ((directory: string) => Promise<void>) | null): void {
+    this.onWorktreeRemoved = handler
   }
 
   getActiveRunSessions(): ScheduledSessionRef[] {
@@ -520,10 +580,7 @@ export class ScheduleService {
     }
   }
 
-  private resolveTargetPersistence(target: ScheduleJobTarget): {
-    repo: Repo | null
-    repoId: number | null
-  } {
+  private resolveTargetPersistence(target: ScheduleJobTarget): ScheduleTargetPersistence {
     if (target.kind === 'repo') {
       return { repo: this.assertRepo(target.repoId), repoId: target.repoId }
     }
@@ -630,10 +687,6 @@ export class ScheduleService {
     }))
   }
 
-  /**
-   * Lists the worktrees of a schedule that still exist on disk: kept run worktrees,
-   * the shared worktree, and the worktree of a run in progress.
-   */
   listWorktrees(repoId: number, jobId: number): ScheduleWorktree[] {
     this.assertJob(repoId, jobId)
     const describeSchedule = createScheduleWorktreeDescriber(this.db)
@@ -652,11 +705,6 @@ export class ScheduleService {
       .sort((left, right) => (right.runId ?? Number.MAX_SAFE_INTEGER) - (left.runId ?? Number.MAX_SAFE_INTEGER))
   }
 
-  /**
-   * Removes one of a schedule's worktrees, or every worktree not in use when no path is
-   * given. Pending changes are committed to each worktree's branch first and branches are
-   * kept, so a shared schedule continues from its branch on the next run.
-   */
   async removeWorktrees(repoId: number, jobId: number, worktreePath?: string): Promise<{ removed: number }> {
     const repo = this.assertRepo(repoId)
     const job = this.assertJob(repoId, jobId)
@@ -725,15 +773,11 @@ export class ScheduleService {
         continue
       }
 
-      if (ScheduleService.activeRuns.has(job.id)) {
+      if (this.runs.isActive(job.id)) {
         continue
       }
 
-      ScheduleService.activeRuns.set(job.id, {
-        runId: run.id,
-        abort: new AbortController(),
-        recovered: true,
-      })
+      this.runs.start(job.id, run.id, new AbortController(), { recovered: true })
       await this.recoverRunningRun(job, run)
     }
   }
@@ -761,7 +805,7 @@ export class ScheduleService {
   }
 
   async createServerJob(serverId: string, directory: string, input: CreateScheduleJobRequest): Promise<ScheduleJob> {
-    if (!path.isAbsolute(directory)) {
+    if (!isAbsoluteRemoteDirectory(directory)) {
       throw new ScheduleServiceError('A remote schedule requires an absolute target directory', 400)
     }
     return this.createJobForTarget({ kind: 'server', serverId, directory }, input)
@@ -801,7 +845,7 @@ export class ScheduleService {
   }
 
   async updateServerJob(serverId: string, jobId: number, input: UpdateScheduleJobRequest): Promise<ScheduleJob> {
-    if (input.directory !== undefined && input.directory !== null && !path.isAbsolute(input.directory)) {
+    if (input.directory !== undefined && input.directory !== null && !isAbsoluteRemoteDirectory(input.directory)) {
       throw new ScheduleServiceError('A remote schedule requires an absolute target directory', 400)
     }
     return this.updateJobForTarget({ kind: 'server', serverId, directory: '' }, jobId, input)
@@ -824,8 +868,7 @@ export class ScheduleService {
     }
 
     if (input.workspaceMode !== undefined && input.workspaceMode !== existing.workspaceMode) {
-      const running =
-        ScheduleService.activeRuns.has(jobId) || getRunningScheduleRunByJob(this.db, context.repoId, jobId) !== null
+      const running = this.runs.isActive(jobId) || getRunningScheduleRunByJob(this.db, context.repoId, jobId) !== null
       if (running) {
         throw new ScheduleServiceError('Cannot change where runs execute while a run is in progress.', 409)
       }
@@ -868,7 +911,7 @@ export class ScheduleService {
     const job = this.loadJobForTarget(target, jobId)
     const { repoId } = this.resolveTargetPersistence(target)
 
-    if (ScheduleService.activeRuns.has(jobId)) {
+    if (this.runs.isActive(jobId)) {
       throw new ScheduleServiceError('Cannot delete a schedule while it is running. Cancel the run first.', 409)
     }
 
@@ -878,10 +921,7 @@ export class ScheduleService {
     }
 
     this.onJobChange?.(null, jobId)
-    ScheduleService.activeRuns.set(jobId, {
-      runId: DELETION_RESERVATION_RUN_ID,
-      abort: new AbortController(),
-    })
+    this.runs.start(jobId, DELETION_RESERVATION_RUN_ID, new AbortController())
 
     try {
       if (target.kind === 'repo') {
@@ -896,7 +936,7 @@ export class ScheduleService {
       this.onJobChange?.(job, jobId)
       throw error
     } finally {
-      ScheduleService.releaseActiveRun(jobId, DELETION_RESERVATION_RUN_ID)
+      this.runs.release(jobId, DELETION_RESERVATION_RUN_ID)
     }
   }
 
@@ -904,11 +944,8 @@ export class ScheduleService {
     const jobIds = listScheduleJobIdsByRepo(this.db, repoId)
 
     for (const jobId of jobIds) {
-      if (ScheduleService.activeRuns.has(jobId)) {
-        throw new ScheduleServiceError(
-          'Cannot delete a repo while a schedule run is in progress. Cancel the run first.',
-          409,
-        )
+      if (this.runs.isActive(jobId)) {
+        throw new ScheduleServiceError('Cannot delete a repo while a schedule run is in progress. Cancel the run first.', 409)
       }
 
       const runningRun = getRunningScheduleRunByJob(this.db, repoId, jobId)
@@ -926,11 +963,6 @@ export class ScheduleService {
     }
   }
 
-  /**
-   * Removes any schedule_jobs and schedule_runs whose repo_id (or job_id for
-   * runs) no longer exists in the repos / schedule_jobs table.  Safe to call
-   * on every startup — no-op when there are no orphans.
-   */
   cleanupOrphanedSchedules(): { orphanedJobs: number; orphanedRuns: number } {
     const result = cleanupOrphanedSchedules(this.db)
     if (result.orphanedJobs > 0 || result.orphanedRuns > 0) {
@@ -993,18 +1025,7 @@ export class ScheduleService {
     return run
   }
 
-  /**
-   * Clears a job's run history: deletes every finished run's row plus its git
-   * run branch and any leftover worktree. A run currently in progress is left
-   * untouched (its row and live worktree are skipped). `worktrees` controls
-   * whether a worktree still on disk is committed and kept (`commit`) or
-   * discarded along with its branch (`discard`).
-   */
-  async clearRunHistory(
-    repoId: number,
-    jobId: number,
-    worktrees: ScheduleRunWorktreesMode = 'commit',
-  ): Promise<{ cleared: number }> {
+  async clearRunHistory(repoId: number, jobId: number, worktrees: ScheduleRunWorktreesMode = 'commit'): Promise<{ cleared: number }> {
     return this.clearRunHistoryForTarget({ kind: 'repo', repoId }, jobId, worktrees)
   }
 
@@ -1037,18 +1058,7 @@ export class ScheduleService {
     return { cleared }
   }
 
-  /**
-   * Deletes a single finished run plus its git run branch and any leftover
-   * worktree. A run in progress must be cancelled first. `worktrees` controls
-   * whether a worktree still on disk is committed and kept (`commit`) or
-   * discarded along with its branch (`discard`).
-   */
-  async deleteRun(
-    repoId: number,
-    jobId: number,
-    runId: number,
-    worktrees: ScheduleRunWorktreesMode = 'commit',
-  ): Promise<void> {
+  async deleteRun(repoId: number, jobId: number, runId: number, worktrees: ScheduleRunWorktreesMode = 'commit'): Promise<void> {
     return this.deleteRunForTarget({ kind: 'repo', repoId }, jobId, runId, worktrees)
   }
 
@@ -1114,7 +1124,7 @@ export class ScheduleService {
       throw new ScheduleServiceError('Schedule is already running', 409)
     }
 
-    if (ScheduleService.activeRuns.has(jobId)) {
+    if (this.runs.isActive(jobId)) {
       throw new ScheduleServiceError('Schedule is already running', 409)
     }
 
@@ -1132,11 +1142,7 @@ export class ScheduleService {
 
     const abort = new AbortController()
     const startup = Promise.withResolvers<void>()
-    ScheduleService.activeRuns.set(jobId, {
-      runId: run.id,
-      abort,
-      pendingStartup: startup,
-    })
+    this.runs.start(jobId, run.id, abort, { pendingStartup: startup })
     let repo: Repo | null = null
     let sessionId: string | null = null
     const startupDeadline = new RunDeadline(deadlineAt, () => {
@@ -1253,7 +1259,7 @@ export class ScheduleService {
 
       if (Date.now() >= deadlineAt) throw new RunDeadlineAbortError(deadlineAt)
       const sessionMonitor = createSessionMonitor(runDirectory, session.id, context.serverId)
-      ScheduleService.attachSessionMonitor(jobId, run.id, sessionMonitor)
+      this.runs.attachSessionMonitor(jobId, run.id, sessionMonitor)
 
       void this.submitPromptAndMonitor({
         deadlineAt,
@@ -1318,7 +1324,7 @@ export class ScheduleService {
 
       await this.teardownRunResources(repoId, jobId, run.id, job, repo, sessionId)
 
-      ScheduleService.releaseActiveRun(jobId, run.id)
+      this.runs.release(jobId, run.id)
 
       if (!failedRun) {
         throw new ScheduleServiceError('Failed to load failed run', 500)
@@ -1332,7 +1338,7 @@ export class ScheduleService {
     } finally {
       startupDeadline.clear()
       startup.resolve()
-      const active = ScheduleService.activeRuns.get(jobId)
+      const active = this.runs.getActive(jobId)
       if (active?.runId === run.id) delete active.pendingStartup
     }
   }
@@ -1368,16 +1374,16 @@ export class ScheduleService {
       throw new ScheduleServiceError('Only running schedule runs can be cancelled', 409)
     }
 
-    const startupOwner = ScheduleService.activeRuns.get(jobId)
+    const startupOwner = this.runs.getActive(jobId)
     if (startupOwner?.runId === runId && startupOwner.pendingStartup) {
-      ScheduleService.requestCancel(jobId, runId)
+      this.runs.requestCancel(jobId, runId)
       startupOwner.startupCancellation = true
       startupOwner.abort.abort()
       try {
         await startupOwner.pendingStartup.promise
         const current = this.getRunById(context.repoId, jobId, runId)
         if (current.status !== 'running') {
-          ScheduleService.settleCancel(jobId, runId, current.status)
+          this.runs.settleCancel(jobId, runId, current.status)
           return current
         }
         if (current.sessionId) await this.interruptCancelledSession(context.client, current.sessionId)
@@ -1388,14 +1394,14 @@ export class ScheduleService {
       }
     }
     if (!run.sessionId) {
-      ScheduleService.abortActiveRun(jobId, runId)
+      this.runs.abort(jobId, runId)
       return this.finalizeCancelledRun(context.repo, job, run, context.repoId, jobId, runId)
     }
 
-    ScheduleService.requestCancel(jobId, runId)
+    this.runs.requestCancel(jobId, runId)
 
     try {
-      const active = ScheduleService.activeRuns.get(jobId)
+      const active = this.runs.getActive(jobId)
       const pendingSubmission = active?.runId === runId ? active.pendingSubmission : undefined
       if (!pendingSubmission && getScheduleSubmission(this.db, runId)?.state === 'pending') {
         throw new ScheduleServiceError(
@@ -1418,17 +1424,12 @@ export class ScheduleService {
         )
       }
       if (outcome.kind === 'settled') {
-        await this.finalizeRecoveredRun(
-          job,
-          run,
-          {
-            status: outcome.errorText ? 'failed' : 'completed',
-            responseText: outcome.responseText,
-            errorText: outcome.errorText,
-          },
-          context.repo,
-        )
-        ScheduleService.resolveCancel(jobId, runId, 'settled')
+        await this.finalizeRecoveredRun(job, run, {
+          status: outcome.errorText ? 'failed' : 'completed',
+          responseText: outcome.responseText,
+          errorText: outcome.errorText,
+        }, context.repo)
+        this.runs.resolveCancel(jobId, runId, 'settled')
         return this.getRunById(context.repoId, jobId, runId)
       }
 
@@ -1467,7 +1468,7 @@ export class ScheduleService {
         409,
       )
     }
-    const owner = ScheduleService.activeRuns.get(jobId)
+    const owner = this.runs.getActive(jobId)
     const startedInThisProcess = owner?.runId === runId && owner.recovered !== true
     if (run.sessionId && !startedInThisProcess) {
       throw new ScheduleServiceError(
@@ -1475,9 +1476,9 @@ export class ScheduleService {
         409,
       )
     }
-    ScheduleService.requestCancel(jobId, runId)
-    ScheduleService.abortActiveRun(jobId, runId)
-    ScheduleService.disposeActiveRunMonitor(jobId, runId)
+    this.runs.requestCancel(jobId, runId)
+    this.runs.abort(jobId, runId)
+    this.runs.disposeSessionMonitor(jobId, runId)
     return this.finalizeCancelledRun(null, job, run, null, jobId, runId)
   }
 
@@ -1497,7 +1498,7 @@ export class ScheduleService {
       status = undefined
     }
 
-    ScheduleService.settleCancel(jobId, runId, status)
+    this.runs.settleCancel(jobId, runId, status)
   }
 
   private async finalizeCancelledRun(
@@ -1534,8 +1535,8 @@ export class ScheduleService {
     })
 
     await this.teardownRunResources(repoId, jobId, runId, job, repo, run.sessionId)
-    ScheduleService.releaseActiveRun(jobId, runId)
-    ScheduleService.resolveCancel(jobId, runId, 'cancelled')
+    this.runs.release(jobId, runId)
+    this.runs.resolveCancel(jobId, runId, 'cancelled')
 
     if (!cancelledRun) {
       throw new ScheduleServiceError('Failed to update cancelled run', 500)
@@ -1576,7 +1577,7 @@ export class ScheduleService {
       }
     })
     try {
-      if ((await ScheduleService.awaitCancelDecision(input.job.id, input.runId)) !== 'resume') {
+      if ((await this.runs.awaitCancelDecision(input.job.id, input.runId)) !== 'resume') {
         return
       }
 
@@ -1585,7 +1586,7 @@ export class ScheduleService {
         this.resolveSkillAttachments(input.client, input.directory, input.job.skillMetadata),
       )
 
-      if ((await ScheduleService.awaitCancelDecision(input.job.id, input.runId)) !== 'resume') {
+      if ((await this.runs.awaitCancelDecision(input.job.id, input.runId)) !== 'resume') {
         return
       }
 
@@ -1601,15 +1602,14 @@ export class ScheduleService {
       })
       promptSubmitted = true
       const submission = Promise.withResolvers<void>()
-      const active = ScheduleService.activeRuns.get(input.job.id)
+      const active = this.runs.getActive(input.job.id)
       if (active?.runId === input.runId) active.pendingSubmission = submission.promise
       try {
-        const accepted = await input.client.api.session.prompt({
-          sessionID: input.sessionId,
-          id: messageId,
-          text: notes ? `${input.job.prompt}\n\nSkill notes: ${notes}` : input.job.prompt,
-          ...(skills.length > 0 ? { skills } : {}),
-        })
+        const text = notes ? `${input.job.prompt}\n\nSkill notes: ${notes}` : input.job.prompt
+        const promptInput: SessionPromptInput = skills.length > 0
+          ? { sessionID: input.sessionId, id: messageId, text, skills }
+          : { sessionID: input.sessionId, id: messageId, text }
+        const accepted = await input.client.api.session.prompt(promptInput)
         try {
           if (accepted.id === messageId && accepted.sessionID === input.sessionId) {
             acknowledgeScheduleSubmission(this.db, {
@@ -1632,7 +1632,7 @@ export class ScheduleService {
         if (active?.runId === input.runId) delete active.pendingSubmission
       }
 
-      if ((await ScheduleService.awaitCancelDecision(input.job.id, input.runId)) !== 'resume') {
+      if ((await this.runs.awaitCancelDecision(input.job.id, input.runId)) !== 'resume') {
         return
       }
 
@@ -1657,7 +1657,7 @@ export class ScheduleService {
       })
       return
     } catch (error) {
-      if ((await ScheduleService.awaitCancelDecision(input.job.id, input.runId)) !== 'resume') {
+      if ((await this.runs.awaitCancelDecision(input.job.id, input.runId)) !== 'resume') {
         return
       }
 
@@ -1729,11 +1729,11 @@ export class ScheduleService {
     } finally {
       submissionDeadline.clear()
       if (!cleanupHandedOff) {
-        await ScheduleService.awaitCancelDecision(input.job.id, input.runId)
+        await this.runs.awaitCancelDecision(input.job.id, input.runId)
         input.sessionMonitor.dispose()
         await this.teardownRunResources(input.repoId, input.job.id, input.runId, input.job, input.repo, input.sessionId)
-        ScheduleService.releaseActiveRun(input.job.id, input.runId)
-        ScheduleService.clearCancel(input.job.id, input.runId)
+        this.runs.release(input.job.id, input.runId)
+        this.runs.clearCancel(input.job.id, input.runId)
       }
     }
   }
@@ -1758,34 +1758,29 @@ export class ScheduleService {
       const state = this.readSettledAssistantState(input.client, input.sessionId)
       const currentAssistantState = await (deadline ? deadline.race(state) : state)
       if (currentAssistantState) {
-        if ((await ScheduleService.awaitCancelDecision(input.job.id, input.runId)) !== 'resume') {
+        if ((await this.runs.awaitCancelDecision(input.job.id, input.runId)) !== 'resume') {
           return
         }
 
-        await this.finalizeRecoveredRun(
-          input.job,
-          {
-            id: input.runId,
-            repoId: input.repoId,
-            jobId: input.job.id,
-            sessionId: input.sessionId,
-            sessionTitle: input.sessionTitle,
-            triggerSource: input.triggerSource,
-          } as ScheduleRun,
-          {
-            status: currentAssistantState.errorText ? 'failed' : 'completed',
-            responseText: currentAssistantState.responseText,
-            errorText: currentAssistantState.errorText,
-          },
-          input.repo,
-        )
+        await this.finalizeRecoveredRun(input.job, {
+          id: input.runId,
+          repoId: input.repoId,
+          jobId: input.job.id,
+          sessionId: input.sessionId,
+          sessionTitle: input.sessionTitle,
+          triggerSource: input.triggerSource,
+        }, {
+          status: currentAssistantState.errorText ? 'failed' : 'completed',
+          responseText: currentAssistantState.responseText,
+          errorText: currentAssistantState.errorText,
+        }, input.repo)
         return
       }
 
       const responsePromise = this.waitForAssistantMessage(input.client, input.sessionId, input.sessionMonitor)
       const response = await (deadline ? deadline.race(responsePromise) : responsePromise)
 
-      if ((await ScheduleService.awaitCancelDecision(input.job.id, input.runId)) !== 'resume') {
+      if ((await this.runs.awaitCancelDecision(input.job.id, input.runId)) !== 'resume') {
         return
       }
 
@@ -1859,7 +1854,7 @@ export class ScheduleService {
         }
         return
       }
-      if ((await ScheduleService.awaitCancelDecision(input.job.id, input.runId)) !== 'resume') {
+      if ((await this.runs.awaitCancelDecision(input.job.id, input.runId)) !== 'resume') {
         return
       }
 
@@ -1882,11 +1877,11 @@ export class ScheduleService {
     } finally {
       deadline?.clear()
       if (!handedOff) {
-        await ScheduleService.awaitCancelDecision(input.job.id, input.runId)
+        await this.runs.awaitCancelDecision(input.job.id, input.runId)
         input.sessionMonitor.dispose()
         await this.teardownRunResources(input.repoId, input.job.id, input.runId, input.job, input.repo, input.sessionId)
-        ScheduleService.releaseActiveRun(input.job.id, input.runId)
-        ScheduleService.clearCancel(input.job.id, input.runId)
+        this.runs.release(input.job.id, input.runId)
+        this.runs.clearCancel(input.job.id, input.runId)
       }
     }
   }
@@ -1948,7 +1943,7 @@ export class ScheduleService {
           return
         }
         const sessionMonitor = createSessionMonitor(runDirectory, run.sessionId, context.serverId)
-        ScheduleService.attachSessionMonitor(job.id, run.id, sessionMonitor)
+        this.runs.attachSessionMonitor(job.id, run.id, sessionMonitor)
         void this.monitorRunCompletion({
           directory: runDirectory,
           sessionMonitor,
@@ -2011,12 +2006,12 @@ export class ScheduleService {
     const directory = run.worktreePath ?? context?.directory ?? job.directory ?? ''
     const serverId = context?.serverId ?? job.serverId ?? LOCAL_OPENCODE_SERVER_ID
     const monitor = createSessionMonitor(directory, run.sessionId, serverId)
-    ScheduleService.attachSessionMonitor(job.id, run.id, monitor)
+    this.runs.attachSessionMonitor(job.id, run.id, monitor)
     let latest: ScheduleRun | null = null
     try {
       while (true) {
         if ((await monitor.nextSignal(30_000)).disposed) return
-        if ((await ScheduleService.awaitCancelDecision(job.id, run.id)) !== 'resume') return
+        if ((await this.runs.awaitCancelDecision(job.id, run.id)) !== 'resume') return
         try {
           latest = getScheduleRunById(this.db, run.repoId, job.id, run.id)
           break
@@ -2097,10 +2092,10 @@ export class ScheduleService {
   ): Promise<void> {
     if (!run.sessionId) return
     const monitor = createSessionMonitor(run.worktreePath ?? context.directory, run.sessionId, context.serverId)
-    ScheduleService.attachSessionMonitor(job.id, run.id, monitor)
+    this.runs.attachSessionMonitor(job.id, run.id, monitor)
     try {
       while (true) {
-        if ((await ScheduleService.awaitCancelDecision(job.id, run.id)) !== 'resume') return
+        if ((await this.runs.awaitCancelDecision(job.id, run.id)) !== 'resume') return
         const current = getScheduleRunById(this.db, run.repoId, job.id, run.id)
         if (current?.status !== 'running') return
         const observation = new RunDeadline(Date.now() + 10_000, () => {})
@@ -2116,7 +2111,7 @@ export class ScheduleService {
           observation.clear()
         }
         if (observed) {
-          if ((await ScheduleService.awaitCancelDecision(job.id, run.id)) !== 'resume') return
+          if ((await this.runs.awaitCancelDecision(job.id, run.id)) !== 'resume') return
           if (getScheduleSubmission(this.db, run.id)?.state === 'pending') {
             acknowledgeScheduleSubmission(this.db, {
               runId: run.id,
@@ -2140,7 +2135,7 @@ export class ScheduleService {
 
   private async finalizeRecoveredRun(
     job: ScheduleJob,
-    run: ScheduleRun,
+    run: ScheduleRunIdentity,
     input: {
       status: 'completed' | 'failed'
       responseText?: string | null
@@ -2174,7 +2169,7 @@ export class ScheduleService {
     })
 
     await this.teardownRunResources(run.repoId, run.jobId, run.id, job, repo, run.sessionId)
-    ScheduleService.releaseActiveRun(job.id, run.id)
+    this.runs.release(job.id, run.id)
   }
 
   private async interruptCancelledSession(client: OpenCodeClient, sessionId: string): Promise<void> {
@@ -2189,13 +2184,13 @@ export class ScheduleService {
     if (!run.sessionId) return
     const errorText = buildRunDeadlineErrorText(getRunDeadlineMs())
     const interrupted = await this.interruptExpiredSession(context.client, run.sessionId)
-    if ((await ScheduleService.awaitCancelDecision(job.id, run.id)) !== 'resume') {
-      ScheduleService.clearCancel(job.id, run.id)
+    if ((await this.runs.awaitCancelDecision(job.id, run.id)) !== 'resume') {
+      this.runs.clearCancel(job.id, run.id)
       return
     }
     const current = getScheduleRunById(this.db, run.repoId, job.id, run.id)
     if (current?.status !== 'running') {
-      ScheduleService.releaseActiveRun(job.id, run.id)
+      this.runs.release(job.id, run.id)
       return
     }
     if (!interrupted) {
@@ -2212,10 +2207,10 @@ export class ScheduleService {
     const sessionID = run.sessionId
     if (!sessionID) return
     const monitor = createSessionMonitor(run.worktreePath ?? context.directory, sessionID, context.serverId)
-    ScheduleService.attachSessionMonitor(job.id, run.id, monitor)
+    this.runs.attachSessionMonitor(job.id, run.id, monitor)
     try {
       while (true) {
-        if ((await ScheduleService.awaitCancelDecision(job.id, run.id)) !== 'resume') return
+        if ((await this.runs.awaitCancelDecision(job.id, run.id)) !== 'resume') return
         const current = getScheduleRunById(this.db, run.repoId, job.id, run.id)
         if (!current || current.status !== 'running') return
         const deadline = new RunDeadline(Date.now() + 10_000, () => {})
@@ -2232,7 +2227,7 @@ export class ScheduleService {
           deadline.clear()
         }
         if (inactive) {
-          if ((await ScheduleService.awaitCancelDecision(job.id, run.id)) !== 'resume') return
+          if ((await this.runs.awaitCancelDecision(job.id, run.id)) !== 'resume') return
           const latest = getScheduleRunById(this.db, run.repoId, job.id, run.id)
           if (latest?.status === 'running') {
             await this.finalizeRecoveredRun(
@@ -2255,8 +2250,7 @@ export class ScheduleService {
       })
     } finally {
       monitor.dispose()
-      const pending = ScheduleService.pendingCancels.get(job.id)
-      if (pending?.runId === run.id && pending.resolved) ScheduleService.clearCancel(job.id, run.id)
+      this.runs.clearSettledCancel(job.id, run.id)
     }
   }
 
@@ -2294,23 +2288,23 @@ export class ScheduleService {
     repo: Repo | null,
     sessionId?: string,
   ): Promise<ScheduleRun> {
-    const owner = ScheduleService.activeRuns.get(jobId)
+    const owner = this.runs.getActive(jobId)
     if (owner?.runId === run.id && owner.startupCancellation) {
       if (sessionId)
         updateScheduleRunMetadata(this.db, repoId, jobId, run.id, {
           sessionId,
         })
       owner.pendingStartup?.resolve()
-      await ScheduleService.awaitCancelDecision(jobId, run.id)
-      ScheduleService.clearCancel(jobId, run.id)
+      await this.runs.awaitCancelDecision(jobId, run.id)
+      this.runs.clearCancel(jobId, run.id)
       return this.loadRun(repoId, jobId, run.id, run)
     }
     if (sessionId) {
       await this.interruptCancelledSession(client, sessionId)
     }
-    ScheduleService.clearCancel(jobId, run.id)
+    this.runs.clearCancel(jobId, run.id)
     await this.teardownRunResources(repoId, jobId, run.id, job, repo, sessionId ?? run.sessionId)
-    ScheduleService.releaseActiveRun(jobId, run.id)
+    this.runs.release(jobId, run.id)
     return this.loadRun(repoId, jobId, run.id, run)
   }
 
@@ -2323,8 +2317,7 @@ export class ScheduleService {
     sessionId?: string | null,
   ): Promise<void> {
     const key = `${repoId}:${jobId}:${runId}`
-    if (ScheduleService.activeTeardowns.has(key)) return
-    ScheduleService.activeTeardowns.add(key)
+    if (!this.runs.beginTeardown(key)) return
     try {
       try {
         const run = getScheduleRunById(this.db, repoId, jobId, runId)
@@ -2364,7 +2357,7 @@ export class ScheduleService {
         await this.removeRunSandbox(sessionId ?? fresh?.sessionId ?? null)
       }
     } finally {
-      ScheduleService.activeTeardowns.delete(key)
+      this.runs.endTeardown(key)
     }
   }
 
@@ -2412,11 +2405,6 @@ export class ScheduleService {
     }
   }
 
-  /**
-   * An assistant message completing is not the end of a run: a multi-step agent
-   * settles one message per tool call. Only a session that has gone idle has
-   * finished, and only then is the final message guaranteed to carry its content.
-   */
   private async readAssistantOutcome(client: OpenCodeClient, sessionId: string): Promise<AssistantOutcome> {
     if (await this.isSessionActive(client, sessionId)) {
       return { kind: 'busy' }
@@ -2668,6 +2656,12 @@ interface Stoppable {
   stop(): void
 }
 
+export interface CronFactory {
+  (pattern: string, options: CronOptions, callback: () => void): Stoppable & { nextRun(): Date | null }
+}
+
+const defaultCronFactory: CronFactory = (pattern, options, callback) => new Cron(pattern, options, callback)
+
 function buildIntervalCronExpression(intervalMinutes: number): string | null {
   if (intervalMinutes < 5) {
     return null
@@ -2697,7 +2691,10 @@ function buildIntervalCronExpression(intervalMinutes: number): string | null {
 export class ScheduleRunner {
   private cronJobs = new Map<number, Stoppable>()
 
-  constructor(private readonly scheduleService: ScheduleService) {}
+  constructor(
+    private readonly scheduleService: ScheduleService,
+    private readonly createCron: CronFactory = defaultCronFactory,
+  ) {}
 
   async start(): Promise<void> {
     this.scheduleService.setJobChangeHandler((job, jobId) => {
@@ -2708,9 +2705,6 @@ export class ScheduleRunner {
       }
     })
 
-    // Clean up any schedule records whose repo no longer exists.  This handles
-    // leftovers from before foreign-key enforcement was enabled, and guards
-    // against edge cases where a repo row was removed outside the normal flow.
     this.scheduleService.cleanupOrphanedSchedules()
 
     await this.scheduleService.recoverRunningRuns()
@@ -2736,11 +2730,11 @@ export class ScheduleRunner {
       if (!job.cronExpression) {
         return
       }
-      const options: Record<string, unknown> = { protect: true }
+      const options: CronOptions = { protect: true }
       if (job.timezone) {
         options.timezone = job.timezone
       }
-      const cron = new Cron(job.cronExpression, options, () => {
+      const cron = this.createCron(job.cronExpression, options, () => {
         logger.info(`Cron triggered for job ${job.id}: ${job.name}`)
         void this.executeJob(job)
       })
@@ -2759,7 +2753,7 @@ export class ScheduleRunner {
     }
 
     const cronExpression = buildIntervalCronExpression(job.intervalMinutes)
-    const options: Record<string, unknown> = { protect: true }
+    const options: CronOptions = { protect: true }
     if (job.timezone) {
       options.timezone = job.timezone
     }
@@ -2772,11 +2766,9 @@ export class ScheduleRunner {
         void this.executeJob(job)
       }
 
-      const cronOptions = {
-        ...options,
-        ...(nextRunDate > now ? { startAt: nextRunDate.toISOString() } : {}),
-      }
-      const cron = new Cron(cronExpression, cronOptions, () => {
+      const cronOptions: CronOptions = { ...options }
+      if (nextRunDate > now) cronOptions.startAt = nextRunDate.toISOString()
+      const cron = this.createCron(cronExpression, cronOptions, () => {
         logger.info(`Cron triggered for job ${job.id}: ${job.name}`)
         void this.executeJob(job)
       })

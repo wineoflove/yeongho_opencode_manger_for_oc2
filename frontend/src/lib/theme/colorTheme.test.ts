@@ -1,8 +1,12 @@
 import indexHtml from '../../../index.html?raw'
+import indexCss from '../../index.css?raw'
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   APPEARANCE_STORAGE_KEY,
+  AppearanceSnapshotSchema,
+  FONT_SIZE_STORAGE_KEY,
   applyColorTheme,
+  applyFontSize,
   readableTextColor,
   resolveColorThemeTokens,
 } from './colorTheme'
@@ -11,10 +15,14 @@ function themeColorMeta(): string | null {
   return document.querySelector('meta[name="theme-color"]')?.getAttribute('content') ?? null
 }
 
-function appearanceSnapshot(): Record<string, unknown> {
+function countOccurrences(source: string, needle: string): number {
+  return source.split(needle).length - 1
+}
+
+function appearanceSnapshot() {
   const raw = window.localStorage.getItem(APPEARANCE_STORAGE_KEY)
   if (!raw) throw new Error('appearance snapshot missing')
-  return JSON.parse(raw) as Record<string, unknown>
+  return AppearanceSnapshotSchema.parse(JSON.parse(raw))
 }
 
 describe('applyColorTheme', () => {
@@ -32,7 +40,31 @@ describe('applyColorTheme', () => {
     expect(root.style.getPropertyValue('--color-foreground')).toBe('#f8f8f2')
     expect(root.style.getPropertyValue('--color-primary')).toBe('#bd93f9')
     expect(root.style.getPropertyValue('--color-destructive')).toBe('#ff5555')
+    expect(root.style.getPropertyValue('--color-ring')).toBe('color-mix(in oklab, #f8f8f2 62%, #1d1e28)')
+    expect(root.style.getPropertyValue('--color-card-foreground')).toBe('#f8f8f2')
+    expect(root.style.getPropertyValue('--color-popover-foreground')).toBe('#f8f8f2')
     expect(themeColorMeta()).toBe('#1d1e28')
+  })
+
+  it('derives the focus ring and the card and popover foregrounds from the palette', () => {
+    const dark = resolveColorThemeTokens('dracula', true)
+    const light = resolveColorThemeTokens('dracula', false)
+
+    expect(dark?.ring).toBe(dark?.['muted-foreground'])
+    expect(dark?.['card-foreground']).toBe('#f8f8f2')
+    expect(dark?.['popover-foreground']).toBe('#f8f8f2')
+    expect(light?.['card-foreground']).toBe('#1f1f2f')
+    expect(light?.['popover-foreground']).toBe('#1f1f2f')
+    expect(resolveColorThemeTokens('oc-2', true)?.ring).toBe('#707070')
+  })
+
+  it('defines every themed token once for dark mode and once for light mode', () => {
+    const keys = Object.keys(resolveColorThemeTokens('dracula', true) ?? {})
+
+    expect(keys).toEqual(expect.arrayContaining(['ring', 'card-foreground', 'popover-foreground']))
+    for (const key of keys) {
+      expect(countOccurrences(indexCss, `--color-${key}:`)).toBe(2)
+    }
   })
 
   it('applies the Dracula light palette when the mode is light', () => {
@@ -131,7 +163,7 @@ describe('applyColorTheme', () => {
     const snapshot = appearanceSnapshot()
     expect(snapshot.dark).toBe(true)
     expect(snapshot.themeColor).toBe('#1d1e28')
-    expect((snapshot.tokens as Record<string, string>).background).toBe('#1d1e28')
+    expect(snapshot.tokens?.background).toBe('#1d1e28')
   })
 
   it('persists a null token map for the manager theme', () => {
@@ -145,5 +177,30 @@ describe('applyColorTheme', () => {
 
   it('keeps the boot replay storage key in sync with index.html', () => {
     expect(indexHtml).toContain(APPEARANCE_STORAGE_KEY)
+  })
+})
+
+describe('applyFontSize', () => {
+  beforeEach(() => {
+    document.documentElement.removeAttribute('style')
+    window.localStorage.clear()
+  })
+
+  it('applies the scale to the root element and persists it for boot replay', () => {
+    applyFontSize(document.documentElement, 'large')
+
+    expect(document.documentElement.style.fontSize).toBe('112.5%')
+    expect(window.localStorage.getItem(FONT_SIZE_STORAGE_KEY)).toBe('112.5%')
+  })
+
+  it('falls back to the default scale when no preference is set', () => {
+    applyFontSize(document.documentElement, undefined)
+
+    expect(document.documentElement.style.fontSize).toBe('100%')
+    expect(window.localStorage.getItem(FONT_SIZE_STORAGE_KEY)).toBe('100%')
+  })
+
+  it('keeps the boot replay storage key in sync with index.html', () => {
+    expect(indexHtml).toContain(FONT_SIZE_STORAGE_KEY)
   })
 })

@@ -3,11 +3,6 @@ import type { AllowedText } from './core'
 export const settingsIntegrationsAllowed: readonly AllowedText[] = [
   {
     file: 'src/components/settings/OpenCodeModelDialog.tsx',
-    text: 'YYYY-MM-DD',
-    reason: 'Required date format example',
-  },
-  {
-    file: 'src/components/settings/OpenCodeModelDialog.tsx',
     text: '{\n  "temperature": 1\n}',
     reason: 'Literal model options JSON example',
   },
@@ -28,7 +23,7 @@ export const settingsIntegrationsAllowed: readonly AllowedText[] = [
   },
   {
     file: 'src/components/settings/OpenCodeModelDialog.tsx',
-    text: '{\n  "fast": {}\n}',
+    text: '[\n  { "id": "fast", "settings": {} }\n]',
     reason: 'Literal model variants JSON example',
   },
   { file: 'src/components/settings/AgentDialog.tsx', text: 'my-agent', reason: 'Example agent identifier' },

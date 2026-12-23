@@ -14,7 +14,8 @@ import {
   DEFAULT_SANDBOX_IDLE_STOP_MINUTES,
   DEFAULT_SANDBOX_MAX_RUNNING_VMS,
   SandboxPreferencesSchema,
-  SessionSandboxResourcesSchema,
+  SessionSandboxCpusSchema,
+  SessionSandboxMemoryMibSchema,
   type SandboxPreferences,
 } from '@opencode-manager/shared/schemas'
 import {
@@ -25,15 +26,15 @@ import {
 } from '@/lib/sandboxResources'
 import { t } from '@/i18n/translate'
 
-const cpusSchema = SessionSandboxResourcesSchema.shape.cpus
-const memoryMibSchema = SessionSandboxResourcesSchema.shape.memoryMib
-const idleStopSchema = SandboxPreferencesSchema.shape.idleStopMinutes.unwrap()
-const maxRunningVmsSchema = SandboxPreferencesSchema.shape.maxRunningVms.unwrap()
+const cpusSchema = SessionSandboxCpusSchema
+const memoryMibSchema = SessionSandboxMemoryMibSchema
+const idleStopSchema = SandboxPreferencesSchema.pick({ idleStopMinutes: true })
+const maxRunningVmsSchema = SandboxPreferencesSchema.pick({ maxRunningVms: true })
 
-const SANDBOX_IDLE_MINUTES_MIN = idleStopSchema.minValue ?? 1
-const SANDBOX_IDLE_MINUTES_MAX = idleStopSchema.maxValue ?? 1440
-const SANDBOX_MAX_VMS_MIN = maxRunningVmsSchema.minValue ?? 1
-const SANDBOX_MAX_VMS_MAX = maxRunningVmsSchema.maxValue ?? 32
+const SANDBOX_IDLE_MINUTES_MIN = 1
+const SANDBOX_IDLE_MINUTES_MAX = 1440
+const SANDBOX_MAX_VMS_MIN = 1
+const SANDBOX_MAX_VMS_MAX = 32
 
 interface SandboxDraft {
   cpus: string
@@ -146,7 +147,7 @@ export function SandboxSettings() {
 
   const commitIdleStopMinutes = () => {
     const value = Number(draft.idleStopMinutes.trim())
-    if (!Number.isInteger(value) || !idleStopSchema.safeParse(value).success) {
+    if (!Number.isInteger(value) || !idleStopSchema.safeParse({ idleStopMinutes: value }).success) {
       showToast.error(
         t('Idle stop must be a whole number from {min} to {max} minutes', {
           min: SANDBOX_IDLE_MINUTES_MIN,
@@ -165,7 +166,7 @@ export function SandboxSettings() {
 
   const commitMaxRunningVms = () => {
     const value = Number(draft.maxRunningVms.trim())
-    if (!Number.isInteger(value) || !maxRunningVmsSchema.safeParse(value).success) {
+    if (!Number.isInteger(value) || !maxRunningVmsSchema.safeParse({ maxRunningVms: value }).success) {
       showToast.error(
         t('Max running sandbox VMs must be a whole number from {min} to {max}', {
           min: SANDBOX_MAX_VMS_MIN,
@@ -184,7 +185,7 @@ export function SandboxSettings() {
 
   const parsedMaxRunningVms = Number(draft.maxRunningVms.trim())
   const helperMaxRunningVms =
-    Number.isInteger(parsedMaxRunningVms) && maxRunningVmsSchema.safeParse(parsedMaxRunningVms).success
+    Number.isInteger(parsedMaxRunningVms) && maxRunningVmsSchema.safeParse({ maxRunningVms: parsedMaxRunningVms }).success
       ? parsedMaxRunningVms
       : DEFAULT_SANDBOX_MAX_RUNNING_VMS
 

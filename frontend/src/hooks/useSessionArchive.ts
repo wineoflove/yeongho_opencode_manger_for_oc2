@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { setSessionArchived } from '@/api/opencode'
-import { useOpenCodeServerId } from '@/contexts/OpenCodeServerContext'
+import { useOpenCodeServerId } from '@/contexts/opencode-server-context'
 import { invalidateSessionListCaches } from '@/lib/queryInvalidation'
 import { showToast } from '@/lib/toast'
 import { t } from '@/i18n/translate'
@@ -11,10 +11,6 @@ interface SetArchivedInput {
   serverId?: string
 }
 
-/**
- * Archives or restores sessions on the OpenCode server, then refreshes the session lists so the
- * sidebar and the session list move them between the active and archived views.
- */
 export function useSetSessionsArchived() {
   const routeServerId = useOpenCodeServerId()
   const queryClient = useQueryClient()

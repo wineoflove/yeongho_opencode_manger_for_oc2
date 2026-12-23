@@ -1,7 +1,10 @@
 import { readdirSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import { createFetchStub } from '../helpers/fetch-stub'
 import {
+  OPENCODE_MIN_VERSION,
   OPENCODE_PINNED_VERSION,
   OPENCODE_SERVER_USERNAME,
   OPENCODE_SUPPORTED_VERSION_RANGE,
@@ -10,11 +13,10 @@ import {
   compareOpenCodeVersions,
   createOpenCodeApi,
   describeUnsupportedOpenCodeVersion,
+  isSameOpenCodeMajor,
   isStableOpenCodeVersion,
   isSupportedOpenCodeVersion,
-  normalizeOpenCodeVersion,
   openCodeLocation,
-  parseOpenCodeVersion,
   parseOpenCodeVersionOutput,
 } from '@opencode-manager/shared/opencode'
 
@@ -26,13 +28,13 @@ interface CapturedRequest {
   headers: Record<string, string>
 }
 
-interface PackageManifest {
-  dependencies: Record<string, string>
-}
+const PackageManifestSchema = z.object({
+  dependencies: z.record(z.string(), z.string()),
+})
 
 function createFetchSpy() {
   const calls: CapturedRequest[] = []
-  const fetchSpy = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+  const fetchSpy = createFetchStub(async (input, init) => {
     calls.push({
       url: String(input),
       method: init?.method ?? 'GET',
@@ -42,16 +44,18 @@ function createFetchSpy() {
       status: 200,
       headers: { 'content-type': 'application/json' },
     })
-  }) as typeof fetch
+  })
 
   return { calls, fetchSpy }
 }
 
 describe('OpenCode v2 contract', () => {
   describe('version policy', () => {
-    it('pins the client version, derives the floor from it and fixes the V2 server username', () => {
-      expect(OPENCODE_PINNED_VERSION).toBe('2.1.2')
-      expect(OPENCODE_SUPPORTED_VERSION_RANGE).toBe('>=2.1.2 <3.0.0')
+    it('pins the built-against version, keeps a separate supported floor and fixes the V2 server username', () => {
+      expect(OPENCODE_PINNED_VERSION).toBe('2.6.6')
+      expect(OPENCODE_MIN_VERSION).toBe('2.6.6')
+      expect(compareOpenCodeVersions(OPENCODE_PINNED_VERSION, OPENCODE_MIN_VERSION)).toBeGreaterThanOrEqual(0)
+      expect(OPENCODE_SUPPORTED_VERSION_RANGE).toBe('>=2.6.6 <3.0.0')
       expect(OPENCODE_SERVER_USERNAME).toBe('opencode')
     })
 
@@ -61,74 +65,74 @@ describe('OpenCode v2 contract', () => {
       expect(isSupportedOpenCodeVersion('2.0.15')).toBe(false)
       expect(isSupportedOpenCodeVersion('2.1.0')).toBe(false)
       expect(isSupportedOpenCodeVersion('2.1.1')).toBe(false)
-      expect(isSupportedOpenCodeVersion('2.1.2')).toBe(true)
-      expect(isSupportedOpenCodeVersion('2.1.3')).toBe(true)
-      expect(isSupportedOpenCodeVersion('2.2.0')).toBe(true)
-      expect(isSupportedOpenCodeVersion('v2.1.2')).toBe(true)
-      expect(isSupportedOpenCodeVersion(' v2.1.2 ')).toBe(true)
+      expect(isSupportedOpenCodeVersion('2.2.1')).toBe(false)
+      expect(isSupportedOpenCodeVersion('2.2.4')).toBe(false)
+      expect(isSupportedOpenCodeVersion('2.2.5')).toBe(false)
+      expect(isSupportedOpenCodeVersion('2.2.6')).toBe(false)
+      expect(isSupportedOpenCodeVersion('2.3.0')).toBe(false)
+      expect(isSupportedOpenCodeVersion('2.3.1')).toBe(false)
+      expect(isSupportedOpenCodeVersion('2.4.2')).toBe(false)
+      expect(isSupportedOpenCodeVersion('2.4.3')).toBe(false)
+      expect(isSupportedOpenCodeVersion('2.5.1')).toBe(false)
+      expect(isSupportedOpenCodeVersion('2.6.5')).toBe(false)
+      expect(isSupportedOpenCodeVersion('2.6.6')).toBe(true)
+      expect(isSupportedOpenCodeVersion('2.6.7')).toBe(true)
+      expect(isSupportedOpenCodeVersion('v2.6.6')).toBe(true)
+      expect(isSupportedOpenCodeVersion(' v2.6.6 ')).toBe(true)
       expect(isSupportedOpenCodeVersion('3.0.0')).toBe(false)
       expect(isSupportedOpenCodeVersion('3.1.0')).toBe(false)
       expect(isSupportedOpenCodeVersion('not-a-version')).toBe(false)
     })
 
     it('rejects prereleases of the pinned version', () => {
-      expect(isSupportedOpenCodeVersion('2.1.2-alpha.1')).toBe(false)
-      expect(isSupportedOpenCodeVersion('2.1.2-alpha')).toBe(false)
-      expect(isSupportedOpenCodeVersion('2.1.2-rc.1+build.5')).toBe(false)
-      expect(isSupportedOpenCodeVersion('2.1.2-0')).toBe(false)
+      expect(isSupportedOpenCodeVersion('2.6.6-alpha.1')).toBe(false)
+      expect(isSupportedOpenCodeVersion('2.6.6-alpha')).toBe(false)
+      expect(isSupportedOpenCodeVersion('2.6.6-rc.1+build.5')).toBe(false)
+      expect(isSupportedOpenCodeVersion('2.6.6-0')).toBe(false)
     })
 
     it('accepts prereleases of higher numeric cores within the pinned major', () => {
-      expect(isSupportedOpenCodeVersion('2.2.0-beta.1')).toBe(true)
-      expect(isSupportedOpenCodeVersion('2.1.3-rc.2')).toBe(true)
+      expect(isSupportedOpenCodeVersion('2.6.7-beta.1')).toBe(true)
+      expect(isSupportedOpenCodeVersion('2.6.7-rc.2')).toBe(true)
       expect(isSupportedOpenCodeVersion('3.0.0-beta.1')).toBe(false)
     })
 
     it('ignores build metadata for precedence', () => {
-      expect(isSupportedOpenCodeVersion('2.1.2+build')).toBe(true)
-      expect(isSupportedOpenCodeVersion('2.1.2+2.0.0')).toBe(true)
+      expect(isSupportedOpenCodeVersion('2.6.6+build')).toBe(true)
+      expect(isSupportedOpenCodeVersion('2.6.6+2.0.0')).toBe(true)
     })
 
     it('rejects malformed and incomplete versions', () => {
       expect(isSupportedOpenCodeVersion('2garbage')).toBe(false)
       expect(isSupportedOpenCodeVersion('2')).toBe(false)
       expect(isSupportedOpenCodeVersion('2.0')).toBe(false)
-      expect(isSupportedOpenCodeVersion('2.1.2.1')).toBe(false)
-      expect(isSupportedOpenCodeVersion('02.1.2')).toBe(false)
-      expect(isSupportedOpenCodeVersion('2.1.2-alpha..1')).toBe(false)
+      expect(isSupportedOpenCodeVersion('2.6.6.1')).toBe(false)
+      expect(isSupportedOpenCodeVersion('02.2.1')).toBe(false)
+      expect(isSupportedOpenCodeVersion('2.6.6-alpha..1')).toBe(false)
       expect(isSupportedOpenCodeVersion('')).toBe(false)
+    })
+
+    it('treats any release of the same major as reachable, regardless of the floor', () => {
+      expect(isSameOpenCodeMajor('2.0.15')).toBe(true)
+      expect(isSameOpenCodeMajor('2.2.4')).toBe(true)
+      expect(isSameOpenCodeMajor('2.9.0')).toBe(true)
+      expect(isSameOpenCodeMajor('1.18.32')).toBe(false)
+      expect(isSameOpenCodeMajor('3.0.0')).toBe(false)
+      expect(isSameOpenCodeMajor('not-a-version')).toBe(false)
     })
 
     it('describes the supported range for unsupported versions', () => {
       expect(describeUnsupportedOpenCodeVersion('3.0.0')).toBe(
-        'OpenCode 3.0.0 is not supported; OpenCode Manager requires OpenCode >=2.1.2 <3.0.0',
+        'OpenCode 3.0.0 is not supported; OpenCode Manager requires OpenCode >=2.6.6 <3.0.0',
       )
     })
   })
 
   describe('version parsing', () => {
-    it('normalizes surrounding whitespace and a leading v', () => {
-      expect(normalizeOpenCodeVersion(' v2.0.15\n')).toBe('2.0.15')
-      expect(normalizeOpenCodeVersion('2.0.15')).toBe('2.0.15')
-    })
-
-    it('parses version components and prerelease identifiers', () => {
-      expect(parseOpenCodeVersion('v2.1.3-beta.4')).toEqual({ major: 2, minor: 1, patch: 3, prerelease: ['beta', 4] })
-      expect(parseOpenCodeVersion('2.1')).toBeNull()
-    })
-
     it('identifies stable MAJOR.MINOR.PATCH versions', () => {
       expect(isStableOpenCodeVersion('v2.0.15')).toBe(true)
       expect(isStableOpenCodeVersion('2.1.0-beta.1')).toBe(false)
       expect(isStableOpenCodeVersion('2.0.15; cat /etc/passwd')).toBe(false)
-    })
-
-    it('orders versions by semver precedence', () => {
-      expect(compareOpenCodeVersions('2.0.15', '2.0.14')).toBeGreaterThan(0)
-      expect(compareOpenCodeVersions('v2.0.15', '2.0.15')).toBe(0)
-      expect(compareOpenCodeVersions('2.0.9', '2.0.10')).toBeLessThan(0)
-      expect(compareOpenCodeVersions('2.1.0-beta.1', '2.1.0')).toBeLessThan(0)
-      expect(() => compareOpenCodeVersions('invalid', '2.0.15')).toThrow(/invalid/)
     })
 
     it('extracts the version from opencode --version output', () => {
@@ -143,25 +147,34 @@ describe('OpenCode v2 contract', () => {
   })
 
   describe('pinned version sources', () => {
-    it('keeps the Dockerfile OPENCODE_VERSION default in sync with the pin', () => {
+    it('keeps the Dockerfile OPENCODE_VERSION and OPENCODE_MIN_VERSION defaults in sync with the pin and floor', () => {
       const dockerfile = readFileSync(join(REPO_ROOT, 'Dockerfile'), 'utf8')
       expect(dockerfile).toMatch(new RegExp(`^ARG OPENCODE_VERSION=${OPENCODE_PINNED_VERSION.replace(/\./g, '\\.')}$`, 'm'))
+      expect(dockerfile).toMatch(new RegExp(`^ARG OPENCODE_MIN_VERSION=${OPENCODE_MIN_VERSION.replace(/\./g, '\\.')}$`, 'm'))
       expect(dockerfile).toMatch(/^ENV OPENCODE_BUNDLED_VERSION=\$\{OPENCODE_VERSION\}$/m)
+      expect(dockerfile).toMatch(/^ENV OPENCODE_MIN_VERSION=\$\{OPENCODE_MIN_VERSION\}$/m)
     })
 
-    it('keeps the shared SDK dependency in sync with the pin', () => {
-      const manifest = JSON.parse(
-        readFileSync(join(REPO_ROOT, 'shared', 'package.json'), 'utf8'),
-      ) as PackageManifest
-      expect(manifest.dependencies['@opencode/client']).toBe(OPENCODE_PINNED_VERSION)
+    it('resolves every @opencode package from the workspace catalog at the pin', () => {
+      const workspace = readFileSync(join(REPO_ROOT, 'pnpm-workspace.yaml'), 'utf8')
+      const catalogVersion = (name: string) =>
+        workspace.match(new RegExp(`^\\s+'${name.replace(/[/.]/g, '\\$&')}':\\s*(\\S+)$`, 'm'))?.[1]
+      for (const name of ['@opencode/client', '@opencode/schema', '@opencode/plugin', '@opencode/theme']) {
+        expect(catalogVersion(name)).toBe(OPENCODE_PINNED_VERSION)
+      }
+      const manifest = PackageManifestSchema.parse(
+        JSON.parse(readFileSync(join(REPO_ROOT, 'shared', 'package.json'), 'utf8')),
+      )
+      expect(manifest.dependencies['@opencode/client']).toBe('catalog:')
+      expect(manifest.dependencies['@opencode/schema']).toBe('catalog:')
     })
 
-    it('makes the shell scripts derive the pin from the Dockerfile or the bundled version instead of hardcoding it', () => {
+    it('makes the shell scripts derive the floor from the Dockerfile or the environment instead of hardcoding it', () => {
       const entrypoint = readFileSync(join(REPO_ROOT, 'scripts', 'docker-entrypoint.sh'), 'utf8')
       const setupDev = readFileSync(join(REPO_ROOT, 'scripts', 'setup-dev.sh'), 'utf8')
       const releaseHelper = readFileSync(join(REPO_ROOT, 'scripts', 'lib', 'opencode-release.sh'), 'utf8')
-      expect(entrypoint).toContain('OPENCODE_SUPPORTED_FLOOR="${OPENCODE_BUNDLED_VERSION:-}"')
-      expect(setupDev).toContain("sed -n 's/^ARG OPENCODE_VERSION=//p' \"$REPO_ROOT/Dockerfile\"")
+      expect(entrypoint).toContain('OPENCODE_SUPPORTED_FLOOR="${OPENCODE_MIN_VERSION:-${OPENCODE_BUNDLED_VERSION:-}}"')
+      expect(setupDev).toContain("sed -n 's/^ARG OPENCODE_MIN_VERSION=//p' \"$REPO_ROOT/Dockerfile\"")
       for (const script of [entrypoint, setupDev, releaseHelper]) {
         expect(script).not.toMatch(/(?<![\d.])\d+\.\d+\.\d+(?![\d.])/)
       }

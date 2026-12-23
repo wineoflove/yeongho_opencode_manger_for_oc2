@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { Database } from "bun:sqlite";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -16,7 +16,6 @@ import {
 } from "../../src/db/schedules";
 import { buildCreateSchedulePersistenceInput } from "../../src/services/schedule-config";
 import { FetchOpenCodeClient } from "../../src/services/opencode/client";
-import * as upstream from "../../src/services/opencode/upstream";
 import { ScheduleService } from "../../src/services/schedules";
 import { ScheduleWorktreeManager } from "../../src/services/schedule-worktree";
 import { GitAuthService } from "../../src/services/git-auth";
@@ -228,6 +227,7 @@ describe.skipIf(binary === null)(
           buildCreateSchedulePersistenceInput({
             name: "Subagent approval restart verification",
             enabled: false,
+            showInInbox: true,
             scheduleMode: "interval",
             intervalMinutes: 60,
             prompt: "Delegate the marker write",
@@ -275,11 +275,7 @@ describe.skipIf(binary === null)(
           password: previous.password,
           env: { OPENCODE_DISABLE_CLAUDE_CODE: "1" },
         });
-        vi.spyOn(upstream, "getOpenCodeUpstreamBaseUrl").mockReturnValue(
-          server.baseUrl,
-        );
-        sseAggregator.setPasswordResolver(() => previous.password);
-        sseAggregator.setPendingActionsFetcher({ api });
+        sseAggregator.setOpenCodeClient(client);
         service = new ScheduleService(
           db,
           client,
@@ -343,10 +339,8 @@ describe.skipIf(binary === null)(
         } finally {
           removeClient?.();
           sseAggregator.shutdown();
-          sseAggregator.setPendingActionsFetcher(null);
-          sseAggregator.setPasswordResolver(null);
+          sseAggregator.setOpenCodeClient(null);
           sseAggregator.setScheduledSessionsResolver(() => []);
-          vi.restoreAllMocks();
           llm.closeAllConnections();
           await new Promise<void>((resolve) => llm.close(() => resolve()));
           await server?.terminate();

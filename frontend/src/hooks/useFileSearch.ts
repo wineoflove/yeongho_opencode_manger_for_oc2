@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
+import { openCodeLocation } from '@opencode-manager/shared/opencode'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { findFiles } from '@/api/opencode'
-import { useOpenCodeServerId } from '@/contexts/OpenCodeServerContext'
+import { useOpenCodeServerId } from '@/contexts/opencode-server-context'
 import { serverScopedKey } from '@/lib/serverScope'
 
 export interface FileSearchResult {
@@ -20,7 +21,7 @@ export function useFileSearch(
 
   const { data, isLoading, error } = useQuery({
     queryKey: serverScopedKey(['file-search', debouncedQuery, directory], serverId),
-    queryFn: () => findFiles({ directory, query: debouncedQuery }, serverId),
+    queryFn: () => findFiles({ ...openCodeLocation(directory), query: debouncedQuery }, serverId),
     enabled: enabled && !!debouncedQuery,
     staleTime: 60000,
   })
@@ -28,6 +29,6 @@ export function useFileSearch(
   return {
     files: data || [],
     isLoading,
-    error: error as Error | null
+    error
   }
 }

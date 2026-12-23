@@ -1,7 +1,11 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { LOCAL_OPENCODE_SERVER_ID } from '@opencode-manager/shared/schemas'
+import type { JsonObject } from '@opencode-manager/shared/utils'
+import { z } from 'zod'
 import { serverScopedKey } from '@/lib/serverScope'
 import type { GitStatusResponse } from '@/types/git'
+
+export const OPEN_CODE_MANAGED_CONFIG_QUERY_KEY = ['opencode-config', 'managed'] as const
 
 export function sessionTranscriptQueryKey(sessionID: string | null | undefined) {
   return ['opencode', 'transcript', sessionID]
@@ -21,18 +25,13 @@ export function invalidateShellCaches(queryClient: QueryClient) {
  * @param directory Directory the info describes; a missing directory keeps the placeholder key.
  * @param serverId Server that owns the directory; defaults to the local one.
  */
-export function vcsInfoQueryKey(directory: string | null | undefined, serverId: string = LOCAL_OPENCODE_SERVER_ID) {
+export function vcsInfoQueryKey(
+  directory: string | null | undefined,
+  serverId: string = LOCAL_OPENCODE_SERVER_ID,
+) {
   return [...serverScopedKey(['opencode', 'vcs', directory ?? ''], serverId), 'info']
 }
 
-/**
- * Invalidates the VCS info of one directory so a branch change reaches every surface that shows the
- * branch, while the status and diff caches of the same directory stay untouched.
- *
- * @param queryClient Client that owns the cache.
- * @param directory Directory whose info is invalidated; a missing directory is ignored.
- * @param serverId Server that owns the directory; defaults to the local one.
- */
 export function invalidateVcsInfoCache(
   queryClient: QueryClient,
   directory: string | null | undefined,
@@ -67,6 +66,7 @@ export function invalidateProviderCaches(queryClient: QueryClient) {
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: ['provider-credentials'] }),
     queryClient.invalidateQueries({ queryKey: ['provider-auth-methods'] }),
+    queryClient.invalidateQueries({ queryKey: ['provider-integrations'] }),
     queryClient.invalidateQueries({ queryKey: ['opencode', 'providers'] }),
     queryClient.invalidateQueries({ queryKey: ['provider-accounts'] }),
   ])
@@ -92,12 +92,12 @@ export function invalidateConfigCaches(queryClient: QueryClient, options: Config
 
 export function refreshOpenCodeServerCaches(queryClient: QueryClient, version?: string) {
   if (version) {
-    queryClient.setQueryData<Record<string, unknown>>(['health'], (oldData) =>
-      oldData ? { ...oldData, opencodeVersion: version } : oldData,
-    )
-    queryClient.setQueryData<Record<string, unknown>>(['opencode-versions'], (oldData) =>
-      oldData ? { ...oldData, currentVersion: version } : oldData,
-    )
+    queryClient.setQueryData<JsonObject>(['health'], (oldData) => (
+      oldData ? { ...oldData, opencodeVersion: version } : oldData
+    ))
+    queryClient.setQueryData<JsonObject>(['opencode-versions'], (oldData) => (
+      oldData ? { ...oldData, currentVersion: version } : oldData
+    ))
   }
   invalidateConfigCaches(queryClient)
   queryClient.invalidateQueries({ queryKey: ['opencode-versions'] })
@@ -222,10 +222,6 @@ export const ACTIVE_WORK_SESSIONS_QUERY_ROOT = 'active-work-sessions'
 
 const SESSION_LIST_QUERY_GROUPS = new Set(['sessions', ACTIVE_WORK_SESSIONS_QUERY_ROOT])
 
-/**
- * Query key of one server's active-work session list: flat, newest-first, across all directories.
- * It is distinct from the paged session-list keys so the two data shapes never share a cache entry.
- */
 export function activeWorkSessionsQueryKey(serverId: string): readonly unknown[] {
   return ['opencode', ACTIVE_WORK_SESSIONS_QUERY_ROOT, serverId]
 }
@@ -236,31 +232,44 @@ export function invalidateSessionListCaches(queryClient: QueryClient) {
   })
 }
 
-/**
- * The server a session-list query key belongs to: an active-work key carries it third, a paged
- * session-list key appends it after its options, and an unscoped key is a local-server key.
- */
-function sessionListQueryServerId(queryKey: readonly unknown[]): string {
+export function sessionListQueryServerId(queryKey: readonly unknown[]): string {
   if (queryKey[1] === ACTIVE_WORK_SESSIONS_QUERY_ROOT) return String(queryKey[2])
-  return typeof queryKey[4] === 'string' ? queryKey[4] : LOCAL_OPENCODE_SERVER_ID
+  const serverId = z.string().safeParse(queryKey[4])
+  return serverId.success ? serverId.data : LOCAL_OPENCODE_SERVER_ID
 }
 
 interface SessionListInvalidationState {
   timer: ReturnType<typeof setTimeout> | null
   directories: Set<string>
+  projectIds: Set<string>
   invalidateAll: boolean
+  invalidateAllProjects: boolean
 }
 
 const sessionListInvalidationStates = new WeakMap<QueryClient, Map<string, SessionListInvalidationState>>()
 
-function sessionListQueryMatchesDirectories(queryKey: readonly unknown[], directories: Set<string>, serverId: string) {
+const sessionListKeyOptionsSchema = z.object({
+  allDirectories: z.boolean().optional(),
+  project: z.string().optional(),
+})
+
+function sessionListQueryMatchesDirectories(
+  queryKey: readonly unknown[],
+  state: SessionListInvalidationState,
+  serverId: string,
+) {
   if (queryKey[0] !== 'opencode') return false
   if (!SESSION_LIST_QUERY_GROUPS.has(String(queryKey[1]))) return false
   if (sessionListQueryServerId(queryKey) !== serverId) return false
   if (queryKey[1] === ACTIVE_WORK_SESSIONS_QUERY_ROOT) return true
-  const directoryKey = queryKey[2]
-  if (typeof directoryKey !== 'string') return false
-  return directoryKey.split('|').some((directory) => directories.has(directory))
+  const options = sessionListKeyOptionsSchema.safeParse(queryKey[3])
+  if (options.success && options.data.allDirectories) return true
+  if (options.success && options.data.project) {
+    if (state.invalidateAllProjects || state.projectIds.has(options.data.project)) return true
+  }
+  const directoryKey = z.string().safeParse(queryKey[2])
+  if (!directoryKey.success) return false
+  return directoryKey.data.split('|').some((directory) => state.directories.has(directory))
 }
 
 function flushSessionListInvalidation(queryClient: QueryClient, state: SessionListInvalidationState, serverId: string) {
@@ -274,7 +283,7 @@ function flushSessionListInvalidation(queryClient: QueryClient, state: SessionLi
     return
   }
   queryClient.invalidateQueries({
-    predicate: (query) => sessionListQueryMatchesDirectories(query.queryKey, state.directories, serverId),
+    predicate: (query) => sessionListQueryMatchesDirectories(query.queryKey, state, serverId),
   })
 }
 
@@ -283,17 +292,24 @@ export function invalidateSessionListCachesDebounced(
   directory?: string,
   serverId: string = LOCAL_OPENCODE_SERVER_ID,
   delayMs = 200,
+  projectId?: string,
 ) {
   const states = sessionListInvalidationStates.get(queryClient) ?? new Map<string, SessionListInvalidationState>()
   const state = states.get(serverId) ?? {
     timer: null,
     directories: new Set<string>(),
+    projectIds: new Set<string>(),
     invalidateAll: false,
+    invalidateAllProjects: false,
   }
   if (state.timer) clearTimeout(state.timer)
+  if (projectId) {
+    state.projectIds.add(projectId)
+  }
   if (directory) {
     state.directories.add(directory)
-  } else {
+    if (!projectId) state.invalidateAllProjects = true
+  } else if (!projectId) {
     state.invalidateAll = true
   }
   states.set(serverId, state)

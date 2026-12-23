@@ -2,6 +2,8 @@ import { RefreshCw } from 'lucide-react'
 import { useSystemStatus } from '@/hooks/useSystemStatus'
 import { SystemStatusContent } from '@/components/system/SystemStatusContent'
 import { LiveStatusIndicator } from '@/components/system/LiveStatusIndicator'
+import { DrawerTriggerButton } from '@/components/navigation/DrawerTriggerButton'
+import { useMobile } from '@/hooks/useMobile'
 import { Button } from '@/components/ui/button'
 import { browserCategories, formatBytes, levelLabel, systemNumber } from '@/lib/systemStatus'
 import { formatTime } from '@/i18n/format'
@@ -32,13 +34,17 @@ function DetailList({
 
 export function SystemStatus() {
   const query = useSystemStatus({ enabled: true })
+  const isMobile = useMobile()
   const data = query.data
   return (
     <div className="flex min-h-0 flex-1 min-w-0 flex-col overflow-hidden bg-background">
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-6">
-        <div className="min-w-0 space-y-1">
-          <h1 className="text-lg font-semibold">{t('System status')}</h1>
-          <LiveStatusIndicator dataUpdatedAt={query.dataUpdatedAt} errorUpdatedAt={query.errorUpdatedAt} />
+        <div className="flex min-w-0 items-center gap-2">
+          {isMobile && <DrawerTriggerButton className="shrink-0" />}
+          <div className="min-w-0 space-y-1">
+            <h1 className="text-lg font-semibold">{t('System status')}</h1>
+            <LiveStatusIndicator dataUpdatedAt={query.dataUpdatedAt} errorUpdatedAt={query.errorUpdatedAt} />
+          </div>
         </div>
         <Button
           variant="outline"

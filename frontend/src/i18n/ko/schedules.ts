@@ -1,4 +1,11 @@
-export const schedules: Record<string, string> = {
+export const schedules = {
+  Inbox: '받은 편지함',
+  'Run navigation': '실행 기록 탐색',
+  'Every run': '모든 실행',
+  'Failures only': '실패한 실행만',
+  'Show runs in inbox': '받은 편지함에 실행 결과 표시',
+  "When off, successful runs stay in this schedule's run history but skip the Reports inbox, its unread badge and push notifications. Failed runs are still announced.":
+    '끄면 성공한 실행은 이 일정의 실행 기록에만 남고 보고서 수신함, 읽지 않음 표시, 푸시 알림에서 제외됩니다. 실패한 실행은 계속 알려드립니다.',
   'On · {resources}': '켜짐 · {resources}',
   'This removes the job definition and all recorded run history for it. Any kept or shared worktrees are removed after their pending changes are committed to their branches; the branches are kept.':
     '작업 정의와 기록된 모든 실행 이력을 삭제합니다. 보존된 워크트리와 공유 워크트리는 남은 변경 사항을 각 브랜치에 커밋한 뒤 제거하며, 브랜치는 유지됩니다.',
@@ -394,4 +401,4 @@ export const schedules: Record<string, string> = {
   'Due now': '지금 실행 예정',
   Off: '끔',
   'On · server defaults': '켬 · 서버 기본값',
-}
+} satisfies Record<string, string>

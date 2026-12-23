@@ -1,6 +1,6 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { searchMessages } from "@/api/messageSearch";
-import { useOpenCodeServerId } from "@/contexts/OpenCodeServerContext";
+import { useOpenCodeServerId } from "@/contexts/opencode-server-context";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { LOCAL_OPENCODE_SERVER_ID } from "@opencode-manager/shared/schemas";
 

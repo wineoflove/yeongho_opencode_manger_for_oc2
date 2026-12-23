@@ -1,6 +1,10 @@
 import { API_BASE_URL } from '@/config'
 import { fetchWrapper } from './fetchWrapper'
 import { callOpenCode } from './opencodeApi'
+import { z } from 'zod'
+import { JsonValueSchema, type JsonValue } from '@opencode-manager/shared/utils'
+import { CredentialListResponseSchema, CredentialStatusResponseSchema } from '@opencode-manager/shared/schemas'
+import { decodeModelPreference, toModelPreference } from '@opencode-manager/shared/opencode'
 import {
   compareCatalogModels,
   formatOpenCodeModelRef,
@@ -16,23 +20,18 @@ import {
   type ModelPreferenceModel,
   type ModelRef,
 } from '@opencode-manager/shared/opencode'
-import type { CredentialListResponse, CredentialStatusResponse } from '@opencode-manager/shared/schemas'
 
-export interface Model {
-  id: string
+export type Model = Pick<ModelInfo, 'id' | 'modelID' | 'name'> & {
   key?: string
-  name: string
   limit?: {
     context: number
     output: number
   }
   released: number
   free: boolean
-  /** Base-tier price in USD per million tokens, when the catalog lists one. */
   price?: { input: number; output: number }
   status?: ModelInfo['status']
   tools?: boolean
-  /** Whether the model accepts image or document input. */
   attachments?: boolean
 }
 
@@ -54,8 +53,9 @@ export type OpenCodeModelState = ModelPreference
 
 function mapModelInfo(model: ModelInfo): Model {
   return {
-    id: model.modelID,
+    id: model.id,
     key: model.id,
+    modelID: model.modelID,
     name: model.name,
     limit: {
       context: model.limit.context,
@@ -99,7 +99,7 @@ export async function getProviders(directory?: string, serverId?: string): Promi
 
       return {
         id: provider.id,
-        ...(provider.integrationID ? { integrationID: provider.integrationID } : {}),
+        integrationID: provider.integrationID,
         name: provider.name,
         models,
       }
@@ -135,47 +135,58 @@ export async function getOpenCodeServerDefaultModel(directory?: string, serverId
   }
 }
 
+const successResponseSchema = z.object({ success: z.literal(true) })
+
+function modelStateFromDocument(document: JsonValue): OpenCodeModelState {
+  return toModelPreference(decodeModelPreference(document))
+}
+
 export async function saveOpenCodeModelVariant(
   model: ModelSelection,
   value?: string | null,
 ): Promise<OpenCodeModelState> {
-  return await fetchWrapper<OpenCodeModelState>(`${API_BASE_URL}/api/providers/model-state`, {
+  const document = await fetchWrapper(`${API_BASE_URL}/api/providers/model-state`, JsonValueSchema, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ variant: { model, value: value ?? null } }),
   })
+  return modelStateFromDocument(document)
 }
 
 export async function getOpenCodeModelState(): Promise<OpenCodeModelState> {
-  return await fetchWrapper<OpenCodeModelState>(`${API_BASE_URL}/api/providers/model-state`)
+  const document = await fetchWrapper(`${API_BASE_URL}/api/providers/model-state`, JsonValueSchema)
+  return modelStateFromDocument(document)
 }
 
 export async function addOpenCodeRecentModel(model: ModelSelection): Promise<OpenCodeModelState> {
-  return await fetchWrapper<OpenCodeModelState>(`${API_BASE_URL}/api/providers/model-state`, {
+  const document = await fetchWrapper(`${API_BASE_URL}/api/providers/model-state`, JsonValueSchema, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ recent: model }),
   })
+  return modelStateFromDocument(document)
 }
 
 export async function removeOpenCodeRecentModel(model: ModelSelection): Promise<OpenCodeModelState> {
-  return await fetchWrapper<OpenCodeModelState>(`${API_BASE_URL}/api/providers/model-state`, {
+  const document = await fetchWrapper(`${API_BASE_URL}/api/providers/model-state`, JsonValueSchema, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ removeRecent: model }),
   })
+  return modelStateFromDocument(document)
 }
 
 export async function toggleOpenCodeFavoriteModel(model: ModelSelection): Promise<OpenCodeModelState> {
-  return await fetchWrapper<OpenCodeModelState>(`${API_BASE_URL}/api/providers/model-state`, {
+  const document = await fetchWrapper(`${API_BASE_URL}/api/providers/model-state`, JsonValueSchema, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ favorite: model }),
   })
+  return modelStateFromDocument(document)
 }
 
 export function formatModelName(model: Model): string {
-  return model.name || model.id
+  return model.name || model.modelID
 }
 
 export function providerModelRef(provider: { id: string }, model: { id: string; key?: string }): string {
@@ -195,19 +206,20 @@ export function formatProviderName(provider: Provider): string {
 
 export const providerCredentialsApi = {
   list: async (): Promise<string[]> => {
-    const { providers } = await fetchWrapper<CredentialListResponse>(`${API_BASE_URL}/api/providers/credentials`)
+    const { providers } = await fetchWrapper(`${API_BASE_URL}/api/providers/credentials`, CredentialListResponseSchema)
     return providers
   },
 
   getStatus: async (providerId: string): Promise<boolean> => {
-    const { hasCredentials } = await fetchWrapper<CredentialStatusResponse>(
+    const { hasCredentials } = await fetchWrapper(
       `${API_BASE_URL}/api/providers/${providerId}/credentials/status`,
+      CredentialStatusResponseSchema,
     )
     return hasCredentials
   },
 
   set: async (providerId: string, apiKey: string, answer?: FormAnswer): Promise<void> => {
-    await fetchWrapper(`${API_BASE_URL}/api/providers/${providerId}/credentials`, {
+    await fetchWrapper(`${API_BASE_URL}/api/providers/${providerId}/credentials`, successResponseSchema, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ apiKey, answer }),
@@ -215,7 +227,7 @@ export const providerCredentialsApi = {
   },
 
   delete: async (providerId: string): Promise<void> => {
-    await fetchWrapper(`${API_BASE_URL}/api/providers/${providerId}/credentials`, {
+    await fetchWrapper(`${API_BASE_URL}/api/providers/${providerId}/credentials`, successResponseSchema, {
       method: 'DELETE',
     })
   },

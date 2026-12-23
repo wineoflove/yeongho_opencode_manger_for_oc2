@@ -1,20 +1,20 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render as rtlRender, screen, fireEvent, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactElement } from "react";
-import { MessageThread } from "./MessageThread";
-import { useUIState } from "@/stores/uiStateStore";
 import { getLocale, setLocale } from "@/i18n/locale";
-import {
-  applySessionEvent,
-  emptySessionTranscript,
-} from "@/lib/session-projection";
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { screen, fireEvent, waitFor } from '@testing-library/react'
+import type { ReactElement } from 'react'
+import type { UserPreferences } from '@/api/types/settings'
+import { MessageThread } from './MessageThread'
+import { useUIState } from '@/stores/uiStateStore'
+import { applySessionEvent, emptySessionTranscript } from '@/lib/session-projection'
+import { createTestQueryClient, renderWithProviders } from '@/test/render'
+import { makeSession, makeSettingsResponse, makeUserPreferences } from '@/test/fixtures/api'
 import {
   SESSION_ID,
   compactionSequence,
   promptSequence,
   shellSequence,
-} from "@/test/fixtures/session-projection";
+} from '@/test/fixtures/session-projection'
+import { MANAGER_TOOL_NAME, MANAGER_TOOL_SHOW_ARTIFACT_ACTION } from '@opencode-manager/shared/schemas'
 import type {
   SessionInboxUser,
   SessionMessageAssistant,
@@ -24,82 +24,39 @@ import type {
   V2Event,
 } from "@opencode-manager/shared/opencode";
 
-const mocks = vi.hoisted(() => ({
-  useSettings: vi.fn(),
-  useRefreshMessage: vi.fn(),
-  useSessionAgent: vi.fn(),
-  useMobile: vi.fn(),
-}));
+let preferencesFixture: Partial<UserPreferences> = {}
 
-vi.mock("@/hooks/useSettings", () => ({
-  useSettings: mocks.useSettings,
-}));
-
-vi.mock("@/hooks/useMobile", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/hooks/useMobile")>()),
-  useMobile: mocks.useMobile,
-}));
-
-vi.mock("@/hooks/useRemoveMessage", () => ({
-  useRefreshMessage: () => mocks.useRefreshMessage(),
-}));
-
-vi.mock("@/hooks/useSessionAgent", () => ({
-  useSessionAgent: () => mocks.useSessionAgent(),
-}));
-
-vi.mock("@/hooks/useTTS", () => ({
-  useTTS: () => ({
-    speakMessage: vi.fn(),
-    stop: vi.fn(),
-    unlock: vi.fn(),
-    isEnabled: false,
-    isPlaying: false,
-    isLoading: false,
-    activeMessageId: null,
-  }),
-}));
-
-const inboxMocks = vi.hoisted(() => ({
-  updateInboxDelivery: vi.fn(() => Promise.resolve()),
-  cancelInbox: vi.fn(() => Promise.resolve()),
-}));
-
-vi.mock("@/api/opencode", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/api/opencode")>()),
-  getSession: () => new Promise(() => {}),
-  listShells: () => Promise.resolve([]),
-  updateInboxDelivery: inboxMocks.updateInboxDelivery,
-  cancelInbox: inboxMocks.cancelInbox,
-}));
-
-interface MockSettingsReturn {
-  preferences:
-    | {
-        simpleChatMode: boolean;
-        showReasoning: boolean;
-        groupToolCalls?: boolean;
-      }
-    | undefined;
+const setupSettings = (preferences: Partial<UserPreferences>) => {
+  preferencesFixture = preferences
 }
 
-const setupSettings = (preferences: MockSettingsReturn["preferences"]) => {
-  mocks.useSettings.mockReturnValue({
-    preferences,
-    isLoading: false,
-    updateSettings: vi.fn(),
-    isUpdating: false,
-  });
-};
-
-const render = (ui: ReactElement) => {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  return rtlRender(
-    <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>,
-  );
-};
+const renderThread = (ui: ReactElement) => {
+  const preferences = makeUserPreferences(preferencesFixture)
+  const queryClient = createTestQueryClient()
+  queryClient.setQueryData(['settings', 'default'], makeSettingsResponse({ preferences }))
+  return renderWithProviders(ui, {
+    tts: true,
+    queryClient,
+    fetchRoutes: [
+      { method: 'GET', path: '/api/settings', respond: () => ({ json: makeSettingsResponse({ preferences }) }) },
+      { method: 'GET', path: '/api/opencode/api/session/:sessionId', respond: () => ({ json: { data: makeSession({ id: 'test-session' }) } }) },
+      { method: 'GET', path: '/api/opencode/api/agent', respond: () => ({ json: { data: [] } }) },
+      { method: 'POST', path: '/api/opencode/api/session/:sessionId/interrupt', respond: () => ({ json: {} }) },
+      { method: 'POST', path: '/api/opencode/api/experimental/session/:sessionId/wait', respond: () => ({ status: 204 }) },
+      { method: 'POST', path: '/api/opencode/api/session/:sessionId/revert/stage', respond: () => ({ json: { messageID: '2' } }) },
+      { method: 'POST', path: '/api/opencode/api/session/:sessionId/revert/commit', respond: () => ({ status: 204 }) },
+      { method: 'POST', path: '/api/opencode/api/session/:sessionId/agent', respond: () => ({ status: 204 }) },
+      { method: 'POST', path: '/api/opencode/api/session/:sessionId/model', respond: () => ({ status: 204 }) },
+      { method: 'PATCH', path: '/api/opencode/api/session/:sessionId/inbox/:inboxId', respond: () => ({ status: 204 }) },
+      { method: 'DELETE', path: '/api/opencode/api/session/:sessionId/inbox/:inboxId', respond: () => ({ status: 204 }) },
+      {
+        method: 'POST',
+        path: '/api/opencode/api/session/:sessionId/prompt',
+        respond: () => ({ json: { id: 'inbox_1', sessionID: 'test-session', type: 'user', payload: { text: '' }, time: { created: 1 } } }),
+      },
+    ],
+  })
+}
 
 const project = (events: V2Event[]): SessionMessageInfo[] =>
   events.reduce(applySessionEvent, emptySessionTranscript).messages;
@@ -154,9 +111,20 @@ const readTool = (id: string, path: string): SessionMessageAssistantTool => ({
   time: { created: Date.now(), ran: Date.now(), completed: Date.now() + 100 },
 });
 
-const textPart = (
-  text: string,
-): SessionMessageAssistant["content"][number] => ({ type: "text", text });
+const imageReadTool = (id: string): SessionMessageAssistantTool => ({
+  type: 'tool',
+  id,
+  name: 'read',
+  state: {
+    status: 'completed',
+    input: { path: '/repo/shot.png' },
+    content: [{ type: 'file', uri: 'data:image/png;base64,aGVsbG8=', mime: 'image/png', name: 'shot.png' }],
+    metadata: {},
+  },
+  time: { created: Date.now(), ran: Date.now(), completed: Date.now() + 100 },
+})
+
+const textPart = (text: string): SessionMessageAssistant['content'][number] => ({ type: 'text', text })
 
 const reasoningPart = (
   text: string,
@@ -175,19 +143,66 @@ const shellTool = (command: string): SessionMessageAssistantTool => ({
   time: { created: Date.now(), completed: Date.now() + 100 },
 });
 
-describe("MessageThread", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mocks.useRefreshMessage.mockReturnValue({
-      isPending: false,
-      mutate: vi.fn(),
-    });
-    mocks.useSessionAgent.mockReturnValue({ agent: "test-agent" });
-    mocks.useMobile.mockReturnValue(false);
-    useUIState.getState().setIsEditingMessage(false);
-  });
+const runningShellTool = (command: string): SessionMessageAssistantTool => ({
+  type: 'tool',
+  id: 'tool_shell_running',
+  name: 'shell',
+  state: {
+    status: 'running',
+    input: { command },
+    metadata: {},
+  },
+  time: { created: Date.now(), ran: Date.now() },
+})
 
-  it("collapses consecutive exploration and command tools into one expandable summary", () => {
+const editTool = (id: string, path: string): SessionMessageAssistantTool => ({
+  type: 'tool',
+  id,
+  name: 'edit',
+  state: {
+    status: 'completed',
+    input: { path },
+    content: [{ type: 'text', text: 'edited' }],
+    metadata: {},
+  },
+  time: { created: Date.now(), ran: Date.now(), completed: Date.now() + 100 },
+})
+
+const artifactTool = (id: string): SessionMessageAssistantTool => ({
+  type: 'tool',
+  id,
+  name: MANAGER_TOOL_NAME,
+  state: {
+    status: 'completed',
+    input: {
+      action: MANAGER_TOOL_SHOW_ARTIFACT_ACTION,
+      params: { title: 'Report', path: '/repo/report.html' },
+    },
+    content: [],
+    metadata: {},
+  },
+  time: { created: Date.now(), ran: Date.now(), completed: Date.now() + 100 },
+})
+
+const questionTool = (id: string): SessionMessageAssistantTool => ({
+  type: 'tool',
+  id,
+  name: 'question',
+  state: {
+    status: 'completed',
+    input: {},
+    content: [],
+    metadata: {},
+  },
+  time: { created: Date.now(), ran: Date.now(), completed: Date.now() + 100 },
+})
+
+describe('MessageThread', () => {
+  beforeEach(() => {
+    useUIState.getState().setIsEditingMessage(false)
+  })
+
+  it("collapses exploration tools while leaving commands inline at medium verbosity", () => {
     setupSettings({ simpleChatMode: false, showReasoning: false });
     const messages = [
       assistantMessage("1", [
@@ -197,19 +212,13 @@ describe("MessageThread", () => {
       ]),
     ];
 
-    render(
-      <MessageThread
-        sessionID="test-session"
-        messages={messages}
-        pending={[]}
-      />,
-    );
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
 
     const summary = screen.getByRole("button", {
-      name: /Worked: 2 reads, 1 command/,
+      name: /Explored: 2 reads/,
     });
     expect(screen.queryByText("/repo/a.ts")).not.toBeInTheDocument();
-    expect(screen.queryByText("pnpm test")).not.toBeInTheDocument();
+    expect(screen.getByText("pnpm test")).toBeInTheDocument();
 
     fireEvent.click(summary);
 
@@ -219,49 +228,244 @@ describe("MessageThread", () => {
     expect(screen.getByText("pnpm test")).toBeInTheDocument();
   });
 
-  it("keeps a lone command inline outside any group", () => {
-    setupSettings({ simpleChatMode: false, showReasoning: false });
-    render(
-      <MessageThread
-        sessionID="test-session"
-        messages={[assistantMessage("1", [shellTool("pnpm lint")])]}
-        pending={[]}
-      />,
-    );
+  it('starts exploration groups collapsed at medium verbosity', () => {
+    setupSettings({ simpleChatMode: false, showReasoning: false, transcriptVerbosity: 'medium' })
+    const messages = [assistantMessage('1', [readTool('r1', '/repo/a.ts'), readTool('r2', '/repo/b.ts')])]
 
-    expect(screen.getByText("pnpm lint")).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /Worked|Explored/ }),
-    ).not.toBeInTheDocument();
-  });
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
 
-  it("renders exploration tools individually when grouping is disabled", () => {
-    setupSettings({
-      simpleChatMode: false,
-      showReasoning: false,
-      groupToolCalls: false,
-    });
-    const messages = [
-      assistantMessage("1", [
-        readTool("r1", "/repo/a.ts"),
-        readTool("r2", "/repo/b.ts"),
-      ]),
-    ];
+    const summary = screen.getByRole('button', { name: /Explored: 2 reads/ })
+    expect(summary).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('/repo/a.ts')).not.toBeInTheDocument()
+  })
 
-    render(
-      <MessageThread
-        sessionID="test-session"
-        messages={messages}
-        pending={[]}
-      />,
-    );
+  it('starts exploration groups expanded at high verbosity', () => {
+    setupSettings({ simpleChatMode: false, showReasoning: false, transcriptVerbosity: 'high' })
+    const messages = [assistantMessage('1', [readTool('r1', '/repo/a.ts'), readTool('r2', '/repo/b.ts')])]
+
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
+
+    const summary = screen.getByRole('button', { name: /Explored: 2 reads/ })
+    expect(summary).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('/repo/a.ts')).toBeInTheDocument()
+  })
+
+  it('renders exploration tools individually when grouping is disabled', () => {
+    setupSettings({ simpleChatMode: false, showReasoning: false, groupToolCalls: false })
+    const messages = [assistantMessage('1', [readTool('r1', '/repo/a.ts'), readTool('r2', '/repo/b.ts')])]
+
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
 
     expect(screen.queryByText(/Explored/)).not.toBeInTheDocument();
     expect(screen.getByText("/repo/a.ts")).toBeInTheDocument();
   });
 
-  it("renders instruction updates as a single notice line without the instruction body", () => {
-    setupSettings({ simpleChatMode: false, showReasoning: false });
+  it('rolls activity across tool-calls steps into one collapsed summary with one footer', () => {
+    setupSettings({ simpleChatMode: false, showReasoning: false, transcriptVerbosity: 'low' })
+    const messages = [
+      assistantMessage('1', [textPart('Looking'), readTool('r1', '/repo/a.ts')], { finish: 'tool-calls' }),
+      assistantMessage('2', [shellTool('pnpm test'), editTool('e1', '/repo/b.ts')], { finish: 'tool-calls' }),
+      assistantMessage('3', [textPart('Done')], { finish: 'stop' }),
+    ]
+
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
+
+    const summary = screen.getByRole('button', { name: /1 command, 1 edit, 1 read/ })
+    expect(screen.getByText('Looking')).toBeInTheDocument()
+    expect(screen.getByText('Done')).toBeInTheDocument()
+    expect(screen.getAllByText('test-model')).toHaveLength(1)
+    expect(summary).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('/repo/a.ts')).not.toBeInTheDocument()
+    expect(screen.queryByText('pnpm test')).not.toBeInTheDocument()
+    expect(screen.queryByText('/repo/b.ts')).not.toBeInTheDocument()
+
+    fireEvent.click(summary)
+
+    expect(summary).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('/repo/a.ts')).toBeInTheDocument()
+    expect(screen.getByText('pnpm test')).toBeInTheDocument()
+    expect(screen.getByText('/repo/b.ts')).toBeInTheDocument()
+
+    fireEvent.click(summary)
+
+    expect(summary).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('/repo/a.ts')).not.toBeInTheDocument()
+    expect(screen.queryByText('pnpm test')).not.toBeInTheDocument()
+  })
+
+  it('shows one footer at low when a hidden final step follows a tool-calls step', () => {
+    setupSettings({ simpleChatMode: false, showReasoning: false, transcriptVerbosity: 'low' })
+    const messages = [
+      assistantMessage('1', [readTool('r1', '/repo/a.ts')], { finish: 'tool-calls' }),
+      assistantMessage('2', [], { finish: 'stop' }),
+    ]
+
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
+
+    expect(screen.getByRole('button', { name: /1 read/ })).toBeInTheDocument()
+    expect(screen.getAllByText('test-model')).toHaveLength(1)
+  })
+
+  it('counts visible reasoning in a low activity group and reveals it on expand', () => {
+    setupSettings({ simpleChatMode: false, showReasoning: true, transcriptVerbosity: 'low' })
+    const messages = [
+      assistantMessage('1', [reasoningPart('Deep thought'), readTool('r1', '/repo/a.ts')], { finish: 'tool-calls' }),
+    ]
+
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
+
+    const summary = screen.getByRole('button', { name: /1 thought, 1 read/ })
+    expect(screen.queryByText('Deep thought')).not.toBeInTheDocument()
+
+    fireEvent.click(summary)
+
+    expect(screen.getByText('Reasoning')).toBeInTheDocument()
+    expect(screen.getByText('Deep thought')).toBeInTheDocument()
+  })
+
+  it('does not count or show hidden reasoning in a low activity group', () => {
+    setupSettings({ simpleChatMode: false, showReasoning: false, transcriptVerbosity: 'low' })
+    const messages = [
+      assistantMessage('1', [reasoningPart('Deep thought'), readTool('r1', '/repo/a.ts')], { finish: 'tool-calls' }),
+    ]
+
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
+
+    const summary = screen.getByRole('button', { name: /1 read/ })
+    expect(summary).not.toHaveTextContent('thought')
+
+    fireEvent.click(summary)
+
+    expect(screen.queryByText('Deep thought')).not.toBeInTheDocument()
+  })
+
+  it('renders image reads, artifact calls, and question tools outside low activity groups', () => {
+    setupSettings({ simpleChatMode: false, showReasoning: false, transcriptVerbosity: 'low' })
+    const messages = [
+      assistantMessage(
+        '1',
+        [
+          readTool('r1', '/repo/a.ts'),
+          imageReadTool('r2'),
+          readTool('r3', '/repo/b.ts'),
+          artifactTool('a1'),
+          readTool('r4', '/repo/c.ts'),
+          questionTool('q1'),
+          readTool('r5', '/repo/d.ts'),
+        ],
+        { finish: 'tool-calls' },
+      ),
+    ]
+
+    renderThread(
+      <MessageThread sessionID="test-session" messages={messages} pending={[]} directory="/repo" />,
+    )
+
+    expect(screen.getAllByRole('button', { name: /1 read/ })).toHaveLength(4)
+    expect(screen.getByAltText('shot.png')).toHaveAttribute('src', 'data:image/png;base64,aGVsbG8=')
+    expect(screen.getByText('Report')).toBeInTheDocument()
+    expect(screen.getByText('question')).toBeInTheDocument()
+    expect(screen.queryByText('/repo/a.ts')).not.toBeInTheDocument()
+  })
+
+  it('keeps an errored step visible with its error and footer at low verbosity', () => {
+    setupSettings({ simpleChatMode: false, showReasoning: false, transcriptVerbosity: 'low' })
+    const messages = [
+      assistantMessage('1', [readTool('r1', '/repo/a.ts')], { finish: 'tool-calls' }),
+      assistantMessage('2', [], {
+        finish: 'stop',
+        error: { type: 'provider.auth', message: 'invalid key' },
+      }),
+    ]
+
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
+
+    expect(screen.getByRole('button', { name: /1 read/ })).toBeInTheDocument()
+    expect(screen.getByText('Provider authentication failed')).toBeInTheDocument()
+    expect(screen.getByText('invalid key')).toBeInTheDocument()
+    expect(screen.getAllByText('test-model')).toHaveLength(1)
+  })
+
+  it('shows a running spinner and current activity for a live low group', () => {
+    setupSettings({ simpleChatMode: false, showReasoning: false, transcriptVerbosity: 'low' })
+    const messages = [assistantMessage('1', [runningShellTool('pnpm dev')])]
+
+    const { container } = renderThread(
+      <MessageThread sessionID="test-session" messages={messages} pending={[]} isSessionBusy />,
+    )
+
+    const summary = screen.getByRole('button', { name: /Running command…/ })
+    expect(summary).toBeInTheDocument()
+    expect(container.querySelector('.animate-spin')).not.toBeNull()
+  })
+
+  it('renders every tool individually at low verbosity when grouping is disabled', () => {
+    setupSettings({
+      simpleChatMode: false,
+      showReasoning: false,
+      transcriptVerbosity: 'low',
+      groupToolCalls: false,
+    })
+    const messages = [
+      assistantMessage('1', [readTool('r1', '/repo/a.ts'), shellTool('pnpm test'), editTool('e1', '/repo/b.ts')], {
+        finish: 'tool-calls',
+      }),
+    ]
+
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
+
+    expect(screen.queryByRole('button', { name: /1 command, 1 edit, 1 read/ })).not.toBeInTheDocument()
+    expect(screen.getByText('/repo/a.ts')).toBeInTheDocument()
+    expect(screen.getByText('pnpm test')).toBeInTheDocument()
+    expect(screen.getByText('/repo/b.ts')).toBeInTheDocument()
+    expect(screen.getByText('test-model')).toBeInTheDocument()
+  })
+
+  it('renders a read image inline while the text reads around it still collapse', () => {
+    setupSettings({ simpleChatMode: false, showReasoning: false })
+    const messages = [
+      assistantMessage('1', [
+        readTool('r1', '/repo/a.ts'),
+        imageReadTool('r2'),
+        readTool('r3', '/repo/b.ts'),
+      ]),
+    ]
+
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
+
+    expect(screen.getByAltText('shot.png')).toHaveAttribute('src', 'data:image/png;base64,aGVsbG8=')
+    expect(screen.getAllByRole('button', { name: /Explored: 1 read/ })).toHaveLength(2)
+  })
+
+  it('renders an assistant message with only an image tool call in simple chat mode', () => {
+    setupSettings({ simpleChatMode: true, showReasoning: false })
+    const messages = [assistantMessage('1', [imageReadTool('r1')])]
+
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
+
+    expect(screen.getByAltText('shot.png')).toHaveAttribute('src', 'data:image/png;base64,aGVsbG8=')
+    expect(screen.queryByText('read')).toBeNull()
+  })
+
+  it('hides the edit action on the last user message when read only', () => {
+    setupSettings({ simpleChatMode: false, showReasoning: false })
+    const messages = [userMessage('1', 'Hello'), assistantMessage('2', [textPart('This is a response')])]
+
+    const readOnlyRender = renderThread(
+      <MessageThread sessionID="test-session" messages={messages} pending={[]} readOnly />,
+    )
+
+    expect(screen.queryByTitle('Edit message')).toBeNull()
+
+    readOnlyRender.unmount()
+
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
+
+    expect(screen.getByTitle('Edit message')).toBeInTheDocument()
+  })
+
+  it('renders instruction updates as a single notice line without the instruction body', () => {
+    setupSettings({ simpleChatMode: false, showReasoning: false })
 
     const messages: SessionMessageInfo[] = [
       {
@@ -280,13 +484,7 @@ describe("MessageThread", () => {
       },
     ];
 
-    render(
-      <MessageThread
-        sessionID="test-session"
-        messages={messages}
-        pending={[]}
-      />,
-    );
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
 
     expect(screen.getByText(/Instructions updated$/)).toBeInTheDocument();
     expect(
@@ -322,7 +520,7 @@ describe("MessageThread", () => {
         },
       ];
 
-      render(
+      renderThread(
         <MessageThread
           sessionID="test-session"
           messages={messages}
@@ -355,7 +553,7 @@ describe("MessageThread", () => {
         time: { created: 1 },
       },
     ];
-    render(
+    renderThread(
       <MessageThread
         sessionID="test-session"
         messages={messages}
@@ -397,7 +595,7 @@ describe("MessageThread", () => {
       },
     ];
 
-    render(
+    renderThread(
       <MessageThread
         sessionID="test-session"
         messages={messages}
@@ -456,7 +654,7 @@ describe("MessageThread", () => {
         },
       ];
 
-      render(
+      renderThread(
         <MessageThread
           sessionID="test-session"
           messages={messages}
@@ -508,13 +706,9 @@ describe("MessageThread", () => {
       },
     ];
 
-    const { container } = render(
-      <MessageThread
-        sessionID="test-session"
-        messages={messages}
-        pending={[]}
-      />,
-    );
+    const { container } = renderThread(
+      <MessageThread sessionID="test-session" messages={messages} pending={[]} />,
+    )
 
     expect(screen.getByText("completed")).toBeInTheDocument();
     expect(screen.queryByText("unavailable")).not.toBeInTheDocument();
@@ -525,24 +719,13 @@ describe("MessageThread", () => {
     setupSettings({ simpleChatMode: false, showReasoning: false });
 
     const messages: SessionMessageInfo[] = [
-      {
-        id: "syn-text",
-        type: "synthetic",
-        text: "Background task finished",
-        time: { created: Date.now() },
-      },
-    ];
+      { id: 'syn-text', type: 'synthetic', text: 'Background task finished', time: { created: Date.now() } },
+    ]
 
-    render(
-      <MessageThread
-        sessionID="test-session"
-        messages={messages}
-        pending={[]}
-      />,
-    );
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
 
-    expect(screen.getByText(/Background task finished/)).toBeInTheDocument();
-  });
+    expect(screen.getByText(/Background task finished/)).toBeInTheDocument()
+  })
 
   it("renders assistant message with only a subagent part as standalone row without header", () => {
     setupSettings({ simpleChatMode: false, showReasoning: false });
@@ -552,7 +735,7 @@ describe("MessageThread", () => {
       assistantMessage("2", [subagentTool("Review changes", "child-session")]),
     ];
 
-    render(
+    renderThread(
       <MessageThread
         sessionID="test-session"
         messages={messages}
@@ -576,7 +759,7 @@ describe("MessageThread", () => {
       ]),
     ];
 
-    const { container } = render(
+    const { container } = renderThread(
       <MessageThread
         sessionID="test-session"
         messages={messages}
@@ -601,7 +784,7 @@ describe("MessageThread", () => {
       assistantMessage("2", [textPart("This is a response")]),
     ];
 
-    render(
+    renderThread(
       <MessageThread
         sessionID="test-session"
         messages={messages}
@@ -624,7 +807,7 @@ describe("MessageThread", () => {
       ]),
     ];
 
-    render(
+    renderThread(
       <MessageThread
         sessionID="test-session"
         messages={messages}
@@ -649,7 +832,7 @@ describe("MessageThread", () => {
       ]),
     ];
 
-    const { container } = render(
+    const { container } = renderThread(
       <MessageThread
         sessionID="test-session"
         messages={messages}
@@ -681,7 +864,7 @@ describe("MessageThread", () => {
       }),
     ];
 
-    render(
+    renderThread(
       <MessageThread
         sessionID="test-session"
         messages={messages}
@@ -710,7 +893,7 @@ describe("MessageThread", () => {
       }),
     ];
 
-    render(
+    renderThread(
       <MessageThread
         sessionID="test-session"
         messages={messages}
@@ -726,7 +909,7 @@ describe("MessageThread", () => {
   it("renders user messages normally", () => {
     setupSettings({ simpleChatMode: false, showReasoning: false });
 
-    render(
+    renderThread(
       <MessageThread
         sessionID="test-session"
         messages={[userMessage("1", "Hello")]}
@@ -741,7 +924,7 @@ describe("MessageThread", () => {
   it("renders the assistant footer with agent, model, and duration", () => {
     setupSettings({ simpleChatMode: false, showReasoning: false });
 
-    render(
+    renderThread(
       <MessageThread
         sessionID="test-session"
         messages={[
@@ -759,10 +942,52 @@ describe("MessageThread", () => {
     expect(screen.getByText("1m 33s")).toBeInTheDocument();
   });
 
+  it('retains quote source metadata on visible assistant text at low verbosity', () => {
+    setupSettings({ transcriptVerbosity: 'low' })
+    renderThread(
+      <MessageThread
+        sessionID="test-session"
+        messages={[assistantMessage('quoted', [textPart('Citable answer')], {
+          time: { created: 1_000, completed: 2_000 },
+        })]}
+        pending={[]}
+      />,
+    )
+
+    const source = screen.getByText('Citable answer').closest('[data-quote-source]')
+    expect(source).toHaveAttribute('data-quote-source', 'quoted')
+    expect(source).toHaveAttribute('data-quote-time', '2000')
+  })
+
+  it('keeps todo details available inside a low activity group', () => {
+    setupSettings({ transcriptVerbosity: 'low', expandToolCalls: true })
+    const todo: SessionMessageAssistantTool = {
+      type: 'tool',
+      id: 'todo_1',
+      name: 'todowrite',
+      state: {
+        status: 'completed',
+        input: { todos: [
+          { content: 'Run the suite', status: 'completed', priority: 'high' },
+          { content: 'Review the result', status: 'pending', priority: 'medium' },
+        ] },
+        content: [{ type: 'text', text: 'Todos updated' }],
+        metadata: {},
+      },
+      time: { created: 1, completed: 2 },
+    }
+    renderThread(<MessageThread sessionID="test-session" messages={[assistantMessage('todos', [todo])]} pending={[]} />)
+
+    fireEvent.click(screen.getByRole('button', { name: /1 tool/ }))
+    expect(screen.getByText('Tasks: 1/2 complete')).toBeInTheDocument()
+    expect(screen.getByTestId('todowrite-list')).toHaveTextContent('Review the result')
+    expect(screen.queryByText('Todos updated')).not.toBeInTheDocument()
+  })
+
   it("exposes the message id on a rendered user message", () => {
     setupSettings({ simpleChatMode: false, showReasoning: false });
 
-    const { container } = render(
+    const { container } = renderThread(
       <MessageThread
         sessionID="test-session"
         messages={[userMessage("user-42", "Hello")]}
@@ -801,13 +1026,7 @@ describe("MessageThread", () => {
       },
     ];
 
-    render(
-      <MessageThread
-        sessionID="test-session"
-        messages={messages}
-        pending={[]}
-      />,
-    );
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
 
     const image = screen.getByAltText("shot.png");
     expect(image).toHaveAttribute("src", "data:image/png;base64,aGVsbG8=");
@@ -818,7 +1037,7 @@ describe("MessageThread", () => {
   it("renders a projected shell message from the fixtures", () => {
     setupSettings({ simpleChatMode: false, showReasoning: false });
 
-    render(
+    renderThread(
       <MessageThread
         sessionID={SESSION_ID}
         messages={project(shellSequence)}
@@ -856,13 +1075,7 @@ describe("MessageThread", () => {
       },
     ];
 
-    render(
-      <MessageThread
-        sessionID="test-session"
-        messages={messages}
-        pending={[]}
-      />,
-    );
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
 
     expect(screen.getByText("(15 earlier lines)")).toBeInTheDocument();
     expect(screen.getByText(/line-25/)).toBeInTheDocument();
@@ -879,7 +1092,7 @@ describe("MessageThread", () => {
   it("renders a projected compaction banner from the fixtures", () => {
     setupSettings({ simpleChatMode: false, showReasoning: false });
 
-    render(
+    renderThread(
       <MessageThread
         sessionID={SESSION_ID}
         messages={project(compactionSequence)}
@@ -896,7 +1109,7 @@ describe("MessageThread", () => {
   it("renders a projected assistant transcript from the fixtures", () => {
     setupSettings({ simpleChatMode: false, showReasoning: false });
 
-    render(
+    renderThread(
       <MessageThread
         sessionID={SESSION_ID}
         messages={project(promptSequence)}
@@ -922,7 +1135,7 @@ describe("MessageThread", () => {
       },
     ];
 
-    render(
+    renderThread(
       <MessageThread
         sessionID="test-session"
         messages={[userMessage("1", "Hello")]}
@@ -945,49 +1158,96 @@ describe("MessageThread", () => {
       time: { created: Date.now() },
     };
 
-    const { rerender } = render(
+    const view = renderThread(
       <MessageThread sessionID="test-session" messages={[]} pending={[queued]} />,
     );
 
     fireEvent.click(screen.getByRole("button", { name: /Steer now/ }));
     await waitFor(() =>
-      expect(inboxMocks.updateInboxDelivery).toHaveBeenCalledWith(
-      { sessionID: "test-session", inboxID: "inbox_1", delivery: "steer" },
-      "local",
-      ),
+      expect(view.fetchFake.lastRequest('PATCH', '/api/opencode/api/session/test-session/inbox/inbox_1')?.body).toEqual({ delivery: 'steer' }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() =>
-      expect(inboxMocks.cancelInbox).toHaveBeenCalledWith(
-      { sessionID: "test-session", inboxID: "inbox_1" },
-      "local",
-      ),
+      expect(view.fetchFake.lastRequest('DELETE', '/api/opencode/api/session/test-session/inbox/inbox_1')).toBeDefined(),
     );
 
-    rerender(
-      <QueryClientProvider client={new QueryClient()}>
-        <MessageThread
-          sessionID="test-session"
-          messages={[]}
-          pending={[{ ...queued, delivery: "steer" }]}
-        />
-      </QueryClientProvider>,
+    view.unmount()
+    const steeringView = renderThread(
+      <MessageThread
+        sessionID="test-session"
+        messages={[]}
+        pending={[{ ...queued, delivery: "steer" }]}
+      />,
     );
     expect(screen.getByText("STEERING")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Back to queue" }));
     await waitFor(() =>
-      expect(inboxMocks.updateInboxDelivery).toHaveBeenLastCalledWith(
-      { sessionID: "test-session", inboxID: "inbox_1", delivery: "queue" },
-      "local",
-      ),
+      expect(steeringView.fetchFake.lastRequest('PATCH', '/api/opencode/api/session/test-session/inbox/inbox_1')?.body).toEqual({ delivery: 'queue' }),
     );
   });
 
-  it("renders step file changes from the assistant snapshot and opens clicked files", () => {
-    setupSettings({ simpleChatMode: false, showReasoning: false });
-    const onFileClick = vi.fn();
+  it('renders a pending steering prompt once instead of duplicating its materialized message', () => {
+    setupSettings({ simpleChatMode: false, showReasoning: false })
 
-    render(
+    const pending: SessionInboxUser[] = [
+      {
+        id: 'inbox_steer',
+        sessionID: 'test-session',
+        type: 'user',
+        payload: { text: 'Steer the turn' },
+        delivery: 'steer',
+        time: { created: Date.now() },
+      },
+    ]
+    const messages = [userMessage('1', 'Hello'), userMessage('inbox_steer', 'Steer the turn')]
+
+    const view = renderThread(
+      <MessageThread
+        sessionID="test-session"
+        messages={messages}
+        pending={pending}
+      />,
+    )
+
+    expect(screen.getAllByText('Steer the turn')).toHaveLength(1)
+    expect(screen.getByText('STEERING')).toBeInTheDocument()
+
+    view.unmount()
+
+    renderThread(
+      <MessageThread
+        sessionID="test-session"
+        messages={messages}
+        pending={[]}
+      />,
+    )
+
+    expect(screen.getAllByText('Steer the turn')).toHaveLength(1)
+    expect(screen.queryByText('STEERING')).toBeNull()
+  })
+
+  it('renders step file changes for a partless tool-calls step at low verbosity', () => {
+    setupSettings({ simpleChatMode: false, showReasoning: false, transcriptVerbosity: 'low' })
+    const messages = [
+      assistantMessage('1', [textPart('   ')], {
+        finish: 'tool-calls',
+        snapshot: { files: ['/workspace/repos/app/src/a.ts'] },
+      }),
+      assistantMessage('2', [textPart('Done')], { finish: 'stop' }),
+    ]
+
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
+
+    expect(screen.getByText('File Changes (1 file)')).toBeInTheDocument()
+    expect(screen.getByText('app/src/a.ts')).toBeInTheDocument()
+    expect(screen.getByText('Done')).toBeInTheDocument()
+  })
+
+  it('renders step file changes from the assistant snapshot and opens clicked files', () => {
+    setupSettings({ simpleChatMode: false, showReasoning: false })
+    const onFileClick = vi.fn()
+
+    renderThread(
       <MessageThread
         sessionID="test-session"
         messages={[
@@ -1012,7 +1272,7 @@ describe("MessageThread", () => {
   it("hides step file changes in simple chat mode", () => {
     setupSettings({ simpleChatMode: true, showReasoning: false });
 
-    render(
+    renderThread(
       <MessageThread
         sessionID="test-session"
         messages={[
@@ -1032,37 +1292,27 @@ describe("MessageThread", () => {
       assistantMessage("2", [textPart("Updated files")], { agent: "build" }),
     ];
 
-    setupSettings({ simpleChatMode: true, showReasoning: false });
-    const simple = render(
-      <MessageThread
-        sessionID="test-session"
-        messages={messages}
-        pending={[]}
-      />,
-    );
+    setupSettings({ simpleChatMode: true, showReasoning: false })
+    const simple = renderThread(
+      <MessageThread sessionID="test-session" messages={messages} pending={[]} />,
+    )
 
     expect(screen.queryByText("Build")).not.toBeInTheDocument();
     expect(screen.getByText("test-model")).toBeInTheDocument();
 
-    simple.unmount();
+    simple.unmount()
 
-    setupSettings({ simpleChatMode: false, showReasoning: false });
-    render(
-      <MessageThread
-        sessionID="test-session"
-        messages={messages}
-        pending={[]}
-      />,
-    );
+    setupSettings({ simpleChatMode: false, showReasoning: false })
+    renderThread(<MessageThread sessionID="test-session" messages={messages} pending={[]} />)
 
-    expect(screen.getByText("Build")).toBeInTheDocument();
-    expect(screen.getByText("test-model")).toBeInTheDocument();
-  });
+    expect(screen.getByText('Build')).toBeInTheDocument()
+    expect(screen.getByText('test-model')).toBeInTheDocument()
+  })
 
   it("shows the empty state when there are no messages or pending prompts", () => {
     setupSettings({ simpleChatMode: false, showReasoning: false });
 
-    render(
+    renderThread(
       <MessageThread sessionID="test-session" messages={[]} pending={[]} />,
     );
 
@@ -1079,7 +1329,7 @@ describe("MessageThread", () => {
       assistantMessage("2", [textPart("This is a response")]),
     ];
 
-    const { unmount } = render(
+    const { unmount } = renderThread(
       <MessageThread
         sessionID="test-session"
         messages={messages}
@@ -1099,20 +1349,15 @@ describe("MessageThread", () => {
     expect(useUIState.getState().isEditingMessage).toBe(false);
   });
 
-  it("resends an edited prompt after the edit textarea blurs", () => {
-    setupSettings({ simpleChatMode: false, showReasoning: false });
-    const mutate = vi.fn();
-    mocks.useRefreshMessage.mockReturnValue({
-      isPending: false,
-      mutate,
-    });
+  it('resends an edited prompt after the edit textarea blurs', async () => {
+    setupSettings({ simpleChatMode: false, showReasoning: false })
 
     const messages = [
       userMessage("1", "Hello"),
       assistantMessage("2", [textPart("This is a response")]),
     ];
 
-    render(
+    const { fetchFake } = renderThread(
       <MessageThread
         sessionID="test-session"
         messages={messages}
@@ -1126,12 +1371,10 @@ describe("MessageThread", () => {
     fireEvent.blur(textarea);
     fireEvent.click(screen.getByRole("button", { name: /resend/i }));
 
-    expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        assistantMessageID: "2",
-        userMessageContent: "Updated prompt",
-      }),
-      expect.any(Object),
-    );
-  });
-});
+    await waitFor(() => {
+      expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')?.body).toMatchObject({
+        text: 'Updated prompt',
+      })
+    })
+  })
+})

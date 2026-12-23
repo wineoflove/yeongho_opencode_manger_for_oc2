@@ -1,13 +1,9 @@
 import type { ModelInfo, ModelRef } from '@opencode-manager/shared/opencode'
 import { findModelInfo, formatOpenCodeModelRef, openCodeLocation, parseOpenCodeModelRef, selectAvailableSessionDefaultModel, selectConfiguredModelRef, selectEffectiveModelRef } from '@opencode-manager/shared/opencode'
+import { z } from 'zod'
 import type { OpenCodeClient } from './opencode/client'
 
-export interface ResolvedOpenCodeModel {
-  providerID: string
-  id: string
-  variant?: string
-  model: string
-}
+export type ResolvedOpenCodeModel = ModelRef & { model: string }
 
 export interface ResolveOpenCodeModelOptions {
   preferredModel?: string | null
@@ -28,12 +24,13 @@ function normalizeModelCandidate(model: string | null | undefined): string | nul
 }
 
 function toResolvedModel(ref: ModelRef): ResolvedOpenCodeModel {
-  return {
+  const resolved: ResolvedOpenCodeModel = {
     providerID: ref.providerID,
     id: ref.id,
-    ...(ref.variant ? { variant: ref.variant } : {}),
     model: formatOpenCodeModelRef(ref),
   }
+  if (ref.variant) resolved.variant = ref.variant
+  return resolved
 }
 
 function findAvailable(models: ModelInfo[], ref: ModelRef): ModelInfo | undefined {
@@ -85,23 +82,34 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
-type PollingResult<T> = { ok: true; value: T } | { ok: false }
+type PollingResult<T> = { ok: true; value: T } | { ok: false; retry?: true }
 
-function isAbortLike(error: unknown, signal: AbortSignal): boolean {
-  if (error === signal.reason) {
+const abortLikeErrorSchema = z.object({
+  name: z.string().optional(),
+  cause: z.unknown().optional(),
+})
+
+const pluginsActivatingErrorSchema = z.object({
+  _tag: z.literal('ServiceUnavailableError'),
+  service: z.literal('plugin'),
+})
+
+function isAbortLike(cause: unknown, signal: AbortSignal): boolean {
+  if (cause === signal.reason) {
     return true
   }
 
-  if (typeof error !== 'object' || error === null) {
+  const error = abortLikeErrorSchema.safeParse(cause)
+  if (!error.success) {
     return false
   }
 
-  if ((error as { name?: unknown }).name === 'AbortError') {
+  if (error.data.name === 'AbortError') {
     return true
   }
 
-  const cause = (error as { cause?: unknown }).cause
-  return cause !== undefined && cause !== error && isAbortLike(cause, signal)
+  const nestedCause = error.data.cause
+  return nestedCause !== undefined && nestedCause !== cause && isAbortLike(nestedCause, signal)
 }
 
 async function runPollingRequest<T>(
@@ -118,8 +126,16 @@ async function runPollingRequest<T>(
       return { ok: false }
     }
 
+    if (pluginsActivatingErrorSchema.safeParse(error).success) {
+      return { ok: false, retry: true }
+    }
+
     throw error
   }
+}
+
+function isRetrying<T>(result: PollingResult<T> | undefined): boolean {
+  return result !== undefined && !result.ok && result.retry === true
 }
 
 async function readConfiguredRef(
@@ -165,7 +181,7 @@ export async function resolveOpenCodeModel(
         break
       }
 
-      const [listResult, defaultResult] = await Promise.all([
+      const [listResult, defaultResult, pluginResult] = await Promise.all([
         runPollingRequest(
           () => client.api.model.list(location, { signal }),
           external,
@@ -176,6 +192,13 @@ export async function resolveOpenCodeModel(
           external,
           timeoutController.signal,
         ),
+        preferredRef === undefined && configuredRef === undefined
+          ? runPollingRequest(
+            () => client.api.plugin.list(location, { signal }),
+            external,
+            timeoutController.signal,
+          )
+          : undefined,
       ])
 
       if (listResult.ok) {
@@ -184,6 +207,11 @@ export async function resolveOpenCodeModel(
 
       if (defaultResult.ok) {
         defaultModel = defaultResult.value.data
+      }
+
+      if (isRetrying(listResult) || isRetrying(defaultResult) || isRetrying(pluginResult)) {
+        await sleep(MODEL_LOAD_POLL_MS, signal)
+        continue
       }
 
       if (!listResult.ok || !defaultResult.ok) {
@@ -198,7 +226,10 @@ export async function resolveOpenCodeModel(
 
       const targetRef = preferredRef ?? selectAvailableSessionDefaultModel(models, sessionDefaultRef) ?? configuredRef
       const resolved = resolveFromLoadedModels(models, defaultModel, configuredRef, preferredRef, sessionDefaultRef)
-      if (resolved && isTargetLoaded(models, targetRef)) {
+      const pluginsLoaded = pluginResult === undefined
+        || (pluginResult.ok && pluginResult.value.data.length > 0)
+
+      if (resolved && isTargetLoaded(models, targetRef) && pluginsLoaded) {
         return resolved
       }
 

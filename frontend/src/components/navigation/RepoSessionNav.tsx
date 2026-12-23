@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
 import { Archive, Bell, ChevronDown, ChevronRight, HelpCircle, Loader2, MoreVertical, Pin, PinOff, Plus, X } from 'lucide-react'
+import { LOCAL_OPENCODE_SERVER_ID } from '@opencode-manager/shared/schemas'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { useToggleSessionPin } from '@/hooks/useSessionPins'
 import { useSetSessionsArchived } from '@/hooks/useSessionArchive'
 import { SessionStatusIndicator } from '@/components/ui/session-status-indicator'
 import { RepoActivityIndicator } from '@/components/activity/RepoActivityIndicator'
-import { useForms, usePermissions } from '@/contexts/EventContext'
+import { useForms, usePermissions } from '@/contexts/event-context'
 import { useCreateSession } from '@/hooks/useOpenCode'
 import { useRepoSiblings } from '@/hooks/useRepoSiblings'
 import { useSidebarRepoGroups } from '@/hooks/useSidebarRepoGroups'
 import { isSessionUnviewed, useSessionViews } from '@/hooks/useSessionViews'
+import { attentionKey, isSessionUnread, useSessionAttentionStore } from '@/stores/sessionAttentionStore'
 import { useSessionStatus, useSessionStatusForSession } from '@/stores/sessionStatusStore'
 import { buildWorktreeActivity, type ActiveWorktree } from '@/lib/activeWork'
 import { cn, formatShortRelativeTime, getRepoBranchLabel, getRepoDisplayName } from '@/lib/utils'
@@ -88,7 +90,7 @@ export function RepoNavGroup({
           )}
         >
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-[15px] font-bold tracking-tight text-highlight">
+            <span className="truncate text-sm font-bold tracking-tight text-highlight">
               {name}
             </span>
             {indicator}
@@ -121,18 +123,32 @@ interface SessionNavRowProps {
   isCurrent: boolean
   onSelect: (path: string) => void
   repoLabel?: string
+  serverLabel?: string
+  stackRepoLabel?: boolean
 }
 
 function UnviewedDot({ label }: { label: string }) {
   return <span role="img" aria-label={label} className="block h-[7px] w-[7px] rounded-full bg-warning" />
 }
 
-export function SessionNavRow({ item, isCurrent, onSelect, repoLabel }: SessionNavRowProps) {
+export function SessionNavRow({ item, isCurrent, onSelect, repoLabel, serverLabel, stackRepoLabel = false }: SessionNavRowProps) {
   const { hasForSession: hasPermission } = usePermissions()
   const { hasForSession: hasForm } = useForms()
-  const { data: sessionViews } = useSessionViews()
-  const isIdle = useSessionStatusForSession(item.session.id).type === 'idle'
-  const isUnviewed = !isCurrent && isIdle && isSessionUnviewed(item.session, sessionViews)
+  const serverId = item.serverId ?? LOCAL_OPENCODE_SERVER_ID
+  const isLocal = serverId === LOCAL_OPENCODE_SERVER_ID
+  const { data: sessionViews } = useSessionViews(isLocal)
+  const record = useSessionAttentionStore((state) => state.records[attentionKey(serverId, item.session.id)])
+  const baseline = useSessionAttentionStore((state) => state.baselines[serverId])
+  useEffect(() => {
+    if (!isLocal && baseline === undefined) useSessionAttentionStore.getState().ensureBaseline(serverId, Date.now())
+  }, [baseline, isLocal, serverId])
+  const ownsActivity = useSessionStatus((state) =>
+    (state.sessionServers.get(item.session.id) ?? LOCAL_OPENCODE_SERVER_ID) === serverId,
+  )
+  const isIdle = useSessionStatusForSession(ownsActivity ? item.session.id : undefined).type === 'idle'
+  const isUnviewed = !isCurrent && isIdle && (isLocal
+    ? isSessionUnviewed(item.session, sessionViews, record)
+    : isSessionUnread({ record, baseline, activityAt: item.session.time.idle ?? item.session.time.updated }))
   const branchLabel = item.worktreeBranch ?? item.branchLabel
 
   return (
@@ -143,7 +159,8 @@ export function SessionNavRow({ item, isCurrent, onSelect, repoLabel }: SessionN
         aria-current={isCurrent ? 'page' : undefined}
         title={branchLabel ? `${item.repoLabel} · ${branchLabel}` : item.repoLabel}
         className={cn(
-          'flex h-9 w-full items-center gap-2 pl-4 pr-3.5 text-left text-[13.5px] text-foreground hover:bg-accent/50 group-hover/row:bg-accent/50',
+          'flex w-full items-center gap-2 pl-4 text-left text-[13.5px] text-foreground hover:bg-accent/50 group-hover/row:bg-accent/50',
+          stackRepoLabel ? 'min-h-12 py-1.5 pr-2' : 'h-9 pr-3.5',
           isCurrent && 'bg-primary/25 font-semibold group-hover/row:bg-primary/25',
         )}
       >
@@ -154,34 +171,56 @@ export function SessionNavRow({ item, isCurrent, onSelect, repoLabel }: SessionN
             item.isPinned && <Pin className="h-3 w-3" aria-label={t('Pinned')} />
           )}
         </span>
-        <span className={cn('min-w-0 flex-1 truncate', isUnviewed && 'font-bold')}>
-          {item.session.title || t('Untitled Session')}
-        </span>
-        {repoLabel && (
-          <span className="max-w-24 shrink-0 truncate text-xs text-highlight">{repoLabel}</span>
+        {stackRepoLabel ? (
+          <span className="min-w-0 flex-1">
+            <span className="flex min-w-0 items-center gap-2">
+              <span className={cn('min-w-0 flex-1 truncate', isUnviewed && 'font-bold')}>
+                {item.session.title || t('Untitled Session')}
+              </span>
+              <span className="shrink-0 text-right text-xs tabular-nums text-muted-foreground group-hover/row:invisible group-has-[[data-state=open]]/row:invisible">
+                {formatShortRelativeTime(new Date(item.session.time.updated))}
+              </span>
+            </span>
+            {repoLabel && (
+              <span className="block truncate text-[11.5px] leading-tight">
+                <span className="text-highlight">{repoLabel}</span>
+                {serverLabel && <span className="text-muted-foreground"> · {serverLabel}</span>}
+              </span>
+            )}
+          </span>
+        ) : (
+          <>
+            <span className={cn('min-w-0 flex-1 truncate', isUnviewed && 'font-bold')}>
+              {item.session.title || t('Untitled Session')}
+            </span>
+            {repoLabel && (
+              <span className="max-w-24 shrink-0 truncate text-xs text-highlight">{repoLabel}</span>
+            )}
+          </>
         )}
         {item.worktreeBranch && (
           <span className="max-w-24 shrink-0 truncate font-mono text-[11px] text-primary">
             {item.worktreeBranch}
           </span>
         )}
-        <SessionStatusIndicator sessionID={item.session.id} />
-        {hasPermission(item.session.id) && (
+        {ownsActivity && <SessionStatusIndicator sessionID={item.session.id} />}
+        {ownsActivity && hasPermission(item.session.id) && (
           <Bell className="h-3 w-3 shrink-0 text-highlight" aria-label={t('Pending permission')} />
         )}
-        {hasForm(item.session.id) && (
+        {ownsActivity && hasForm(item.session.id) && (
           <HelpCircle className="h-3 w-3 shrink-0 text-info" aria-label={t('Pending form')} />
         )}
-        <span className="ml-auto min-w-[30px] shrink-0 text-right text-xs tabular-nums text-muted-foreground group-hover/row:invisible group-has-[[data-state=open]]/row:invisible">
-          {formatShortRelativeTime(new Date(item.session.time.updated))}
-        </span>
+        {!stackRepoLabel && (
+          <span className="ml-auto min-w-[30px] shrink-0 text-right text-xs tabular-nums text-muted-foreground group-hover/row:invisible group-has-[[data-state=open]]/row:invisible">
+            {formatShortRelativeTime(new Date(item.session.time.updated))}
+          </span>
+        )}
       </button>
       <SessionNavRowMenu item={item} />
     </div>
   )
 }
 
-/** The hover menu of a sidebar session row: pin to top for local sessions, and archive. */
 function SessionNavRowMenu({ item }: { item: SidebarSessionItem }) {
   const togglePin = useToggleSessionPin()
   const setArchived = useSetSessionsArchived()
@@ -214,7 +253,7 @@ function SessionNavRowMenu({ item }: { item: SidebarSessionItem }) {
         )}
         <DropdownMenuItem
           onClick={() =>
-            setArchived.mutate({ sessionIDs: [item.session.id], archived: true, serverId: item.serverId })
+            setArchived.mutate({ sessionIDs: [item.session.id], archived: true, serverId: item.serverId ?? LOCAL_OPENCODE_SERVER_ID })
           }
         >
           <Archive className="mr-2 h-4 w-4" />
@@ -273,7 +312,6 @@ function useRepoSessionWorktrees(repo: Repo) {
   return { siblings, worktrees }
 }
 
-/** Marks a collapsed repo whose listed sessions include an idle session with an unviewed reply. */
 function RepoUnviewedIndicator({ repo }: { repo: Repo }) {
   const location = useLocation()
   const { worktrees } = useRepoSessionWorktrees(repo)
@@ -281,12 +319,13 @@ function RepoUnviewedIndicator({ repo }: { repo: Repo }) {
   const { groups } = useSidebarRepoGroups({ repos, worktrees })
   const { data: sessionViews } = useSessionViews()
   const items = groups[0]?.items
+  const records = useSessionAttentionStore((state) => state.records)
   const hasUnviewed = useSessionStatus((state) =>
     (items ?? []).some(
       (item) =>
         !isCurrentSessionItem(item, location.pathname) &&
-        (state.statuses.get(item.session.id)?.type ?? 'idle') === 'idle' &&
-        isSessionUnviewed(item.session, sessionViews),
+        (state.sessionServers.has(item.session.id) || (state.statuses.get(item.session.id)?.type ?? 'idle') === 'idle') &&
+        isSessionUnviewed(item.session, sessionViews, records[attentionKey(LOCAL_OPENCODE_SERVER_ID, item.session.id)]),
     ),
   )
 
@@ -450,10 +489,6 @@ interface LocalRepoNewSessionButtonProps {
   onOpenSession: (path: string) => void
 }
 
-/**
- * Creates a session in a local repository, deriving the session directory, accessible label, and
- * session route from the repository so callers only choose what to render and where to navigate.
- */
 export function LocalRepoNewSessionButton({ repo, onOpenSession }: LocalRepoNewSessionButtonProps) {
   return (
     <NewSessionButton

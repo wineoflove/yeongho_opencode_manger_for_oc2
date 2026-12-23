@@ -1,9 +1,9 @@
-import { useState } from 'react'
+import { useState, type FormEvent } from 'react'
 import { useLoaderData } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
-import { parseManagerBrowserPairingLink } from '@opencode-manager/shared/schemas'
+import { parseManagerSignInLink } from '@opencode-manager/shared/schemas'
 import { useAuth } from '@/hooks/useAuth'
 import { useTheme } from '@/hooks/useTheme'
 import { QrCodeScanner } from '@/components/settings/QrCodeScanner'
@@ -24,7 +24,7 @@ type LoginFormData = z.infer<typeof loginSchema>
 
 export function Login() {
   const { signInWithEmail, signInWithProvider, signInWithPasskey, signInWithPairingCode } = useAuth()
-  const { config } = useLoaderData() as { config: AuthConfig }
+  const { config } = useLoaderData<{ config: AuthConfig }>()
   const theme = useTheme()
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -32,6 +32,8 @@ export function Login() {
   const [oauthLoading, setOauthLoading] = useState<string | null>(null)
   const [isScannerOpen, setIsScannerOpen] = useState(false)
   const [isRedeeming, setIsRedeeming] = useState(false)
+  const [isPasteOpen, setIsPasteOpen] = useState(false)
+  const [pastedLink, setPastedLink] = useState('')
 
   const {
     register,
@@ -80,15 +82,15 @@ export function Login() {
     }
   }
 
-  const handleScan = async (text: string) => {
+  const redeemPairingLinkText = async (text: string) => {
     setError(null)
-    const link = parseManagerBrowserPairingLink(text)
+    const link = parseManagerSignInLink(text)
     if (!link) {
-      setError(t('That QR code is not a Manager sign-in code.'))
+      setError(t('That is not a Manager sign-in link.'))
       return
     }
     if (link.origin !== window.location.origin) {
-      setError(t('This QR code is for {origin}. Open that address to sign in.', { origin: link.origin }))
+      setError(t('This link is for {origin}. Open that address to sign in.', { origin: link.origin }))
       return
     }
     setIsRedeeming(true)
@@ -100,6 +102,16 @@ export function Login() {
     } finally {
       setIsRedeeming(false)
     }
+  }
+
+  const handleScan = async (text: string) => {
+    await redeemPairingLinkText(text)
+  }
+
+  const handlePasteSubmit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!pastedLink.trim()) return
+    await redeemPairingLinkText(pastedLink)
   }
 
   const hasOAuth = config.enabledProviders.some(p => ['github', 'google', 'discord'].includes(p))
@@ -134,6 +146,39 @@ export function Login() {
             <ScanLine className="mr-2 h-4 w-4" />
             {t('Sign in with QR code')}
           </Button>
+
+          <Button
+            variant="ghost"
+            type="button"
+            className="w-full"
+            onClick={() => setIsPasteOpen((current) => !current)}
+            disabled={isRedeeming}
+          >
+            {isPasteOpen ? t('Hide pairing link') : t('Paste pairing link')}
+          </Button>
+
+          {isPasteOpen && (
+            <form onSubmit={handlePasteSubmit} className="space-y-2">
+              <Input
+                type="text"
+                value={pastedLink}
+                onChange={(event) => setPastedLink(event.target.value)}
+                placeholder={t('Paste a pairing link')}
+                aria-label={t('Pairing link')}
+                className="border-border focus:border-primary"
+              />
+              <Button
+                type="submit"
+                className="w-full"
+                disabled={isRedeeming || !pastedLink.trim()}
+              >
+                {isRedeeming ? (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ) : null}
+                {t('Use link')}
+              </Button>
+            </form>
+          )}
 
           {hasPasskey && (
             <Button
@@ -282,7 +327,7 @@ export function Login() {
           onResult={handleScan}
           title={t('Scan sign-in QR code')}
           description={t('Scan the Browser / PWA QR code from Settings → Account → Connect a device on a signed-in Manager.')}
-          fallbackHint={t('Sign in with your password instead.')}
+          fallbackHint={t('Paste the pairing link instead.')}
         />
       </div>
     </div>

@@ -1,4 +1,4 @@
-import { openCodeLocation, parseOpenCodeModelRef } from '@opencode-manager/shared/opencode'
+import { openCodeLocation, parseOpenCodeModelRef, readSessionGoal } from '@opencode-manager/shared/opencode'
 import { MANAGER_PROMPT_CLIENT_METADATA_KEY } from '@opencode-manager/shared/schemas'
 import { isMobileViewport } from '@/hooks/useMobile'
 import { getDirectoryName } from '@/lib/utils'
@@ -10,7 +10,9 @@ import type {
   FormInfo,
   ModelRef,
   OpenCodeApi,
+  PermissionReply,
   PermissionRequest,
+  SessionGoalRead,
   SessionInboxCompaction,
   SessionInboxUser,
   SessionInfo,
@@ -38,45 +40,24 @@ export type OpenCodeLocationInfo = Awaited<ReturnType<OpenCodeApi['location']['g
 
 export type OpenCodeProject = Awaited<ReturnType<OpenCodeApi['project']['list']>>[number]
 
-/** A project paired with the timestamp that represents its most recent activity. */
+export const GLOBAL_OPENCODE_PROJECT_ID = 'global'
+
 export interface RemoteProjectActivity {
   project: OpenCodeProject
   activityAt: number
 }
 
-/**
- * Orders projects from the most to the least recently updated.
- *
- * A project's own update time covers metadata edits and registration, not work, so this is the
- * ordering used when no session evidence is available.
- *
- * @param projects Projects to order.
- * @returns A new array with the projects sorted by update time; the input is left untouched.
- */
 export function sortProjectsByUpdatedAt(projects: OpenCodeProject[]): OpenCodeProject[] {
   return [...projects].sort((a, b) => b.time.updated - a.time.updated)
 }
 
-/**
- * Derives each project's activity time from the newest session of the server that belongs to it and
- * orders projects by that time.
- *
- * Session update times record work; a project's own update time only records metadata edits and
- * registration, so projects without a session in the given page fall back to it and sort after the
- * session-backed ones. `time.active` is deliberately unused: OpenCode stamps it on every location
- * boot, including boots caused by other clients and idle evictions.
- *
- * @param projects Projects of one server.
- * @param sessions Sessions of that server, as returned by a first session page.
- * @returns The projects with their activity time, most recently active first.
- */
 export function rankProjectsBySessionActivity(
   projects: OpenCodeProject[],
   sessions: SessionInfo[],
 ): RemoteProjectActivity[] {
   const sessionActivityByProjectId = new Map<string, number>()
   for (const session of sessions) {
-    const project = findRemoteProjectForDirectory(projects, session.location.directory)
+    const project = findRemoteProjectForSession(projects, session)
     if (!project) continue
     const updated = session.time.updated
     const current = sessionActivityByProjectId.get(project.id)
@@ -100,36 +81,66 @@ export function rankProjectsBySessionActivity(
     })
 }
 
-/**
- * Returns the display name of a project, falling back to the name of its directory.
- *
- * @param project Project whose name is resolved.
- * @returns The trimmed project name, or the last segment of its canonical directory.
- */
 export function remoteProjectName(project: OpenCodeProject): string {
   return project.name?.trim() || getDirectoryName(project.canonical)
 }
 
-/**
- * Finds the project that owns a directory, matching its canonical directory and anything nested
- * inside it. Nested projects share a canonical prefix, so the deepest match owns the directory.
- *
- * @param projects Projects of the server that owns the directory.
- * @param directory Directory whose owning project is resolved.
- * @returns The owning project, or undefined when the directory belongs to none of them.
- */
+export function findRemoteProjectById(
+  projects: readonly OpenCodeProject[],
+  projectID: string | undefined,
+): OpenCodeProject | undefined {
+  return projectID ? projects.find((project) => project.id === projectID) : undefined
+}
+
+function normalizeProjectPath(path: string): string {
+  const trimmed = path.replace(/\/+$/, '')
+  return trimmed || '/'
+}
+
 export function findRemoteProjectForDirectory(
-  projects: OpenCodeProject[],
+  projects: readonly OpenCodeProject[],
   directory: string,
 ): OpenCodeProject | undefined {
+  const normalizedDirectory = normalizeProjectPath(directory)
   let owner: OpenCodeProject | undefined
+  let ownerRootLength = -1
   for (const project of projects) {
-    if (directory !== project.canonical && !directory.startsWith(`${project.canonical}/`)) continue
-    if (!owner || project.canonical.length > owner.canonical.length) {
-      owner = project
+    const roots = [project.canonical, ...project.sandboxes]
+    for (const root of roots) {
+      if (!root) continue
+      const normalizedRoot = normalizeProjectPath(root)
+      const matches =
+        normalizedDirectory === normalizedRoot ||
+        (normalizedRoot === '/'
+          ? normalizedDirectory.startsWith('/')
+          : normalizedDirectory.startsWith(`${normalizedRoot}/`))
+      if (!matches) continue
+      if (normalizedRoot.length > ownerRootLength) {
+        owner = project
+        ownerRootLength = normalizedRoot.length
+      }
     }
   }
   return owner
+}
+
+export function isRemoteProjectRoot(project: OpenCodeProject, directory: string): boolean {
+  const normalizedDirectory = normalizeProjectPath(directory)
+  const roots = [project.canonical, ...project.sandboxes]
+  return roots.some((root) => Boolean(root) && normalizeProjectPath(root) === normalizedDirectory)
+}
+
+export function findRemoteProjectForSession(
+  projects: readonly OpenCodeProject[],
+  session: Pick<SessionInfo, 'projectID' | 'location'>,
+): OpenCodeProject | undefined {
+  if (session.projectID && session.projectID !== GLOBAL_OPENCODE_PROJECT_ID) {
+    return findRemoteProjectById(projects, session.projectID)
+  }
+  return (
+    findRemoteProjectById(projects, session.projectID) ??
+    findRemoteProjectForDirectory(projects, session.location.directory)
+  )
 }
 
 export type VcsInfo = Awaited<ReturnType<OpenCodeApi['vcs']['get']>>['data']
@@ -145,16 +156,7 @@ export interface SessionPage {
   nextCursor?: string
 }
 
-export interface SessionPageInput {
-  directory?: string
-  project?: string
-  subpath?: string
-  limit?: number
-  order?: 'asc' | 'desc'
-  search?: string
-  cursor?: string
-  includeChildren?: boolean
-}
+export type SessionPageInput = NonNullable<Parameters<OpenCodeApi['session']['list']>[0]>
 
 export interface CreateSessionInput {
   directory: string
@@ -163,11 +165,7 @@ export interface CreateSessionInput {
   model?: string
 }
 
-export interface FindFilesInput {
-  directory?: string
-  query: string
-  limit?: number
-}
+export type FindFilesInput = Parameters<OpenCodeApi['file']['find']>[0]
 
 export interface SessionMessagesPage {
   messages: SessionMessageInfo[]
@@ -195,27 +193,15 @@ type PromptFields = Pick<SendPromptInput, 'text' | 'files' | 'agents' | 'skills'
 function buildPromptFields(input: PromptFields) {
   return {
     text: input.text,
-    ...(input.files ? { files: input.files } : {}),
-    ...(input.agents ? { agents: input.agents } : {}),
-    ...(input.skills ? { skills: input.skills } : {}),
-    ...(input.delivery ? { delivery: input.delivery } : {}),
+    files: input.files,
+    agents: input.agents,
+    skills: input.skills,
+    delivery: input.delivery,
   }
 }
 
 export async function listSessionPage(input: SessionPageInput, serverId?: string): Promise<SessionPage> {
-  const { data, cursor } = await callOpenCode((api) =>
-    api.session.list({
-      ...(input.directory === undefined ? {} : { directory: input.directory }),
-      ...(input.project === undefined ? {} : { project: input.project }),
-      ...(input.subpath === undefined ? {} : { subpath: input.subpath }),
-      ...(input.includeChildren ? {} : { parentID: 'null' }),
-      limit: input.limit,
-      order: input.order,
-      search: input.search,
-      cursor: input.cursor,
-    }),
-    serverId,
-  )
+  const { data, cursor } = await callOpenCode((api) => api.session.list(input), serverId)
   return { items: data, nextCursor: cursor.next ?? undefined }
 }
 
@@ -231,14 +217,22 @@ export async function getSession(sessionID: string, serverId?: string): Promise<
   return callOpenCode((api) => api.session.get({ sessionID }), serverId)
 }
 
+export async function getSessionGoal(
+  sessionID: string,
+  directory: string | undefined,
+  serverId?: string,
+): Promise<SessionGoalRead> {
+  return callOpenCode((api) => readSessionGoal(api, { sessionID, directory }), serverId)
+}
+
 export async function createSession(input: CreateSessionInput, serverId?: string): Promise<SessionInfo> {
   const model = input.model ? parseOpenCodeModelRef(input.model) : undefined
   return callOpenCode(
     (api) =>
       api.session.create({
-        ...(input.title !== undefined ? { title: input.title } : {}),
-        ...(input.agent !== undefined ? { agent: input.agent } : {}),
-        ...(model ? { model } : {}),
+        title: input.title,
+        agent: input.agent,
+        model,
         location: { directory: input.directory },
       }),
     serverId,
@@ -253,12 +247,16 @@ export async function renameSession(sessionID: string, title: string, serverId?:
   await callOpenCode((api) => api.session.update({ sessionID, title }), serverId)
 }
 
+export async function setSessionArchived(sessionID: string, archived: boolean, serverId?: string): Promise<void> {
+  await callOpenCode((api) => api.session.update({ sessionID, archived }), serverId)
+}
+
 export async function forkSession(sessionID: string, before?: string, serverId?: string): Promise<SessionInfo> {
   return callOpenCode(
     (api) =>
       api.session.fork({
         sessionID,
-        ...(before ? { before } : {}),
+        before,
       }),
     serverId,
   )
@@ -270,7 +268,7 @@ export async function addSessionContext(sessionID: string, text: string, serverI
 
 async function createSessionThen(
   input: CreateSessionInput,
-  step: (session: SessionInfo) => Promise<unknown>,
+  step: (session: SessionInfo) => Promise<void>,
   serverId?: string,
 ): Promise<SessionInfo> {
   const session = await createSession(input, serverId)
@@ -298,7 +296,9 @@ export async function createSessionWithPrompt(
 ): Promise<SessionInfo> {
   return createSessionThen(
     input,
-    (session) => sendPrompt({ sessionID: session.id, text }, serverId),
+    async (session) => {
+      await sendPrompt({ sessionID: session.id, text }, serverId)
+    },
     serverId,
   )
 }
@@ -311,7 +311,6 @@ export async function switchSessionAgent(sessionID: string, agent: string, serve
   await callOpenCode((api) => api.session.switchAgent({ sessionID, agent }), serverId)
 }
 
-/** Sends a session prompt with client metadata derived from the current viewport. */
 export async function sendPrompt(input: SendPromptInput, serverId?: string): Promise<SessionInboxUser> {
   return callOpenCode(
     (api) =>
@@ -322,10 +321,6 @@ export async function sendPrompt(input: SendPromptInput, serverId?: string): Pro
       }),
     serverId,
   )
-}
-
-export async function setSessionArchived(sessionID: string, archived: boolean, serverId?: string): Promise<void> {
-  await callOpenCode((api) => api.session.update({ sessionID, archived }), serverId)
 }
 
 export async function updateInboxDelivery(
@@ -383,15 +378,6 @@ export async function backgroundSession(sessionID: string, serverId?: string): P
   await callOpenCode((api) => api.session.background({ sessionID }), serverId)
 }
 
-/**
- * Stores one instruction entry on a session, which the model is told about at
- * the next step boundary.
- *
- * @param sessionID The session that receives the instruction.
- * @param key Stable key of the instruction entry.
- * @param text Instruction text stored under the key.
- * @param serverId Server that owns the session, when it is not the local one.
- */
 export async function putSessionInstruction(
   sessionID: string,
   key: string,
@@ -404,13 +390,6 @@ export async function putSessionInstruction(
   )
 }
 
-/**
- * Removes one instruction entry from a session.
- *
- * @param sessionID The session that holds the instruction.
- * @param key Stable key of the instruction entry.
- * @param serverId Server that owns the session, when it is not the local one.
- */
 export async function removeSessionInstruction(
   sessionID: string,
   key: string,
@@ -422,13 +401,6 @@ export async function removeSessionInstruction(
   )
 }
 
-/**
- * Lists the keys of the instruction entries a session holds.
- *
- * @param sessionID The session whose instruction keys are read.
- * @param serverId Server that owns the session, when it is not the local one.
- * @returns The stored instruction keys, in the order the server reports them.
- */
 export async function listSessionInstructionKeys(
   sessionID: string,
   serverId?: string,
@@ -544,7 +516,7 @@ export async function listPendingPermissions(
 export async function replyPermission(
   sessionID: string,
   requestID: string,
-  decision: 'once' | 'always' | 'reject',
+  decision: PermissionReply,
   message?: string,
   serverId?: string,
 ): Promise<void> {
@@ -554,7 +526,7 @@ export async function replyPermission(
         sessionID,
         requestID,
         decision,
-        ...(message ? { message } : {}),
+        message,
       }),
     serverId,
   )
@@ -579,16 +551,7 @@ export async function cancelForm(sessionID: string, formID: string, serverId?: s
 }
 
 export async function findFiles(input: FindFilesInput, serverId?: string): Promise<string[]> {
-  const { data } = await callOpenCode(
-    (api) =>
-      api.file.find({
-        ...openCodeLocation(input.directory),
-        query: input.query,
-        type: 'file',
-        limit: input.limit,
-      }),
-    serverId,
-  )
+  const { data } = await callOpenCode((api) => api.file.find({ ...input, type: 'file' }), serverId)
   return data.map((entry) => entry.path)
 }
 
@@ -601,8 +564,9 @@ export async function listSessionMessages(
     (api) =>
       api.message.list({
         sessionID,
-        ...(input.limit === undefined ? {} : { limit: input.limit }),
-        ...(input.cursor === undefined ? { order: 'desc' as const } : { cursor: input.cursor }),
+        limit: input.limit,
+        cursor: input.cursor,
+        order: input.cursor === undefined ? 'desc' : undefined,
       }),
     serverId,
   )

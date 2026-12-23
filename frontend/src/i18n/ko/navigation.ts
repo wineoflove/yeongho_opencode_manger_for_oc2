@@ -103,6 +103,12 @@ export const navigation: Record<string, string> = {
   'An unexpected error occurred. Please try refreshing the page.':
     '예기치 않은 오류가 발생했습니다. 페이지를 새로고침해 주세요.',
   Reload: '새로고침',
+  'Update ready': '업데이트 준비 완료',
+  'Dismiss update notice': '업데이트 알림 닫기',
+  'Multi-Runs': '다중 실행',
+  'Secrets & Variables': '시크릿 및 변수',
+  'Schedule navigation': '스케줄 탐색',
+  'Open sessions': '세션 열기',
   'Log in': '로그인',
   'Try again': '다시 시도',
   'Something went wrong': '문제가 발생했습니다',

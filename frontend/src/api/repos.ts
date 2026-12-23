@@ -2,21 +2,66 @@ import type { Repo } from './types'
 import { FetchError, fetchWrapper, fetchWrapperVoid, fetchWrapperBlob } from './fetchWrapper'
 import { API_BASE_URL } from '@/config'
 import { saveFile } from '@/lib/download'
-import type {
-  CreateRepoWorkspaceRequest,
-  DiscoverReposResponse,
-  AssistantModeStatus,
-  AssistantModeInitRequest,
-  DeleteRepoRequest,
-  DeleteRepoResult,
-  RepoGitIdentity,
-  WorktreeSetupResult,
-} from '@opencode-manager/shared/types'
+import { z } from 'zod'
+import {
+  AssistantModeStatusSchema,
+  DeleteRepoResultSchema,
+  DiscoverReposResponseSchema,
+  RepoGitIdentitySchema,
+  RepoSchema,
+  WorktreeSetupResultSchema,
+} from '@opencode-manager/shared/schemas'
+import type { CreateRepoWorkspaceRequest, DiscoverReposResponse, AssistantModeStatus, AssistantModeInitRequest, DeleteRepoRequest, DeleteRepoResult, RepoGitIdentity, WorktreeSetupResult } from '@opencode-manager/shared/types'
 import type { RepoSibling } from '@opencode-manager/shared/utils'
 import { formatScheduleWorktreeLabel } from '@/lib/schedules/schedule-worktree'
 import { t } from '@/i18n/translate'
 
 export type { RepoSibling } from '@opencode-manager/shared/utils'
+
+const repoSchemaBase = RepoSchema.extend({
+  currentBranch: z.string().optional(),
+  worktreeSetup: WorktreeSetupResultSchema.optional(),
+})
+
+const repoSchema: z.ZodType<Repo> = repoSchemaBase
+
+const repoListSchema = z.array(repoSchema)
+
+const repoWorktreeScheduleSchema = z.object({
+  repoId: z.number(),
+  jobId: z.number(),
+  runId: z.number().nullable(),
+  inUse: z.boolean(),
+  name: z.string(),
+})
+
+const repoSiblingSchema: z.ZodType<RepoSibling> = repoSchemaBase.extend({
+  currentBranch: z.string().optional(),
+  worktreeSource: z.enum(['opencode', 'schedule', 'git']).optional(),
+  schedule: repoWorktreeScheduleSchema.optional(),
+})
+
+const repoSiblingListSchema = z.array(repoSiblingSchema)
+
+const repoWorktreeSetupResponseSchema: z.ZodType<RepoWorktree & { worktreeSetup?: WorktreeSetupResult }> = z.object({
+  directory: z.string(),
+  worktreeSetup: WorktreeSetupResultSchema.optional(),
+})
+
+const gitBranchSchema = z.object({
+  name: z.string(),
+  type: z.enum(['local', 'remote']),
+  current: z.boolean(),
+  upstream: z.string().optional(),
+  ahead: z.number().optional(),
+  behind: z.number().optional(),
+  isWorktree: z.boolean().optional(),
+})
+
+const branchListResponseSchema: z.ZodType<{ branches: GitBranch[]; status: { ahead: number; behind: number } }> = z.object({
+  branches: z.array(gitBranchSchema),
+  status: z.object({ ahead: z.number(), behind: z.number() }),
+})
 
 export interface CreateRepoOptions {
   repoUrl?: string
@@ -29,7 +74,7 @@ export interface CreateRepoOptions {
 }
 
 export async function createRepo(options: CreateRepoOptions = {}): Promise<Repo> {
-  return fetchWrapper(`${API_BASE_URL}/api/repos`, {
+  return fetchWrapper(`${API_BASE_URL}/api/repos`, repoSchema, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(options),
@@ -37,11 +82,11 @@ export async function createRepo(options: CreateRepoOptions = {}): Promise<Repo>
 }
 
 export async function listRepos(): Promise<Repo[]> {
-  return fetchWrapper(`${API_BASE_URL}/api/repos`)
+  return fetchWrapper(`${API_BASE_URL}/api/repos`, repoListSchema)
 }
 
 export async function discoverRepos(rootPath: string, maxDepth?: number): Promise<DiscoverReposResponse> {
-  return fetchWrapper(`${API_BASE_URL}/api/repos/discover`, {
+  return fetchWrapper(`${API_BASE_URL}/api/repos/discover`, DiscoverReposResponseSchema, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ rootPath, maxDepth }),
@@ -49,7 +94,7 @@ export async function discoverRepos(rootPath: string, maxDepth?: number): Promis
 }
 
 export async function getRepo(id: number): Promise<Repo> {
-  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}`)
+  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}`, repoSchema)
 }
 
 export function workspaceLabel(workspace: RepoSibling): string {
@@ -71,7 +116,7 @@ export interface RepoWorktree {
 }
 
 export async function getRepoSiblings(id: number): Promise<RepoSibling[]> {
-  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}/siblings`)
+  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}/siblings`, repoSiblingListSchema)
 }
 
 export async function deleteRepoWorkspace(repoId: number, directory: string): Promise<void> {
@@ -86,7 +131,7 @@ export async function createRepoWorkspace(
   repoId: number,
   request: CreateRepoWorkspaceRequest = {},
 ): Promise<RepoWorktree & { worktreeSetup?: WorktreeSetupResult }> {
-  return fetchWrapper(`${API_BASE_URL}/api/repos/${repoId}/workspaces`, {
+  return fetchWrapper(`${API_BASE_URL}/api/repos/${repoId}/workspaces`, repoWorktreeSetupResponseSchema, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
@@ -100,19 +145,16 @@ export interface DeleteRepoOptions {
 }
 
 export async function deleteRepo(id: number, options?: DeleteRepoOptions): Promise<DeleteRepoResult> {
-  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}`, {
-    method: 'DELETE',
-    ...(options
-      ? {
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(options),
-        }
-      : {}),
-  })
+  const request: RequestInit = { method: 'DELETE' }
+  if (options) {
+    request.headers = { 'Content-Type': 'application/json' }
+    request.body = JSON.stringify(options)
+  }
+  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}`, DeleteRepoResultSchema, request)
 }
 
 export async function updateRepoGitCredential(id: number, credentialId?: string): Promise<Repo> {
-  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}/git-credential`, {
+  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}/git-credential`, repoSchema, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ credentialId }),
@@ -120,11 +162,11 @@ export async function updateRepoGitCredential(id: number, credentialId?: string)
 }
 
 export async function getRepoGitIdentity(id: number): Promise<RepoGitIdentity> {
-  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}/git-identity`)
+  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}/git-identity`, RepoGitIdentitySchema)
 }
 
 export async function updateRepoGitIdentity(id: number, identityId: string | null): Promise<RepoGitIdentity> {
-  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}/git-identity`, {
+  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}/git-identity`, RepoGitIdentitySchema, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ identityId }),
@@ -132,7 +174,7 @@ export async function updateRepoGitIdentity(id: number, identityId: string | nul
 }
 
 export async function renameRepo(id: number, name: string | null): Promise<Repo> {
-  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}`, {
+  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}`, repoSchema, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: name ?? '' }),
@@ -150,7 +192,7 @@ export class GitAuthError extends Error {
 
 export async function switchBranch(id: number, branch: string): Promise<Repo> {
   try {
-    return await fetchWrapper(`${API_BASE_URL}/api/repos/${id}/branch/switch`, {
+    return await fetchWrapper(`${API_BASE_URL}/api/repos/${id}/branch/switch`, repoSchema, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ branch }),
@@ -177,12 +219,12 @@ export async function listBranches(id: number): Promise<{
   branches: GitBranch[]
   status: { ahead: number; behind: number }
 }> {
-  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}/git/branches`)
+  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}/git/branches`, branchListResponseSchema)
 }
 
 export async function createBranch(id: number, branch: string): Promise<Repo> {
   try {
-    return await fetchWrapper(`${API_BASE_URL}/api/repos/${id}/branch/create`, {
+    return await fetchWrapper(`${API_BASE_URL}/api/repos/${id}/branch/create`, repoSchema, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ branch }),
@@ -232,7 +274,7 @@ export async function touchRepoActivity(id: number): Promise<void> {
 }
 
 export async function getAssistantModeStatus(id: number): Promise<AssistantModeStatus> {
-  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}/assistant-mode`, {
+  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}/assistant-mode`, AssistantModeStatusSchema, {
     method: 'GET',
   })
 }
@@ -241,7 +283,7 @@ export async function initializeAssistantMode(
   id: number,
   options?: AssistantModeInitRequest,
 ): Promise<AssistantModeStatus> {
-  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}/assistant-mode`, {
+  return fetchWrapper(`${API_BASE_URL}/api/repos/${id}/assistant-mode`, AssistantModeStatusSchema, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(options ?? {}),

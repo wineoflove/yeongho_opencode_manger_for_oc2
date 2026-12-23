@@ -17,7 +17,11 @@ import {
   getPermissionLabel,
   getPermissionDetail,
   getFormText,
+  type PermissionLike,
 } from "@opencode-manager/shared/notifications";
+import { z } from "zod";
+import { getStatusCode } from "../utils/error-utils";
+import { parseJsonObject, parseJsonString, type JsonObject } from "@opencode-manager/shared/utils";
 import { SettingsService } from "./settings";
 import {
   NOTIFICATION_TEXT,
@@ -27,7 +31,7 @@ import {
 } from "./notification-messages";
 import { sseAggregator, type SSEEvent } from "./sse-aggregator";
 import { getRepoName } from "../db/queries";
-import { getScheduleRunBySessionId } from "../db/schedules";
+import { getScheduleRunBySessionId, isQuietScheduleRunSession } from "../db/schedules";
 import { ensurePushSubscriptionsTable } from "../db/push-subscriptions";
 import { isAuthSessionActive } from "../db/auth-sessions";
 import type { Repo } from "../types/repo";
@@ -38,6 +42,7 @@ import type { TelegramNotificationTransport } from "./telegram-notification";
 import type { ProxyProvider } from "./claude-proxy-contract";
 import { TelegramSettingsStoreError } from "./telegram-settings";
 import type { TelegramTestNotificationResponse } from "@opencode-manager/shared/schemas";
+import type { SessionGoalOutcome } from "./goal-outcomes";
 
 export interface NotificationServerRegistry {
   get(serverId: string): Pick<OpenCodeServer, "name" | "enabled"> | null;
@@ -49,41 +54,89 @@ interface VapidConfig {
   subject: string;
 }
 
-const EVENT_CONFIG: Record<
-  string,
-  {
-    preferencesKey: keyof typeof DEFAULT_NOTIFICATION_PREFERENCES.events;
-    titleFn: (data: Record<string, unknown>, text: NotificationText) => string;
-    bodyFn: (data: Record<string, unknown>, text: NotificationText) => string;
-  }
-> = {
-  [NotificationEventType.PERMISSION_ASKED]: {
-    preferencesKey: "permissionAsked",
-    titleFn: (data, text) =>
-      text.permission(getPermissionLabel(typeof data.action === "string" ? data.action : "")),
-    bodyFn: (data, text) => getPermissionDetail(data).primary || text.approvalBody,
-  },
-  [NotificationEventType.FORM_CREATED]: {
-    preferencesKey: "questionAsked",
-    titleFn: (_data, text) => text.questionTitle,
-    bodyFn: (data, text) => getFormText(data.form as { title?: unknown }) || text.questionBody,
-  },
-  [NotificationEventType.SESSION_FAILED]: {
-    preferencesKey: "sessionError",
-    titleFn: (_data, text) => text.errorTitle,
-    bodyFn: (data, text) => {
-      const error = data.error as { message?: string } | undefined;
-      return error?.message ?? text.errorBody;
+interface NotificationEventConfig {
+  preferencesKey: keyof typeof DEFAULT_NOTIFICATION_PREFERENCES.events;
+  titleFn: (data: JsonObject, text: NotificationText) => string;
+  bodyFn: (data: JsonObject, text: NotificationText) => string;
+}
+
+const permissionResourcesSchema = z.array(z.string());
+
+function permissionLikeFromEventData(data: JsonObject): PermissionLike {
+  const action = parseJsonString(data.action);
+  const metadata = parseJsonObject(data.metadata);
+  const resources = permissionResourcesSchema.safeParse(data.resources);
+  return {
+    action: action ?? undefined,
+    metadata: metadata ?? undefined,
+    resources: resources.success ? resources.data : undefined,
+  };
+}
+
+const EVENT_CONFIG = new Map<string, NotificationEventConfig>([
+  [
+    NotificationEventType.PERMISSION_ASKED,
+    {
+      preferencesKey: "permissionAsked",
+      titleFn: (data, text) => text.permission(getPermissionLabel(parseJsonString(data.action) ?? "")),
+      bodyFn: (data, text) => getPermissionDetail(permissionLikeFromEventData(data)).primary || text.approvalBody,
     },
-  },
-  [NotificationEventType.SESSION_IDLE]: {
-    preferencesKey: "sessionIdle",
-    titleFn: (_data, text) => text.idleTitle,
-    bodyFn: (_data, text) => text.idleBody,
-  },
-};
+  ],
+  [
+    NotificationEventType.FORM_CREATED,
+    {
+      preferencesKey: "questionAsked",
+      titleFn: (_data, text) => text.questionTitle,
+      bodyFn: (data, text) => getFormText({ title: parseJsonObject(data.form)?.title }) || text.questionBody,
+    },
+  ],
+  [
+    NotificationEventType.SESSION_FAILED,
+    {
+      preferencesKey: "sessionError",
+      titleFn: (_data, text) => text.errorTitle,
+      bodyFn: (data, text) => parseJsonString(parseJsonObject(data.error)?.message) ?? text.errorBody,
+    },
+  ],
+  [
+    NotificationEventType.SESSION_IDLE,
+    {
+      preferencesKey: "sessionIdle",
+      titleFn: (_data, text) => text.idleTitle,
+      bodyFn: (_data, text) => text.idleBody,
+    },
+  ],
+]);
 
 const MAX_BODY_LENGTH = 140;
+
+const pushSubscriptionRowSchema = z.object({
+  id: z.number(),
+  user_id: z.string(),
+  endpoint: z.string(),
+  p256dh: z.string(),
+  auth: z.string(),
+  device_name: z.string().nullish(),
+  created_at: z.number(),
+  last_used_at: z.number().nullish(),
+});
+
+const userIdRowSchema = z.object({ user_id: z.string() });
+
+type PushSubscriptionRow = z.infer<typeof pushSubscriptionRowSchema>;
+
+function subscriptionFromRow(row: PushSubscriptionRow): PushSubscriptionRecord {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    endpoint: row.endpoint,
+    p256dh: row.p256dh,
+    auth: row.auth,
+    deviceName: row.device_name ?? null,
+    createdAt: row.created_at,
+    lastUsedAt: row.last_used_at ?? null,
+  };
+}
 
 const RUN_OUTCOME_EVENTS = new Set<string>([
   NotificationEventType.SESSION_IDLE,
@@ -97,19 +150,23 @@ function truncateWithEllipsis(text: string, maxLength: number): string {
   return `${text.slice(0, maxLength - 1)}…`;
 }
 
-function buildGoalOutcomeBody(goal: SessionGoal, repoName: string | undefined, text: NotificationText): string {
-  const reason = (goal.stopReason ? text.stopReason(goal.stopReason) : goal.lastReason)?.trim() || undefined;
+function buildGoalOutcomeBody(
+  objective: string,
+  reason: string | undefined,
+  repoName: string | undefined
+): string {
+  const trimmedReason = reason?.trim() || undefined;
   const prefix = repoName ? `${repoName} · ` : "";
   const separator = " — ";
 
   const reasonBudget = Math.max(0, MAX_BODY_LENGTH - prefix.length - separator.length);
-  const boundedReason = reason ? truncateWithEllipsis(reason, reasonBudget) : "";
+  const boundedReason = trimmedReason ? truncateWithEllipsis(trimmedReason, reasonBudget) : "";
   const suffix = boundedReason ? `${separator}${boundedReason}` : "";
 
   const objectiveBudget = Math.max(0, MAX_BODY_LENGTH - prefix.length - suffix.length);
-  const objective = truncateWithEllipsis(goal.objective, objectiveBudget);
+  const boundedObjective = truncateWithEllipsis(objective, objectiveBudget);
 
-  return truncateWithEllipsis(`${prefix}${objective}${suffix}`, MAX_BODY_LENGTH);
+  return truncateWithEllipsis(`${prefix}${boundedObjective}${suffix}`, MAX_BODY_LENGTH);
 }
 
 function resolveEventSessionId(event: SSEEvent): string | undefined {
@@ -145,7 +202,7 @@ export function buildEventNotificationPayload(
   },
   locale: NotificationLocale = "en"
 ): PushNotificationPayload | null {
-  const config = EVENT_CONFIG[event.type];
+  const config = EVENT_CONFIG.get(event.type);
   if (!config) return null;
 
   const text = NOTIFICATION_TEXT[locale];
@@ -214,15 +271,14 @@ export class NotificationService {
     return this.vapidConfig !== null;
   }
 
-  /** Reports whether any channel, Web Push or Telegram, can deliver a notification. */
   hasDeliveryChannel(): boolean {
     return this.isConfigured() || this.resolveTelegram() !== undefined;
   }
 
-  /** Returns the current Telegram transport, treating unreadable stored settings as disabled. */
   private resolveTelegram(): TelegramNotificationTransport | undefined {
     try {
-      return typeof this.telegram === "function" ? this.telegram() : this.telegram;
+      if (!this.telegram) return undefined;
+      return 'send' in this.telegram ? this.telegram : this.telegram();
     } catch (error) {
       if (!(error instanceof TelegramSettingsStoreError)) throw error;
       logger.warn("Telegram settings are unavailable; delivery disabled");
@@ -230,12 +286,10 @@ export class NotificationService {
     }
   }
 
-  /** Returns the locale of the shared Telegram channel, which follows the Manager's default user. */
   private operatorLocale(): NotificationLocale {
     return preferredLocale(this.settingsService.getSettings("default").preferences);
   }
 
-  /** Sends a Telegram test message through the given transport without touching Web Push. */
   async sendTelegramTest(transport?: TelegramNotificationTransport): Promise<TelegramTestNotificationResponse> {
     if (!transport) return { ok: false, status: "not_configured" };
     const locale = this.operatorLocale();
@@ -251,7 +305,6 @@ export class NotificationService {
     return { ok, status: ok ? "sent" : "failed" };
   }
 
-  /** Tells the operator over Telegram that a CLIProxy account must be signed in again; false when not delivered. */
   async notifyProxySignInRequired(account: {
     readonly id: string;
     readonly provider: ProxyProvider;
@@ -272,7 +325,6 @@ export class NotificationService {
     );
   }
 
-  /** Delivers one payload to the user's push subscriptions and to Telegram, combining the delivery counts. */
   async sendNotification(
     userId: string,
     payload: PushNotificationPayload
@@ -292,11 +344,6 @@ export class NotificationService {
     };
   }
 
-  /**
-   * Stores a device's push subscription, returning null when the session that registered it was
-   * revoked or expired before the write. The session check and the upsert share one synchronous
-   * transaction so a concurrent logout cannot land between them.
-   */
   saveSubscription(
     userId: string,
     endpoint: string,
@@ -335,30 +382,13 @@ export class NotificationService {
       )
       .run(userId, endpoint, p256dh, auth, deviceName ?? null, sessionId ?? null, now, now);
 
-    const row = this.db
-      .prepare("SELECT * FROM push_subscriptions WHERE endpoint = ?")
-      .get(endpoint) as {
-      id: number;
-      user_id: string;
-      endpoint: string;
-      p256dh: string;
-      auth: string;
-      device_name: string | null;
-      session_id: string | null;
-      created_at: number;
-      last_used_at: number | null;
-    };
+    const row = pushSubscriptionRowSchema.parse(
+      this.db
+        .prepare("SELECT * FROM push_subscriptions WHERE endpoint = ?")
+        .get(endpoint)
+    );
 
-    return {
-      id: row.id,
-      userId: row.user_id,
-      endpoint: row.endpoint,
-      p256dh: row.p256dh,
-      auth: row.auth,
-      deviceName: row.device_name,
-      createdAt: row.created_at,
-      lastUsedAt: row.last_used_at,
-    };
+    return subscriptionFromRow(row);
   }
 
   removeSubscription(endpoint: string, userId?: string): boolean {
@@ -382,46 +412,28 @@ export class NotificationService {
   }
 
   getSubscriptions(userId: string): PushSubscriptionRecord[] {
-    const rows = this.db
-      .prepare("SELECT * FROM push_subscriptions WHERE user_id = ? ORDER BY created_at DESC")
-      .all(userId) as Array<{
-      id: number;
-      user_id: string;
-      endpoint: string;
-      p256dh: string;
-      auth: string;
-      device_name: string | null;
-      created_at: number;
-      last_used_at: number | null;
-    }>;
+    const rows = pushSubscriptionRowSchema.array().parse(
+      this.db
+        .prepare("SELECT * FROM push_subscriptions WHERE user_id = ? ORDER BY created_at DESC")
+        .all(userId)
+    );
 
-    return rows.map((row) => ({
-      id: row.id,
-      userId: row.user_id,
-      endpoint: row.endpoint,
-      p256dh: row.p256dh,
-      auth: row.auth,
-      deviceName: row.device_name,
-      createdAt: row.created_at,
-      lastUsedAt: row.last_used_at,
-    }));
+    return rows.map(subscriptionFromRow);
   }
 
   getAllUserIds(): string[] {
-    const rows = this.db
-      .prepare("SELECT DISTINCT user_id FROM push_subscriptions")
-      .all() as Array<{ user_id: string }>;
-    return rows.map((r) => r.user_id);
+    const rows = userIdRowSchema.array().parse(
+      this.db.prepare("SELECT DISTINCT user_id FROM push_subscriptions").all()
+    );
+    return rows.map((row) => row.user_id);
   }
 
-  /** Returns the run report URL when the session was started by a scheduled run. */
   getScheduleRunReportUrl(sessionId: string | undefined): string | null {
     if (!sessionId) return null;
     const run = getScheduleRunBySessionId(this.db, sessionId);
     return run ? buildScheduleRunReportUrl(run.id) : null;
   }
 
-  /** Delivers a notification in each recipient's locale: every subscriber's own, and the operator's for Telegram. */
   private async deliverToSubscribers(
     payloadFor: (locale: NotificationLocale) => PushNotificationPayload | null,
     shouldNotify: (preferences: NotificationPreferences) => boolean
@@ -457,7 +469,7 @@ export class NotificationService {
     event: SSEEvent,
     serverId: string = LOCAL_OPENCODE_SERVER_ID
   ): Promise<void> {
-    const config = EVENT_CONFIG[event.type];
+    const config = EVENT_CONFIG.get(event.type);
     if (!config) return;
 
     const sessionId = resolveEventSessionId(event);
@@ -466,6 +478,14 @@ export class NotificationService {
 
     for (const suppressor of this.eventSuppressors) {
       if (await suppressor(event, sessionId, serverId)) return;
+    }
+
+    if (
+      event.type === NotificationEventType.SESSION_IDLE &&
+      sessionId &&
+      isQuietScheduleRunSession(this.db, sessionId, serverId)
+    ) {
+      return;
     }
 
     if (serverId !== LOCAL_OPENCODE_SERVER_ID) {
@@ -531,36 +551,41 @@ export class NotificationService {
     );
   }
 
-  async notifyGoalOutcome(goal: SessionGoal): Promise<void> {
-    if (goal.stopReason === "turn_error") return;
-    if (goal.stopReason === "cancelled" || goal.stopReason === "user_paused") return;
-    if (sseAggregator.isSessionBeingViewed(goal.sessionId, goal.serverId)) return;
+  async notifyGoalOutcome(outcome: SessionGoalOutcome | SessionGoal): Promise<void> {
+    if (sseAggregator.isSessionBeingViewed(outcome.sessionId, outcome.serverId)) return;
 
-    const isRemote = goal.serverId !== LOCAL_OPENCODE_SERVER_ID;
-    const repo = !isRemote && goal.directory
-      ? await resolveRepoForDirectory(this.db, goal.directory)
+    const goal = 'goal' in outcome ? outcome.goal : outcome;
+    const isRemote = outcome.serverId !== LOCAL_OPENCODE_SERVER_ID;
+    const repo = !isRemote && outcome.directory
+      ? await resolveRepoForDirectory(this.db, outcome.directory)
       : null;
-    const server = isRemote ? this.serverRegistry?.get(goal.serverId) ?? null : null;
+    const server = isRemote ? this.serverRegistry?.get(outcome.serverId) ?? null : null;
     const repoName = repo ? getRepoName(repo) : undefined;
     const displayName = repoName ?? server?.name;
 
     const payloadFor = (locale: NotificationLocale): PushNotificationPayload => ({
-      title: NOTIFICATION_TEXT[locale].goalTitle(goal.status),
-      body: buildGoalOutcomeBody(goal, displayName, NOTIFICATION_TEXT[locale]),
+      title: NOTIFICATION_TEXT[locale].goalTitle(goal.status === 'complete' ? 'completed' : goal.status),
+      body: buildGoalOutcomeBody(
+        goal.objective,
+        'stopReason' in goal
+          ? (goal.stopReason ? NOTIFICATION_TEXT[locale].stopReason(goal.stopReason) : goal.lastReason) ?? undefined
+          : goal.reason,
+        displayName,
+      ),
       tag: `session-goal-${goal.id}`,
       timestamp: Date.now(),
       renotify: true,
       data: {
         eventType: "session.goal.outcome",
-        sessionId: goal.sessionId,
-        directory: goal.directory,
+        sessionId: outcome.sessionId,
+        directory: outcome.directory ?? undefined,
         repoId: repo?.id,
         repoName,
-        serverId: goal.serverId,
+        serverId: outcome.serverId,
         serverName: server?.name,
         url: isRemote
-          ? buildServerSessionPath(goal.serverId, goal.sessionId)
-          : buildNotificationUrl(repo, goal.sessionId),
+          ? buildServerSessionPath(outcome.serverId, outcome.sessionId)
+          : buildNotificationUrl(repo, outcome.sessionId),
       },
     });
 
@@ -609,7 +634,7 @@ export class NotificationService {
           
           delivered++
         } catch (error) {
-          const statusCode = (error as { statusCode?: number }).statusCode;
+          const statusCode = getStatusCode(error);
 
           if (statusCode === 404 || statusCode === 410) {
             expiredEndpoints.push(sub.endpoint);

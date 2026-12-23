@@ -11,7 +11,7 @@ import { AgentsEditor } from './AgentsEditor'
 import { AgentsMdEditor } from './AgentsMdEditor'
 import { McpManager } from './McpManager'
 import { SkillsEditor } from './SkillsEditor'
-import { OpenCodeModelsEditor, type ConfigProvider } from './OpenCodeModelsEditor'
+import { OpenCodeModelsEditor } from './OpenCodeModelsEditor'
 import { scrollSectionIntoView } from '@/lib/settingsScroll'
 import { VersionSelectDialog } from './VersionSelectDialog'
 import { settingsApi } from '@/api/settings'
@@ -19,43 +19,19 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useServerHealth } from '@/hooks/useServerHealth'
 import { useOpenCodeServerActions } from '@/hooks/useOpenCodeServerActions'
 import { useOpenCodeConfigFile, OPEN_CODE_CONFIG_QUERY_KEY } from '@/hooks/useOpenCodeConfigFile'
+import { useOpenCodeManagedConfig } from '@/hooks/useOpenCodeManagedConfig'
 import { useOpenCodeApplyFeedback } from '@/hooks/useOpenCodeApplyFeedback'
 import { showToast } from '@/lib/toast'
-import { invalidateConfigCaches } from '@/lib/queryInvalidation'
+import { invalidateConfigCaches, OPEN_CODE_MANAGED_CONFIG_QUERY_KEY } from '@/lib/queryInvalidation'
 import { getOpenCodeApiErrorMessage } from '@/lib/opencode-errors'
 import { mcpServersFromConfig } from '@opencode-manager/shared/opencode'
 import { FetchError } from '@/api/fetchWrapper'
 import { getPreferredOpenCodeConfigSource, downloadOpenCodeConfigSource } from '@/api/types/settings'
-import type { OpenCodeConfigFile, OpenCodeConfigSaveResponse, OpenCodeImportStatus } from '@/api/types/settings'
 import { t } from '@/i18n/translate'
 import { intlLocale } from '@/i18n/format'
+import type { OpenCodeConfigFile, OpenCodeConfigSaveResponse, OpenCodeImportStatus, OpenCodeAgentPatch, OpenCodeCommandPatch, UpdateOpenCodeConfigPatchRequest } from '@/api/types/settings'
 
-interface Command {
-  template: string
-  description?: string
-  agent?: string
-  model?: string
-  subtask?: boolean
-  topP?: number
-}
-
-interface Agent {
-  prompt?: string
-  description?: string
-  mode?: 'subagent' | 'primary' | 'all'
-  temperature?: number
-  topP?: number
-  top_p?: number
-  model?: string
-  tools?: Record<string, boolean>
-  permission?: {
-    edit?: 'ask' | 'allow' | 'deny'
-    bash?: 'ask' | 'allow' | 'deny' | Record<string, 'ask' | 'allow' | 'deny'>
-    webfetch?: 'ask' | 'allow' | 'deny'
-  }
-  disable?: boolean
-  [key: string]: unknown
-}
+type ManagedConfigPatch = UpdateOpenCodeConfigPatchRequest['patch']
 
 type ConfigSectionKey = 'agentsMd' | 'commands' | 'agents' | 'skills' | 'mcp' | 'models' | 'hostImport'
 
@@ -68,6 +44,38 @@ const SECTION_TITLE_CLASS = 'text-sm font-medium truncate'
 const SECTION_META_CLASS = 'text-xs text-muted-foreground'
 
 const getConfigFileName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path
+
+interface ManagedConfigSectionFallbackProps {
+  isLoading: boolean
+  unavailableMessage: string | null
+  errorMessage: string | null
+}
+
+function ManagedConfigSectionFallback({ isLoading, unavailableMessage, errorMessage }: ManagedConfigSectionFallbackProps) {
+  if (isLoading) {
+    return (
+      <p className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
+        <Loader2 className="h-4 w-4 animate-spin" />
+        {t('Loading configuration...')}
+      </p>
+    )
+  }
+
+  if (unavailableMessage) {
+    return <p className="py-4 text-sm text-muted-foreground">{unavailableMessage}</p>
+  }
+
+  if (errorMessage) {
+    return (
+      <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3">
+        <p className="font-medium text-destructive">{t('OpenCode configuration unavailable')}</p>
+        <p className="mt-1 text-sm text-destructive/90">{errorMessage}</p>
+      </div>
+    )
+  }
+
+  return null
+}
 
 export function OpenCodeConfigManager() {
   const sectionIdPrefix = useId()
@@ -111,6 +119,16 @@ export function OpenCodeConfigManager() {
   const hostImportRef = useRef<HTMLButtonElement>(null)
 
   const { data: config, isLoading } = useOpenCodeConfigFile()
+  const {
+    data: managedConfig,
+    error: managedConfigError,
+    isLoading: isManagedConfigLoading,
+  } = useOpenCodeManagedConfig()
+  const managedAgents = managedConfig?.info.agents ?? {}
+  const managedCommands = managedConfig?.info.commands ?? {}
+  const managedProviders = managedConfig?.info.providers ?? {}
+  const managedMcpServers = mcpServersFromConfig(managedConfig?.info.mcp)
+  const isManagedConfigUnavailable = managedConfigError instanceof FetchError && managedConfigError.statusCode === 503
 
   const { data: managedSkills = [] } = useQuery({
     queryKey: ['managed-skills'],
@@ -154,35 +172,69 @@ export function OpenCodeConfigManager() {
 
   const getApiErrorMessage = getOpenCodeApiErrorMessage
 
-  const getOpenCodeImportErrorMessage = (error: unknown): string => {
-    if (error instanceof FetchError && error.code === 'OPENCODE_IMPORT_PROTECTED') {
-      return error.detail || error.message
+  const getOpenCodeImportErrorMessage = (cause: unknown): string => {
+    if (cause instanceof FetchError && cause.code === 'OPENCODE_IMPORT_PROTECTED') {
+      return cause.detail || cause.message
     }
 
-    return getApiErrorMessage(error, t('Failed to import existing OpenCode host data'))
+    return getApiErrorMessage(cause, t('Failed to import existing OpenCode host data'))
   }
+
+  const isManagedConfigPending = isManagedConfigLoading || Boolean(managedConfigError)
+  const managedConfigErrorMessage = managedConfigError && !isManagedConfigUnavailable
+    ? getApiErrorMessage(managedConfigError, t('Failed to load the OpenCode configuration'))
+    : null
+
+  const getManagedConfigCountLabel = (count: number): string => {
+    if (isManagedConfigLoading) return t('Loading...')
+    if (managedConfigError) return t('Unavailable')
+    return t('{count} configured', { count })
+  }
+
+  const renderManagedConfigSection = (unavailableMessage: string, content: React.ReactNode) =>
+    isManagedConfigPending ? (
+      <ManagedConfigSectionFallback
+        isLoading={isManagedConfigLoading}
+        unavailableMessage={isManagedConfigUnavailable ? unavailableMessage : null}
+        errorMessage={managedConfigErrorMessage}
+      />
+    ) : (
+      content
+    )
 
   const applyOpenCodeConfigSave = (result: OpenCodeConfigSaveResponse) => {
     queryClient.setQueryData<OpenCodeConfigFile>(OPEN_CODE_CONFIG_QUERY_KEY, result)
+    queryClient.invalidateQueries({ queryKey: OPEN_CODE_MANAGED_CONFIG_QUERY_KEY })
     applyOpenCodeSaveFeedback({
       appliedMessage: t('Configuration updated'),
       restartRequired: result.restartRequired,
     })
   }
 
-  const updateConfigContent = async (newContent: Record<string, unknown>) => {
-    const expectedRevision = queryClient.getQueryData<OpenCodeConfigFile>(OPEN_CODE_CONFIG_QUERY_KEY)?.revision
-    const result = await settingsApi.updateOpenCodeConfig({
-      content: newContent,
-      expectedRevision,
-    })
+  const patchManagedConfig = async (patch: ManagedConfigPatch) => {
+    const expectedRevision = queryClient.getQueryData<OpenCodeConfigFile>(
+      OPEN_CODE_CONFIG_QUERY_KEY,
+    )?.revision
+    const result = await settingsApi.patchOpenCodeConfig({ patch, expectedRevision })
     applyOpenCodeConfigSave(result)
   }
 
-  const updateConfigContentSafely = (newContent: Record<string, unknown>) => {
-    void updateConfigContent(newContent).catch((error) => {
+  const patchManagedConfigSafely = (patch: ManagedConfigPatch) => {
+    void patchManagedConfig(patch).catch((error) => {
       showToast.error(getApiErrorMessage(error, t('Failed to update config')))
     })
+  }
+
+  const saveManagedEntity = (
+    key: 'agents' | 'commands',
+    name: string,
+    value: OpenCodeAgentPatch | OpenCodeCommandPatch,
+  ) => {
+    patchManagedConfigSafely({ [key]: { [name]: value } })
+  }
+
+  const deleteManagedEntity = (key: 'agents' | 'commands', name: string) => {
+    patchManagedConfigSafely({ [key]: { [name]: null } })
   }
 
   const downloadConfig = (config: OpenCodeConfigFile) => {
@@ -354,11 +406,7 @@ export function OpenCodeConfigManager() {
                 <div className="flex min-w-0 items-center gap-3">
                   <h4 className={SECTION_TITLE_CLASS}>{t('Commands')}</h4>
                   <span className={SECTION_META_CLASS}>
-                    {t('{count} configured', {
-                      count:
-                        Object.keys((config.content.command as Record<string, Command> | undefined) ?? {}).length +
-                        directoryCommands.length,
-                    })}
+                    {getManagedConfigCountLabel(Object.keys(managedCommands).length + directoryCommands.length)}
                   </span>
                 </div>
                 <ChevronDown className={cn(SECTION_CHEVRON_CLASS, expandedSections.commands && 'rotate-180')} />
@@ -367,16 +415,15 @@ export function OpenCodeConfigManager() {
                 id={commandsContentId}
                 className={cn(SECTION_CONTENT_CLASS, expandedSections.commands ? 'block' : 'hidden')}
               >
-                <CommandsEditor
-                  commands={(config.content.command as Record<string, Command> | undefined) ?? {}}
-                  directoryCommands={directoryCommands}
-                  onChange={(commands) => {
-                    updateConfigContentSafely({
-                      ...config.content,
-                      command: commands,
-                    })
-                  }}
-                />
+                {renderManagedConfigSection(
+                  t('OpenCode is not running, so the configured commands cannot be listed. Use Edit to change the config file directly.'),
+                  <CommandsEditor
+                    commands={managedCommands}
+                    directoryCommands={directoryCommands}
+                    onSave={(name, command) => saveManagedEntity('commands', name, command)}
+                    onDelete={(name) => deleteManagedEntity('commands', name)}
+                  />,
+                )}
               </div>
             </div>
 
@@ -392,11 +439,7 @@ export function OpenCodeConfigManager() {
                 <div className="flex min-w-0 items-center gap-3">
                   <h4 className={SECTION_TITLE_CLASS}>{t('Agents')}</h4>
                   <span className={SECTION_META_CLASS}>
-                    {t('{count} configured', {
-                      count:
-                        Object.keys((config.content.agent as Record<string, Agent> | undefined) ?? {}).length +
-                        directoryAgents.length,
-                    })}
+                    {getManagedConfigCountLabel(Object.keys(managedAgents).length + directoryAgents.length)}
                   </span>
                 </div>
                 <ChevronDown className={cn(SECTION_CHEVRON_CLASS, expandedSections.agents && 'rotate-180')} />
@@ -405,16 +448,15 @@ export function OpenCodeConfigManager() {
                 id={agentsContentId}
                 className={cn(SECTION_CONTENT_CLASS, expandedSections.agents ? 'block' : 'hidden')}
               >
-                <AgentsEditor
-                  agents={(config.content.agent as Record<string, Agent> | undefined) ?? {}}
-                  directoryAgents={directoryAgents}
-                  onChange={(agents) => {
-                    updateConfigContentSafely({
-                      ...config.content,
-                      agent: agents,
-                    })
-                  }}
-                />
+                {renderManagedConfigSection(
+                  t('OpenCode is not running, so the configured agents cannot be listed. Use Edit to change the config file directly.'),
+                  <AgentsEditor
+                    agents={managedAgents}
+                    directoryAgents={directoryAgents}
+                    onSave={(name, agent) => saveManagedEntity('agents', name, agent)}
+                    onDelete={(name) => deleteManagedEntity('agents', name)}
+                  />,
+                )}
               </div>
             </div>
 
@@ -453,15 +495,23 @@ export function OpenCodeConfigManager() {
                 <div className="flex min-w-0 items-center gap-3">
                   <h4 className={SECTION_TITLE_CLASS}>{t('MCP Servers')}</h4>
                   <span className={SECTION_META_CLASS}>
-                    {t('{count} configured', {
-                      count: Object.keys(mcpServersFromConfig(config.content.mcp)).length,
-                    })}
+                    {getManagedConfigCountLabel(Object.keys(managedMcpServers).length)}
                   </span>
                 </div>
                 <ChevronDown className={cn(SECTION_CHEVRON_CLASS, expandedSections.mcp && 'rotate-180')} />
               </button>
-              <div id={mcpContentId} className={cn(SECTION_CONTENT_CLASS, expandedSections.mcp ? 'block' : 'hidden')}>
-                <McpManager config={config} onUpdate={updateConfigContent} />
+              <div
+                id={mcpContentId}
+                className={cn(SECTION_CONTENT_CLASS, expandedSections.mcp ? 'block' : 'hidden')}
+              >
+                {renderManagedConfigSection(
+                  t('OpenCode is not running, so the configured MCP servers cannot be listed. Use Edit to change the config file directly.'),
+                  <McpManager
+                    mcp={managedConfig?.info.mcp}
+                    onSave={(serverId, server) => patchManagedConfig({ mcp: { servers: { [serverId]: server } } })}
+                    onDelete={(serverId) => patchManagedConfig({ mcp: { servers: { [serverId]: null } } })}
+                  />,
+                )}
               </div>
             </div>
 
@@ -477,16 +527,12 @@ export function OpenCodeConfigManager() {
                 <div className="flex min-w-0 items-center gap-3">
                   <h4 className={SECTION_TITLE_CLASS}>{t('Models')}</h4>
                   <span className={SECTION_META_CLASS}>
-                    {t('{count} configured', {
-                      count: (() => {
-                        const provider = config.content.provider as Record<string, unknown> | undefined
-                        if (!provider) return 0
-                        return Object.values(provider).reduce<number>((acc, p) => {
-                          const models = (p as { models?: Record<string, unknown> })?.models
-                          return acc + (models ? Object.keys(models).length : 0)
-                        }, 0)
-                      })(),
-                    })}
+                    {getManagedConfigCountLabel(
+                      Object.values(managedProviders).reduce<number>(
+                        (acc, provider) => acc + Object.keys(provider.models ?? {}).length,
+                        0,
+                      ),
+                    )}
                   </span>
                 </div>
                 <ChevronDown className={cn(SECTION_CHEVRON_CLASS, expandedSections.models && 'rotate-180')} />
@@ -495,15 +541,13 @@ export function OpenCodeConfigManager() {
                 id={modelsContentId}
                 className={cn(SECTION_CONTENT_CLASS, expandedSections.models ? 'block' : 'hidden')}
               >
-                <OpenCodeModelsEditor
-                  providers={(config.content.provider as Record<string, ConfigProvider> | undefined) ?? {}}
-                  onChange={(providers) => {
-                    updateConfigContentSafely({
-                      ...config.content,
-                      provider: providers,
-                    })
-                  }}
-                />
+                {renderManagedConfigSection(
+                  t('OpenCode is not running, so the configured models cannot be listed. Use Edit to change the config file directly.'),
+                  <OpenCodeModelsEditor
+                    providers={managedProviders}
+                    onSave={(providers) => patchManagedConfigSafely({ providers })}
+                  />,
+                )}
               </div>
             </div>
           </>

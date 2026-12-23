@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Database } from 'bun:sqlite'
 import { maintenanceAdmission } from '../../src/services/maintenance-admission'
 import { beginScheduleSubmission } from '../../src/db/schedule-submissions'
 vi.mock('../../src/db/schedule-submissions', () => ({
@@ -146,13 +147,40 @@ vi.mock('croner', () => ({
   }),
 }))
 
-import { ScheduleRunner, ScheduleService } from '../../src/services/schedules'
+import { defaultScheduleRunRegistry, ScheduleRunRegistry, ScheduleRunner, ScheduleService } from '../../src/services/schedules'
 import { SessionSandboxError } from '../../src/services/session-sandbox'
 import { createStubOpenCodeClient } from '../helpers/stub-opencode-client'
 import { assistantMessage, createStubScheduleApi, skill } from '../helpers/stub-schedule-api'
 
+let testRunRegistry: ScheduleRunRegistry
+let db: Database
+
+beforeEach(() => {
+  testRunRegistry = new ScheduleRunRegistry()
+  db = new Database(':memory:')
+})
+
+afterEach(async () => {
+  try {
+    const active = testRunRegistry.getActive(job.id)
+    if (active?.sessionMonitor) {
+      testRunRegistry.disposeSessionMonitor(job.id, active.runId)
+      await vi.waitFor(() => expect(testRunRegistry.isActive(job.id)).toBe(false))
+    }
+  } finally {
+    db.close()
+  }
+})
+
 function makeService(api: OpenCodeApi): ScheduleService {
-  return new ScheduleService({} as never, createStubOpenCodeClient({ api }), mocks.stubWorktreeManager as never)
+  return new ScheduleService(
+    db,
+    createStubOpenCodeClient({ api }),
+    mocks.stubWorktreeManager,
+    null,
+    null,
+    testRunRegistry,
+  )
 }
 
 const SANDBOX_RESOURCES = { cpus: 4, memoryMib: 8192 }
@@ -189,11 +217,12 @@ function makeSandboxService(api: OpenCodeApi) {
     getClient: vi.fn(() => createStubOpenCodeClient({ api })),
   }
   const service = new ScheduleService(
-    {} as never,
+    db,
     createStubOpenCodeClient({ api }),
-    mocks.stubWorktreeManager as never,
+    mocks.stubWorktreeManager,
     registry as never,
     { sessions, runtime } as never,
+    testRunRegistry,
   )
   return { service, sessions, runtime }
 }
@@ -217,8 +246,7 @@ function captureServerConnectedListener(): (serverId: string) => void {
 }
 
 function activeRunMonitor(jobId: number): { dispose(): void } | undefined {
-  const activeRuns = Reflect.get(ScheduleService, 'activeRuns') as Map<number, { sessionMonitor?: { dispose(): void } }>
-  return activeRuns.get(jobId)?.sessionMonitor
+  return testRunRegistry.getActive(jobId)?.sessionMonitor
 }
 
 const repo = {
@@ -231,9 +259,12 @@ const repo = {
 const job: ScheduleJob = {
   id: 7,
   repoId: 42,
+  serverId: 'local',
+  directory: null,
   name: 'Weekly engineering summary',
   description: 'Summarize repo health and recent changes.',
   enabled: true,
+  showInInbox: true,
   scheduleMode: 'interval',
   intervalMinutes: 60,
   cronExpression: null,
@@ -257,6 +288,11 @@ const baseRun: ScheduleRun = {
   id: 5,
   jobId: 7,
   repoId: 42,
+  serverId: 'local',
+  outcome: null,
+  outcomeReport: null,
+  usage: null,
+  agentUsed: null,
   triggerSource: 'manual',
   status: 'running',
   startedAt: Date.UTC(2026, 2, 9, 12, 5, 0),
@@ -272,6 +308,35 @@ const baseRun: ScheduleRun = {
   commitHash: null,
   worktreePath: null,
 }
+
+describe('ScheduleRunRegistry fork lifecycle state', () => {
+  it('retains recovery and startup ownership without releasing a newer run', () => {
+    const runs = new ScheduleRunRegistry()
+    const startup = Promise.withResolvers<void>()
+    runs.start(7, 5, new AbortController(), { recovered: true, pendingStartup: startup })
+    expect(runs.getActive(7)).toMatchObject({ runId: 5, recovered: true, pendingStartup: startup })
+
+    runs.start(7, 6, new AbortController())
+    runs.release(7, 5)
+    expect(runs.snapshot(7)?.runId).toBe(6)
+    runs.release(7, 6)
+    expect(runs.snapshot(7)).toBeNull()
+  })
+
+  it('only clears the matching settled cancellation', async () => {
+    const runs = new ScheduleRunRegistry()
+    const decision = runs.requestCancel(7, 5)
+    runs.clearSettledCancel(7, 5)
+    expect(runs.hasPendingCancel(7)).toBe(true)
+
+    runs.settleCancel(7, 5, 'cancelled')
+    await expect(decision).resolves.toBe('cancelled')
+    runs.clearSettledCancel(7, 6)
+    expect(runs.hasPendingCancel(7)).toBe(true)
+    runs.clearSettledCancel(7, 5)
+    expect(runs.hasPendingCancel(7)).toBe(false)
+  })
+})
 
 describe('ScheduleService', () => {
   it('does not create a run or change schedule configuration while admission is closed', async () => {
@@ -290,9 +355,6 @@ describe('ScheduleService', () => {
   })
   beforeEach(() => {
     vi.clearAllMocks()
-    Reflect.get(ScheduleService, 'activeRuns').clear()
-    Reflect.get(ScheduleService, 'activeTeardowns')?.clear()
-    Reflect.get(ScheduleService, 'pendingCancels').clear()
 
     mocks.getRepoById.mockReturnValue(repo)
     mocks.getScheduleJobById.mockReturnValue(job)
@@ -429,7 +491,7 @@ describe('ScheduleService', () => {
 
     activeRunMonitor(7)?.dispose()
     await vi.waitFor(() => {
-      expect(Reflect.get(ScheduleService, 'activeRuns').has(7)).toBe(false)
+      expect(testRunRegistry.isActive(7)).toBe(false)
     })
   })
 
@@ -1113,6 +1175,7 @@ describe('ScheduleService', () => {
     const createResult = await service.createJob(42, {
       name: 'Daily release summary',
       enabled: true,
+      showInInbox: true,
       scheduleMode: 'interval',
       intervalMinutes: 60,
       prompt: 'Summarize release readiness.',
@@ -1136,6 +1199,7 @@ describe('ScheduleService', () => {
       service.createJob(42, {
         name: 'Daily release summary',
         enabled: true,
+        showInInbox: true,
         scheduleMode: 'interval',
         intervalMinutes: 60,
         prompt: 'Summarize release readiness.',
@@ -1165,10 +1229,7 @@ describe('ScheduleService', () => {
   it('rejects changing the workspace mode while a run is in progress', async () => {
     const stub = createStubScheduleApi()
     const service = makeService(stub.api)
-    Reflect.get(ScheduleService, 'activeRuns').set(7, {
-      runId: 5,
-      abort: new AbortController(),
-    })
+    testRunRegistry.start(7, 5, new AbortController())
 
     await expect(service.updateJob(42, 7, { workspaceMode: 'kept-worktree' })).rejects.toMatchObject({
       message: 'Cannot change where runs execute while a run is in progress.',
@@ -1191,10 +1252,7 @@ describe('ScheduleService', () => {
   it('blocks deleteJob when a running run exists in activeRuns', async () => {
     const stub = createStubScheduleApi()
     const service = makeService(stub.api)
-    Reflect.get(ScheduleService, 'activeRuns').set(7, {
-      runId: 5,
-      abort: new AbortController(),
-    })
+    testRunRegistry.start(7, 5, new AbortController())
 
     await expect(service.deleteJob(42, 7)).rejects.toThrow(
       'Cannot delete a schedule while it is running. Cancel the run first.',
@@ -1220,10 +1278,7 @@ describe('ScheduleService', () => {
     const onJobChange = vi.fn()
     service.setJobChangeHandler(onJobChange)
     mocks.listScheduleJobIdsByRepo.mockReturnValue([7, 8])
-    Reflect.get(ScheduleService, 'activeRuns').set(7, {
-      runId: 5,
-      abort: new AbortController(),
-    })
+    testRunRegistry.start(7, 5, new AbortController())
 
     await expect(service.prepareRepoDelete(42)).rejects.toThrow(
       'Cannot delete a repo while a schedule run is in progress. Cancel the run first.',
@@ -1892,7 +1947,7 @@ describe('ScheduleService', () => {
         expect(runtime.planShell).not.toHaveBeenCalled()
         expect(runtime.removeSessionSandbox).not.toHaveBeenCalled()
         await vi.waitFor(() => {
-          expect(Reflect.get(ScheduleService, 'activeRuns').has(7)).toBe(false)
+          expect(testRunRegistry.isActive(7)).toBe(false)
         })
         mocks.updateScheduleRun.mockClear()
       }
@@ -1909,6 +1964,7 @@ describe('ScheduleService', () => {
       await service.createJob(42, {
         name: 'Sandboxed job',
         enabled: true,
+        showInInbox: true,
         scheduleMode: 'interval',
         intervalMinutes: 60,
         prompt: 'Audit the project.',
@@ -1930,6 +1986,7 @@ describe('ScheduleService', () => {
         service.createServerJob('srv_remote', '/srv/audit', {
           name: 'Remote audit',
           enabled: true,
+          showInInbox: true,
           scheduleMode: 'interval',
           intervalMinutes: 60,
           prompt: 'Audit the project.',
@@ -1986,9 +2043,6 @@ describe('ScheduleService', () => {
 describe('ScheduleService startup cancellation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    Reflect.get(ScheduleService, 'activeRuns').clear()
-    Reflect.get(ScheduleService, 'activeTeardowns')?.clear()
-    Reflect.get(ScheduleService, 'pendingCancels').clear()
 
     mocks.getRepoById.mockReturnValue(repo)
     mocks.getScheduleJobById.mockReturnValue(job)
@@ -2005,12 +2059,6 @@ describe('ScheduleService startup cancellation', () => {
     mocks.onServerConnected.mockReturnValue(vi.fn())
     mocks.stubWorktreeManager.prepare.mockResolvedValue(null)
     mocks.stubWorktreeManager.finalize.mockResolvedValue({ commitHash: null })
-  })
-
-  afterEach(() => {
-    Reflect.get(ScheduleService, 'activeRuns').clear()
-    Reflect.get(ScheduleService, 'activeTeardowns')?.clear()
-    Reflect.get(ScheduleService, 'pendingCancels').clear()
   })
 
   it('stops a startup cancelled while the model is resolving without creating or prompting a session', async () => {
@@ -2196,11 +2244,7 @@ describe('ScheduleService startup cancellation', () => {
 
     const cancellation = service.cancelRun(42, 7, 5)
 
-    const activeRuns = Reflect.get(ScheduleService, 'activeRuns') as Map<
-      number,
-      { runId: number; abort: AbortController }
-    >
-    activeRuns.set(7, { runId: 6, abort: new AbortController() })
+    testRunRegistry.start(7, 6, new AbortController())
 
     resolveModel({
       providerID: 'openai',
@@ -2209,7 +2253,7 @@ describe('ScheduleService startup cancellation', () => {
     })
     await Promise.all([runPromise, cancellation])
 
-    expect(activeRuns.get(7)?.runId).toBe(6)
+    expect(testRunRegistry.snapshot(7)?.runId).toBe(6)
   })
 
   it('skips the prompt when cancellation lands while skills are loading', async () => {
@@ -2406,9 +2450,6 @@ describe('ScheduleService startup cancellation', () => {
 describe('ScheduleService monitor cancellation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    Reflect.get(ScheduleService, 'activeRuns').clear()
-    Reflect.get(ScheduleService, 'activeTeardowns')?.clear()
-    Reflect.get(ScheduleService, 'pendingCancels').clear()
 
     mocks.getRepoById.mockReturnValue(repo)
     mocks.getScheduleJobById.mockReturnValue(job)
@@ -2425,12 +2466,6 @@ describe('ScheduleService monitor cancellation', () => {
     mocks.onServerConnected.mockReturnValue(vi.fn())
     mocks.stubWorktreeManager.prepare.mockResolvedValue(null)
     mocks.stubWorktreeManager.finalize.mockResolvedValue({ commitHash: null })
-  })
-
-  afterEach(() => {
-    Reflect.get(ScheduleService, 'activeRuns').clear()
-    Reflect.get(ScheduleService, 'activeTeardowns')?.clear()
-    Reflect.get(ScheduleService, 'pendingCancels').clear()
   })
 
   function setupRunningMonitor(sessionID: string) {
@@ -2859,7 +2894,7 @@ describe('ScheduleService monitor cancellation', () => {
     captureEventListener()(repo.fullPath, sessionIdleEvent(repo.fullPath, 'ses-finalize-throw'))
     await vi.waitFor(() => expect(unsubscribe).toHaveBeenCalled())
 
-    await vi.waitFor(() => expect(Reflect.get(ScheduleService, 'activeRuns').has(7)).toBe(false))
+    await vi.waitFor(() => expect(testRunRegistry.isActive(7)).toBe(false))
 
     expect(mocks.updateScheduleRun).toHaveBeenCalledTimes(1)
     expect(mocks.updateScheduleRun).toHaveBeenCalledWith(
@@ -3078,21 +3113,20 @@ describe('ScheduleService worktree isolation', () => {
     mocks.getScheduleRunById.mockReturnValue(runningRun)
 
     // Pre-seed the guard to simulate an in-progress teardown (e.g. from monitor's finally block)
-    const activeTeardowns = Reflect.get(ScheduleService, 'activeTeardowns') as Set<string>
-    activeTeardowns.add('42:7:5')
+    expect(testRunRegistry.beginTeardown('42:7:5')).toBe(true)
 
-    await service.cancelRun(42, 7, 5)
+    try {
+      await service.cancelRun(42, 7, 5)
 
-    // Guard prevented duplicate finalize
-    expect(mocks.stubWorktreeManager.finalize).not.toHaveBeenCalled()
-    activeTeardowns.delete('42:7:5')
+      expect(mocks.stubWorktreeManager.finalize).not.toHaveBeenCalled()
+    } finally {
+      testRunRegistry.endTeardown('42:7:5')
+    }
   })
 
   it('claims and releases the teardown guard around finalize', async () => {
     const stub = createStubScheduleApi({ messages: [] })
     const service = makeService(stub.api)
-    const activeTeardowns = Reflect.get(ScheduleService, 'activeTeardowns') as Set<string>
-    activeTeardowns.clear()
 
     const runningRun: ScheduleRun = {
       ...baseRun,
@@ -3122,16 +3156,19 @@ describe('ScheduleService worktree isolation', () => {
 
     const cancelPromise = service.cancelRun(42, 7, 5)
 
-    // Wait until finalize is called (guard is claimed)
-    await vi.waitFor(() => expect(finalizeCalled).toBe(true))
-    expect(activeTeardowns.has('42:7:5')).toBe(true)
+    try {
+      await vi.waitFor(() => expect(finalizeCalled).toBe(true))
+      expect(testRunRegistry.beginTeardown('42:7:5')).toBe(false)
+    } finally {
+      resolveFinalize!({ commitHash: 'abc123' })
+      await cancelPromise
+    }
 
-    // Release
-    resolveFinalize!({ commitHash: 'abc123' })
-    await cancelPromise
-
-    // Guard should be released
-    expect(activeTeardowns.has('42:7:5')).toBe(false)
+    try {
+      expect(testRunRegistry.beginTeardown('42:7:5')).toBe(true)
+    } finally {
+      testRunRegistry.endTeardown('42:7:5')
+    }
   })
 })
 
@@ -3177,6 +3214,9 @@ describe('ScheduleRunner', () => {
     const mockJob: ScheduleJob = {
       id: 1,
       repoId: 10,
+      serverId: 'local',
+      directory: null,
+      showInInbox: true,
       name: 'Test Job',
       description: null,
       enabled: true,
@@ -3217,6 +3257,9 @@ describe('ScheduleRunner', () => {
     const mockJob: ScheduleJob = {
       id: 2,
       repoId: 10,
+      serverId: 'local',
+      directory: null,
+      showInInbox: true,
       name: 'Test Cron',
       description: null,
       enabled: true,
@@ -3257,6 +3300,9 @@ describe('ScheduleRunner', () => {
     const mockJob: ScheduleJob = {
       id: 3,
       repoId: 10,
+      serverId: 'local',
+      directory: null,
+      showInInbox: true,
       name: 'Disabled Job',
       description: null,
       enabled: false,
@@ -3294,6 +3340,9 @@ describe('ScheduleRunner', () => {
     const mockJob: ScheduleJob = {
       id: 4,
       repoId: 10,
+      serverId: 'local',
+      directory: null,
+      showInInbox: true,
       name: 'Stop Test',
       description: null,
       enabled: true,
@@ -3331,6 +3380,9 @@ describe('ScheduleRunner', () => {
     const mockJob: ScheduleJob = {
       id: 5,
       repoId: 10,
+      serverId: 'local',
+      directory: null,
+      showInInbox: true,
       name: 'Update Test',
       description: null,
       enabled: true,
@@ -3381,9 +3433,9 @@ describe('ScheduleService run history cleanup', () => {
 
   function makeService() {
     return new ScheduleService(
-      {} as never,
+      db,
       createStubOpenCodeClient({ api: createStubScheduleApi().api }),
-      mocks.stubWorktreeManager as never,
+      mocks.stubWorktreeManager,
     )
   }
 
@@ -3421,7 +3473,7 @@ describe('ScheduleService run history cleanup', () => {
       ],
       'commit',
     )
-    expect(mocks.deleteScheduleRunsByIds).toHaveBeenCalledWith({}, 42, 7, [3, 1])
+    expect(mocks.deleteScheduleRunsByIds).toHaveBeenCalledWith(db, 42, 7, [3, 1])
     expect(result).toEqual({ cleared: 2 })
   })
 
@@ -3489,7 +3541,7 @@ describe('ScheduleService run history cleanup', () => {
       [{ runBranch: 'schedule/7/run-5', worktreePath: '/wt/5' }],
       'commit',
     )
-    expect(mocks.deleteScheduleRunById).toHaveBeenCalledWith({}, 42, 7, 5)
+    expect(mocks.deleteScheduleRunById).toHaveBeenCalledWith(db, 42, 7, 5)
   })
 
   it('listWorktrees marks the shared worktree and running run worktrees as in use', () => {
@@ -3563,7 +3615,7 @@ describe('ScheduleService run history cleanup', () => {
     })
     expect(mocks.stubWorktreeManager.releaseWorktree).toHaveBeenCalledTimes(1)
     expect(mocks.stubWorktreeManager.releaseWorktree).toHaveBeenCalledWith(repo, job, '/wt/job-7-run-3')
-    expect(mocks.clearScheduleRunWorktreePath).toHaveBeenCalledWith({}, 42, 7, '/wt/job-7-run-3')
+    expect(mocks.clearScheduleRunWorktreePath).toHaveBeenCalledWith(db, 42, 7, '/wt/job-7-run-3')
 
     await expect(makeService().removeWorktrees(42, 7, '/wt/job-7-run-9')).rejects.toThrow('in use by a running run')
     await expect(makeService().removeWorktrees(42, 7, '/etc')).rejects.toThrow('Worktree not found')
@@ -3607,13 +3659,13 @@ describe('ScheduleService run history cleanup', () => {
     await vi.waitFor(() => expect(mocks.stubWorktreeManager.releaseWorktree).toHaveBeenCalled())
 
     expect(onJobChange).toHaveBeenCalledWith(null, 7)
-    expect(Reflect.get(ScheduleService, 'activeRuns').has(7)).toBe(true)
+    expect(defaultScheduleRunRegistry.isActive(7)).toBe(true)
 
     resolveRelease()
     await deletePromise
 
-    expect(mocks.deleteScheduleJob).toHaveBeenCalledWith({}, 42, 7)
-    expect(Reflect.get(ScheduleService, 'activeRuns').has(7)).toBe(false)
+    expect(mocks.deleteScheduleJob).toHaveBeenCalledWith(db, 42, 7)
+    expect(defaultScheduleRunRegistry.isActive(7)).toBe(false)
   })
 
   it('deleteJob re-registers the job and releases the reservation when worktree removal fails', async () => {
@@ -3636,7 +3688,7 @@ describe('ScheduleService run history cleanup', () => {
 
     expect(onJobChange).toHaveBeenCalledWith(job, 7)
     expect(mocks.deleteScheduleJob).not.toHaveBeenCalled()
-    expect(Reflect.get(ScheduleService, 'activeRuns').has(7)).toBe(false)
+    expect(defaultScheduleRunRegistry.isActive(7)).toBe(false)
   })
 
   it('removeWorktrees removes the terminals of each released worktree', async () => {

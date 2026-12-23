@@ -1,7 +1,7 @@
 import { useCallback } from 'react'
 import { runCommand } from '@/api/opencode'
 import type { PromptAgentInput, PromptFileInput, PromptSkillInput } from '@/api/opencode'
-import { useOpenCodeServerId } from '@/contexts/OpenCodeServerContext'
+import { useOpenCodeServerId } from '@/contexts/opencode-server-context'
 import { useSyncSessionSelection } from '@/hooks/useOpenCode'
 import { showToast } from '@/lib/toast'
 import type { CommandInfo, ModelRef } from '@opencode-manager/shared/opencode'
@@ -14,6 +14,7 @@ interface CommandSubmission {
   files?: PromptFileInput[]
   agents?: PromptAgentInput[]
   skills?: PromptSkillInput[]
+  delivery?: 'steer' | 'queue'
 }
 
 interface CommandHandlerProps {
@@ -35,7 +36,7 @@ export function useCommandHandler({
   const syncSelection = useSyncSessionSelection(directory)
   const setSessionStatus = useSessionStatus((state) => state.setStatus)
 
-  const executeCommand = useCallback(async (command: CommandInfo, submission: CommandSubmission = { text: '' }): Promise<boolean> => {
+  const executeCommand = useCallback(async (command: CommandInfo, submission: CommandSubmission = { text: '' }, targetSessionID?: string): Promise<boolean> => {
     if (isBuiltinCommand(command)) {
       try {
         await actions[command.action](submission.text)
@@ -46,23 +47,28 @@ export function useCommandHandler({
       }
     }
 
+    const effectiveSessionID = targetSessionID ?? sessionID
+
     try {
-      await syncSelection({ sessionID, model, agent: currentAgent })
+      await syncSelection({ sessionID: effectiveSessionID, model, agent: currentAgent })
       await runCommand(
         {
-          sessionID,
+          sessionID: effectiveSessionID,
           name: command.name,
           text: submission.text,
-          ...(submission.files ? { files: submission.files } : {}),
-          ...(submission.agents ? { agents: submission.agents } : {}),
-          ...(submission.skills ? { skills: submission.skills } : {}),
+          files: submission.files,
+          agents: submission.agents,
+          skills: submission.skills,
+          delivery: submission.delivery,
         },
         serverId,
       )
       return true
     } catch (error) {
       showToast.error(t('Command failed: {error}', { error: error instanceof Error ? error.message : 'Unknown error' }))
-      setSessionStatus(sessionID, { type: 'idle' })
+      if (submission.delivery === undefined || useSessionStatus.getState().getStatus(effectiveSessionID).type === 'idle') {
+        setSessionStatus(effectiveSessionID, { type: 'idle' })
+      }
       return false
     }
   }, [actions, sessionID, model, syncSelection, currentAgent, setSessionStatus, serverId])

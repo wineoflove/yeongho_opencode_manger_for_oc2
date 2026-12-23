@@ -13,16 +13,16 @@ import { settingsApi } from '@/api/settings'
 import { invalidateConfigCaches } from '@/lib/queryInvalidation'
 import { msg, t, tn } from '@/i18n/translate'
 
-const KIND_NOUN: Record<'agents' | 'commands', string> = {
+const KIND_NOUN = {
   agents: msg('agent'),
   commands: msg('command'),
-}
+} satisfies Record<'agents' | 'commands', string>
 
 const DIRECTORY_INPUT_PROPS = {
   webkitdirectory: '',
   directory: '',
   mozdirectory: '',
-} as React.InputHTMLAttributes<HTMLInputElement>
+}
 
 function isMarkdownFile(file: File): boolean {
   return (file.webkitRelativePath || file.name).toLowerCase().endsWith('.md')

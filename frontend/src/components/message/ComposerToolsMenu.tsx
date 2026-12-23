@@ -1,95 +1,192 @@
-import { useState } from 'react'
-import { Paperclip, Plus, Shield, ShieldCheck, Target } from 'lucide-react'
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
-import { getIconToggleButtonClassName } from '@/components/ui/icon-toggle-button'
-import { isLocalOpenCodeServer, useOpenCodeServerId } from '@/contexts/OpenCodeServerContext'
+import { useRef, useState, type ChangeEvent } from 'react'
+import { Box, Camera, ClipboardPaste, Cpu, FileText, Image as ImageIcon, Plus, Shield, ShieldCheck, Target } from 'lucide-react'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { isLocalOpenCodeServer, useOpenCodeServerId } from '@/contexts/opencode-server-context'
 import { usePermissionModeToggle } from '@/hooks/usePermissionModeToggle'
 import { useSandboxToggle } from '@/hooks/useSandboxToggle'
-import { shouldShowSandboxResources } from '@/lib/sandboxResources'
-import { cn } from '@/lib/utils'
-import { SandboxMenuItems } from './SandboxMenuItems'
-import { ToolMenuItemContent } from './ToolMenuItemContent'
+import { formatSandboxResources, shouldShowSandboxResources } from '@/lib/sandboxResources'
+import { showToast } from '@/lib/toast'
 import { SessionSandboxResourcesDialog } from './SessionSandboxResourcesDialog'
+import { handleMenuKeyDown } from './sessionMenuItems'
 import { t } from '@/i18n/translate'
 
 interface ComposerToolsMenuProps {
   sessionID: string
-  directory: string
+  directory?: string
+  hasSession: boolean
   goalArmed: boolean
   goalDisabled: boolean
   goalLabel: string
+  showGoal: boolean
   onToggleGoal: () => void
-  onAttachFile: () => void
+  onFiles: (files: File[]) => void
+  onOpenChange?: (open: boolean) => void
 }
 
-/**
- * Renders the mobile composer tools trigger: a dropdown for permission mode,
- * sandboxing, goal mode, and file attachment.
- *
- * @param props Session context, goal state, and the attach handler.
- */
+const menuItemClassName = 'flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left text-sm text-foreground hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed'
+
 export function ComposerToolsMenu({
   sessionID,
   directory,
+  hasSession,
   goalArmed,
   goalDisabled,
   goalLabel,
+  showGoal,
   onToggleGoal,
-  onAttachFile,
+  onFiles,
+  onOpenChange,
 }: ComposerToolsMenuProps) {
   const isLocalServer = isLocalOpenCodeServer(useOpenCodeServerId())
-  const permission = usePermissionModeToggle(sessionID, directory)
-  const sandbox = useSandboxToggle(sessionID, { enabled: isLocalServer })
+  const permission = usePermissionModeToggle(sessionID, directory ?? '', { enabled: hasSession && directory !== undefined })
+  const sandbox = useSandboxToggle(sessionID, { enabled: hasSession && isLocalServer })
   const [resourcesOpen, setResourcesOpen] = useState(false)
+  const [open, setOpen] = useState(false)
+  const cameraRef = useRef<HTMLInputElement>(null)
+  const photosRef = useRef<HTMLInputElement>(null)
+  const filesRef = useRef<HTMLInputElement>(null)
+  const canPasteImage = Boolean(navigator.clipboard?.read)
+
+  const setMenuOpen = (next: boolean) => {
+    setOpen(next)
+    onOpenChange?.(next)
+  }
+
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.currentTarget.files ?? [])
+    event.currentTarget.value = ''
+    setMenuOpen(false)
+    if (files.length > 0) onFiles(files)
+  }
+
+  const handlePasteImage = async () => {
+    if (!navigator.clipboard?.read) return
+    setMenuOpen(false)
+    try {
+      const clipboardItems = await navigator.clipboard.read()
+      const files: File[] = []
+      for (const item of clipboardItems) {
+        for (const type of item.types) {
+          if (!type.startsWith('image/')) continue
+          const blob = await item.getType(type)
+          files.push(new File([blob], `pasted-${Date.now()}.${type.split('/')[1]}`, { type }))
+        }
+      }
+      if (files.length === 0) {
+        showToast.info(t('No image on the clipboard'))
+        return
+      }
+      onFiles(files)
+    } catch {
+      showToast.error(t('Could not read the clipboard'))
+    }
+  }
 
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
+      <Popover open={open} onOpenChange={setMenuOpen}>
+        <PopoverTrigger asChild>
           <button
             type="button"
-            aria-label={t('Composer options')}
-            title={t('Composer options')}
-            className={cn(getIconToggleButtonClassName(permission.isAuto || sandbox.isSandboxed || goalArmed), 'flex items-center justify-center size-11 p-0')}
+            aria-label={t('Attach image or PDF')}
+            title={t('Attach image or PDF')}
+            onMouseDown={(event) => event.preventDefault()}
+            className="flex size-11 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-foreground active:bg-accent"
           >
-            <Plus className="w-5 h-5" />
+            <Plus className="h-5 w-5" />
           </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent side="top" align="end" collisionPadding={8} className="w-64">
-          <DropdownMenuCheckboxItem
-            checked={permission.isAuto}
-            disabled={permission.disabled}
-            onCheckedChange={permission.toggle}
-          >
-            <ToolMenuItemContent
-              icon={permission.isAuto ? <ShieldCheck className="h-4 w-4" /> : <Shield className="h-4 w-4" />}
-              title={t('Accept all permissions')}
-              detail={permission.disabled ? permission.label : undefined}
-            />
-          </DropdownMenuCheckboxItem>
-          {isLocalServer && (
-            <SandboxMenuItems sandbox={sandbox} onOpenResources={() => setResourcesOpen(true)} />
-          )}
-          <DropdownMenuCheckboxItem checked={goalArmed} disabled={goalDisabled} onCheckedChange={onToggleGoal}>
-            <ToolMenuItemContent
-              icon={<Target className="h-4 w-4" />}
-              title={t('Goal mode')}
-              detail={goalDisabled ? goalLabel : undefined}
-            />
-          </DropdownMenuCheckboxItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={onAttachFile} className="pl-8">
-            <ToolMenuItemContent icon={<Paperclip className="h-4 w-4" />} title={t('Attach image or PDF')} />
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+        </PopoverTrigger>
+        <PopoverContent
+          side="top"
+          align="start"
+          collisionPadding={8}
+          className="w-56 p-1"
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => event.preventDefault()}
+        >
+          <div role="menu" aria-label={t('Composer options')} onKeyDown={handleMenuKeyDown}>
+            <button type="button" role="menuitem" onMouseDown={(event) => event.preventDefault()} onClick={() => cameraRef.current?.click()} className={menuItemClassName}>
+              <Camera className="h-4 w-4" />
+              {t('Camera')}
+            </button>
+            <button type="button" role="menuitem" onMouseDown={(event) => event.preventDefault()} onClick={() => photosRef.current?.click()} className={menuItemClassName}>
+              <ImageIcon className="h-4 w-4" />
+              {t('Photos')}
+            </button>
+            <button type="button" role="menuitem" onMouseDown={(event) => event.preventDefault()} onClick={() => filesRef.current?.click()} className={menuItemClassName}>
+              <FileText className="h-4 w-4" />
+              {t('Files')}
+            </button>
+            {canPasteImage && (
+              <button type="button" role="menuitem" onMouseDown={(event) => event.preventDefault()} onClick={() => void handlePasteImage()} className={menuItemClassName}>
+                <ClipboardPaste className="h-4 w-4" />
+                {t('Paste image')}
+              </button>
+            )}
+            {hasSession && directory !== undefined && (
+              <button type="button" role="menuitemcheckbox" aria-checked={permission.isAuto} disabled={permission.disabled} onClick={permission.toggle} className={menuItemClassName}>
+                {permission.isAuto ? <ShieldCheck className="h-4 w-4 shrink-0" /> : <Shield className="h-4 w-4 shrink-0" />}
+                <span className="flex min-w-0 flex-col">
+                  <span>{t('Accept all permissions')}</span>
+                  {permission.disabled ? <span className="text-xs text-muted-foreground">{permission.label}</span> : null}
+                </span>
+              </button>
+            )}
+            {hasSession && isLocalServer && sandbox.available && (
+              <button type="button" role="menuitemcheckbox" aria-checked={sandbox.isSandboxed} disabled={sandbox.disabled} onClick={sandbox.toggle} className={menuItemClassName}>
+                <Box className="h-4 w-4 shrink-0" />
+                <span className="flex min-w-0 flex-col">
+                  <span>{t('Sandbox commands')}</span>
+                  {sandbox.disabled ? <span className="text-xs text-muted-foreground">{sandbox.label}</span> : null}
+                </span>
+              </button>
+            )}
+            {hasSession && isLocalServer && shouldShowSandboxResources(sandbox) && (
+              <button
+                type="button"
+                role="menuitem"
+                aria-haspopup="dialog"
+                onClick={() => {
+                  setMenuOpen(false)
+                  setTimeout(() => setResourcesOpen(true), 0)
+                }}
+                className={menuItemClassName}
+              >
+                <Cpu className="h-4 w-4 shrink-0" />
+                <span className="flex min-w-0 flex-col">
+                  <span>{t('Sandbox resources…')}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {formatSandboxResources(sandbox.effectiveResources!)}{sandbox.resources ? ` · ${t('custom')}` : ''}
+                  </span>
+                </span>
+              </button>
+            )}
+            {showGoal && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={goalArmed}
+                disabled={goalDisabled}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  onToggleGoal()
+                  setMenuOpen(false)
+                }}
+                className={menuItemClassName}
+              >
+                <Target className="h-4 w-4 shrink-0" />
+                <span className="flex min-w-0 flex-col">
+                  <span>{t('Goal mode')}</span>
+                  {goalDisabled ? <span className="text-xs text-muted-foreground">{goalLabel}</span> : null}
+                </span>
+              </button>
+            )}
+          </div>
+          <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={handleFileChange} />
+          <input ref={photosRef} type="file" accept="image/*" multiple className="hidden" onChange={handleFileChange} />
+          <input ref={filesRef} type="file" multiple className="hidden" onChange={handleFileChange} />
+        </PopoverContent>
+      </Popover>
       {shouldShowSandboxResources(sandbox) ? (
         <SessionSandboxResourcesDialog
           sessionID={sessionID}

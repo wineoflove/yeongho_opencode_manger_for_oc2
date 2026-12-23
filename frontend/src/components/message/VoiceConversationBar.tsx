@@ -1,4 +1,4 @@
-import { Pause, Pencil, Play, X } from 'lucide-react'
+import { Pause, Pencil, Play, Volume2, VolumeX, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { VoiceConversationOrb } from '@/components/message/VoiceConversationOrb'
 import { Button } from '@/components/ui/button'
@@ -8,9 +8,16 @@ import type { VoiceConversationController } from '@/hooks/useVoiceConversation'
 import { cn } from '@/lib/utils'
 import { t } from '@/i18n/translate'
 
+const BAR_ICON_BUTTON_SIZE_CLASS = 'flex size-11 shrink-0 items-center justify-center p-0'
+
 const BAR_ICON_BUTTON_CLASS = cn(
   getIconToggleButtonClassName(false),
-  'flex size-11 shrink-0 items-center justify-center p-0',
+  BAR_ICON_BUTTON_SIZE_CLASS,
+)
+
+const BAR_ICON_BUTTON_ACTIVE_CLASS = cn(
+  getIconToggleButtonClassName(true),
+  BAR_ICON_BUTTON_SIZE_CLASS,
 )
 
 const RESERVED_LINE_CLASS = 'h-4 w-full truncate text-center leading-4'
@@ -18,18 +25,20 @@ const RESERVED_LINE_CLASS = 'h-4 w-full truncate text-center leading-4'
 interface BarIconButtonProps {
   label: string
   onClick: () => void
+  pressed?: boolean
   children: ReactNode
 }
 
-function BarIconButton({ label, onClick, children }: BarIconButtonProps) {
+function BarIconButton({ label, onClick, pressed, children }: BarIconButtonProps) {
   return (
     <button
       type="button"
       aria-label={label}
+      aria-pressed={pressed}
       title={label}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onClick}
-      className={BAR_ICON_BUTTON_CLASS}
+      className={pressed ? BAR_ICON_BUTTON_ACTIVE_CLASS : BAR_ICON_BUTTON_CLASS}
     >
       {children}
     </button>
@@ -37,24 +46,11 @@ function BarIconButton({ label, onClick, children }: BarIconButtonProps) {
 }
 
 export interface VoiceConversationBarProps {
-  /** Conversation state and its controls. */
   controller: VoiceConversationController
-  /** Whether the session waits for the user to approve a tool or a form. */
   hasPendingApproval: boolean
-  /** Opens the pending permission dialog. */
   onViewApproval: () => void
 }
 
-/**
- * Shows a hands-free voice conversation under the session composer on a fixed
- * block: the short status sits on the left of the first line with the latest
- * dictated words on the right, the orb keeps the centre of the control row, and
- * the exit or edit control, the stop control and the pause, resume or approval
- * control fill the two slots beside it. The hint and the notice each keep a
- * reserved line under the orb, so the bar never changes height while the
- * conversation talks, works, waits or reports a problem. Status changes are
- * announced to assistive technology.
- */
 export function VoiceConversationBar({
   controller,
   hasPendingApproval,
@@ -69,6 +65,8 @@ export function VoiceConversationBar({
     canEditInTextBox,
     canStopAgent,
     hasHeldReading,
+    readRepliesAloud,
+    canReadRepliesAloud,
     notice,
   } = controller
 
@@ -113,7 +111,16 @@ export function VoiceConversationBar({
         <div className="flex justify-center">
           <VoiceConversationOrb phase={phase} label={orbLabel} onPress={controller.tapOrb} />
         </div>
-        <div className="flex justify-end">
+        <div className="flex items-center justify-end gap-1">
+          {canReadRepliesAloud ? (
+            <BarIconButton
+              label={t('Read replies aloud')}
+              onClick={controller.toggleReadRepliesAloud}
+              pressed={readRepliesAloud}
+            >
+              {readRepliesAloud ? <Volume2 className="size-5" /> : <VolumeX className="size-5" />}
+            </BarIconButton>
+          ) : null}
           {hasPendingApproval ? (
             <Button
               type="button"
@@ -138,7 +145,7 @@ export function VoiceConversationBar({
         </div>
       </div>
       <div className="flex flex-col items-center">
-        <p className={cn(RESERVED_LINE_CLASS, 'text-[11px] text-muted-foreground')}>{notice ?? ''}</p>
+        <p className={cn(RESERVED_LINE_CLASS, 'text-2xs text-muted-foreground')}>{notice ?? ''}</p>
         <p className={cn(RESERVED_LINE_CLASS, 'text-xs text-muted-foreground')}>{hint}</p>
       </div>
     </div>

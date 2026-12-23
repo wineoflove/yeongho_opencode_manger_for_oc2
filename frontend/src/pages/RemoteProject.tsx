@@ -1,6 +1,6 @@
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { FolderGit2, GitBranch, Loader2, Plus, Server } from 'lucide-react'
-import { remoteProjectName } from '@/api/opencode'
+import { findRemoteProjectForDirectory, isRemoteProjectRoot, remoteProjectName } from '@/api/opencode'
 import { useCreateSession } from '@/hooks/useOpenCode'
 import { useRemoteProjects } from '@/hooks/useRemoteProjects'
 import { useVcsInfo } from '@/hooks/useVcsInfo'
@@ -27,6 +27,8 @@ import { RemoteSourceControlPanel } from '@/components/source-control/RemoteSour
 import { TerminalPanel } from '@/components/terminal/TerminalPanel'
 import { ToolSidePanel } from '@/components/navigation/ToolSidePanel'
 import { t } from '@/i18n/translate'
+import { DrawerTriggerButton } from '@/components/navigation/DrawerTriggerButton'
+import { FileBrowserSheet } from '@/components/file-browser/FileBrowserSheet'
 
 function RemoteProjectContent({ serverId, directory }: { serverId: string; directory?: string }) {
   const navigate = useNavigate()
@@ -37,6 +39,7 @@ function RemoteProjectContent({ serverId, directory }: { serverId: string; direc
     refetch: refetchServers,
   } = useOpenCodeServers()
   const { openTab } = useSettingsDialog()
+  const [fileBrowserOpen, setFileBrowserOpen] = useDialogParam('files')
   const [mcpDialogOpen, setMcpDialogOpen] = useDialogParam('mcp')
   const [skillsDialogOpen, setSkillsDialogOpen] = useDialogParam('skills')
   const [sourceControlOpen, setSourceControlOpen] = useDialogParam('sourceControl')
@@ -51,13 +54,16 @@ function RemoteProjectContent({ serverId, directory }: { serverId: string; direc
   const isReady = server?.enabled === true && Boolean(directory)
   const createSession = useCreateSession(directory)
 
-  const { projects } = useRemoteProjects(serverId)
+  const { projects, isFetchingInitial: projectsLoading } = useRemoteProjects(serverId)
 
   const vcsQuery = useVcsInfo(directory, serverId, { enabled: isReady })
 
   useSSE(directory)
 
-  const project = projects.find((entry) => entry.canonical === directory)
+  const project = directory ? findRemoteProjectForDirectory(projects, directory) : undefined
+  const projectScope = project && directory && isRemoteProjectRoot(project, directory)
+    ? { id: project.id }
+    : undefined
   const branch = vcsQuery.data?.branch.current ?? vcsQuery.data?.branch.default
   const title = project
     ? remoteProjectName(project)
@@ -75,7 +81,7 @@ function RemoteProjectContent({ serverId, directory }: { serverId: string; direc
 
   return (
     <div className="flex h-full max-h-full min-w-0">
-      <div className="flex h-full max-h-full min-w-0 flex-1 flex-col overflow-hidden bg-gradient-to-br from-background via-background to-background pb-[calc(env(safe-area-inset-bottom)+56px)] sm:pb-0">
+      <div className="flex h-full max-h-full min-w-0 flex-1 flex-col overflow-hidden bg-gradient-to-br from-background via-background to-background pb-safe sm:pb-0">
         <Header className="@container">
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
             <Header.BackButton to="/" />
@@ -92,6 +98,7 @@ function RemoteProjectContent({ serverId, directory }: { serverId: string; direc
             ) : null}
           </div>
           <Header.Actions className="shrink-0 gap-1 pl-2 sm:gap-2">
+            <DrawerTriggerButton className="md:hidden" />
             {directory ? (
               <>
                 <RemoteSchedulesButton serverId={serverId} directory={directory} />
@@ -116,7 +123,7 @@ function RemoteProjectContent({ serverId, directory }: { serverId: string; direc
         </Header>
 
         <div className="flex min-h-0 flex-1 flex-col">
-          {serversLoading && directory ? (
+          {(serversLoading || (isReady && projectsLoading)) && directory ? (
             <div
               role="status"
               aria-label={t('Loading project')}
@@ -163,6 +170,7 @@ function RemoteProjectContent({ serverId, directory }: { serverId: string; direc
               key={directory}
               directory={directory}
               createDirectory={directory}
+              project={projectScope}
               onSelectSession={(sessionId) => navigate(getServerSessionPath(serverId, sessionId))}
             />
           ) : null}
@@ -182,6 +190,13 @@ function RemoteProjectContent({ serverId, directory }: { serverId: string; direc
 
       {directory ? (
         <>
+          <FileBrowserSheet
+            isOpen={!docked && fileBrowserOpen}
+            onClose={() => setFileBrowserOpen(false)}
+            basePath={directory}
+            repoName={title}
+            serverId={serverId}
+          />
           <RepoMcpDialog
             open={!docked && mcpDialogOpen}
             onOpenChange={setMcpDialogOpen}

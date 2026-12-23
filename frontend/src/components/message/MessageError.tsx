@@ -7,15 +7,15 @@ interface MessageErrorProps {
   error: SessionStructuredError
 }
 
-const ERROR_LABELS: Record<string, string> = {
-  'provider.auth': msg('Provider authentication failed'),
-  'provider.rate-limit': msg('Provider rate limit reached'),
-  'provider.quota': msg('Provider quota exceeded'),
-  'provider.timeout': msg('Provider request timed out'),
-  'permission.rejected': msg('Permission denied'),
-  'tool.execution': msg('Tool execution failed'),
-  aborted: msg('Stopped'),
-}
+const ERROR_LABELS = new Map<string, string>([
+  ['provider.auth', msg('Provider authentication failed')],
+  ['provider.rate-limit', msg('Provider rate limit reached')],
+  ['provider.quota', msg('Provider quota exceeded')],
+  ['provider.timeout', msg('Provider request timed out')],
+  ['permission.rejected', msg('Permission denied')],
+  ['tool.execution', msg('Tool execution failed')],
+  ['aborted', msg('Stopped')],
+])
 
 function getErrorIcon(errorType: string) {
   switch (errorType) {
@@ -33,7 +33,7 @@ function getErrorIcon(errorType: string) {
 
 export const MessageError = memo(function MessageError({ error }: MessageErrorProps) {
   const Icon = getErrorIcon(error.type)
-  const label = t(ERROR_LABELS[error.type] ?? 'Error')
+  const label = t(ERROR_LABELS.get(error.type) ?? 'Error')
   const isAborted = error.type === 'aborted'
   const tone = isAborted
     ? 'text-muted-foreground'

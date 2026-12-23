@@ -8,7 +8,6 @@ try {
   const { config } = await import('dotenv')
   config({ path: path.resolve(process.cwd(), '.env') })
 } catch {
-  // dotenv not available (e.g., in production Docker), env vars already set
 }
 
 const getEnvString = (key: string, defaultValue: string): string => {
@@ -141,6 +140,7 @@ export const ENV = {
     PASSKEY_RP_ID: getEnvString('PASSKEY_RP_ID', 'localhost'),
     PASSKEY_RP_NAME: getEnvString('PASSKEY_RP_NAME', 'OpenCode Manager'),
     PASSKEY_ORIGIN: getEnvString('PASSKEY_ORIGIN', 'http://localhost:5003'),
+    RATE_LIMIT_MAX: getEnvNumber('AUTH_RATE_LIMIT_MAX', 100),
   },
 
 } as const
@@ -173,13 +173,14 @@ export const getManagerScriptsPath = () => path.resolve(process.env.OCM_SCRIPTS_
 export const getLearningsEntriesPath = () =>
   path.resolve(process.env.OCM_LEARNINGS_ENTRIES_PATH ?? path.join(ENV.WORKSPACE.BASE_PATH, '.opencode', 'learnings', 'entries'))
 
-export const getTrustedOrigins = (): string[] =>
-  ENV.AUTH.TRUSTED_ORIGINS
+export const parseTrustedOrigins = (configured: string): string[] =>
+  configured
     .split(',')
     .map((origin) => origin.trim())
     .filter((origin) => origin.length > 0)
 
-/** Reports whether a request Origin is one of the configured trusted origins. */
+export const getTrustedOrigins = (): string[] => parseTrustedOrigins(ENV.AUTH.TRUSTED_ORIGINS)
+
 export const isTrustedOrigin = (
   origin: string | undefined,
   options: { requireOrigin?: boolean } = {},

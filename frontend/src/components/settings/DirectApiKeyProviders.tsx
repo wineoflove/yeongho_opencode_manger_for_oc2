@@ -8,25 +8,26 @@ import { Input } from '@/components/ui/input'
 import { t, tn } from '@/i18n/translate'
 import { ProviderAccounts } from './ProviderAccounts'
 import { ProviderRateLimits } from './ProviderRateLimits'
+import type { DirectProviderCatalog } from './DirectProviderSettings'
 
 interface DirectApiKeyProvidersProps {
   readonly connected: readonly Provider[]
   readonly available: readonly Provider[]
-  readonly authenticationId: (providerId: string) => string
+  readonly catalog: DirectProviderCatalog
   readonly removing: boolean
   readonly onAddApiKey: (provider: Provider) => void
   readonly onRemoveAll: (provider: Provider) => void
 }
 
-/** API-key providers: the connected ones with their accounts, and a searchable list of the others. */
 export function DirectApiKeyProviders({
   connected,
   available,
-  authenticationId,
+  catalog,
   removing,
   onAddApiKey,
   onRemoveAll,
 }: DirectApiKeyProvidersProps) {
+  const { authenticationId, supportsMethod, hasKeyCredentials, quotaProviderIds } = catalog
   const [connectedExpanded, setConnectedExpanded] = useState(false)
   const [availableExpanded, setAvailableExpanded] = useState(true)
   const [availableSearch, setAvailableSearch] = useState('')
@@ -92,17 +93,21 @@ export function DirectApiKeyProviders({
                             <Check className="h-3 w-3 mr-1" />
                             {t('Connected')}
                           </Badge>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => onAddApiKey(provider)}
-                            aria-label={t('Add another API key for {provider}', {
-                              provider: provider.name || provider.id,
-                            })}
-                            className="h-8 w-8 p-0"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                          </Button>
+                          {supportsMethod(provider.id, 'key') && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => onAddApiKey(provider)}
+                              aria-label={
+                                hasKeyCredentials(provider.id)
+                                  ? t('Add another API key for {provider}', { provider: provider.name || provider.id })
+                                  : t('Add API key')
+                              }
+                              className="h-8 w-8 p-0"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
                           <Button
                             size="sm"
                             variant="ghost"
@@ -119,8 +124,13 @@ export function DirectApiKeyProviders({
                       </div>
                     </CardHeader>
                     <CardContent className="px-3 pb-3 pt-0">
-                      <ProviderAccounts integrationId={authenticationId(provider.id)} providerId={provider.id} />
-                      <ProviderRateLimits providerId={provider.id} />
+                      <ProviderAccounts
+                        integrationId={authenticationId(provider.id)}
+                        providerId={quotaProviderIds(provider.id)[0] ?? provider.id}
+                      />
+                      {quotaProviderIds(provider.id).map((providerId) => (
+                        <ProviderRateLimits key={providerId} providerId={providerId} />
+                      ))}
                     </CardContent>
                   </Card>
                 )

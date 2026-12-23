@@ -1,6 +1,7 @@
-import { memo, useCallback, useMemo, useState } from "react";
-import { Pencil, Loader2, User as UserIcon, Zap } from "lucide-react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { Pencil, Loader2, Zap } from "lucide-react";
 import { usePendingInboxActions } from "@/hooks/usePendingInbox";
+import { z } from 'zod'
 import {
   assistantText,
   formatOpenCodeModelRef,
@@ -16,38 +17,42 @@ import type {
   SessionMessageCompaction,
   SessionMessageInfo,
   SessionMessageShell,
-} from "@opencode-manager/shared/opencode";
-import { MessagePart } from "./MessagePart";
+} from '@opencode-manager/shared/opencode'
 import { TextPart } from "./TextPart";
-import { MessageError } from "./MessageError";
-import { RetryPart } from "./RetryPart";
-import { StepFileChanges } from "./StepFileChanges";
-import { UserMessageActionButtons } from "./UserMessageActionButtons";
-import {
-  EditableUserMessage,
-  ClickableUserMessage,
-} from "./EditableUserMessage";
-import { useSettings } from "@/hooks/useSettings";
-import { CopyButton } from "@/components/ui/copy-button";
-import { InlineImage } from "@/components/ui/inline-image";
-import { TTSButton } from "@/components/ui/tts-button";
-import {
-  backgroundShellID,
-  collectBackgroundParts,
-  type ShellNoticeOutcome,
-} from "@/lib/backgroundWork";
-import { readShowArtifactCall } from "@/lib/artifactTool";
-import {
-  groupExplorationParts,
-  type AssistantContentItem,
-} from "@/lib/explorationGroups";
-import type { WalkthroughSource } from "@opencode-manager/shared/schemas";
-import { ExplorationGroup } from "./ExplorationGroup";
-import { ShellPreview, ToolDetails, useToolDetailsState } from "./ToolDetails";
-import { cn, formatDuration } from "@/lib/utils";
-import { getAgentStyleVars } from "@/lib/agent-colors";
 import { t, msg } from "@/i18n/translate";
 import { intlLocale } from "@/i18n/format";
+import { MessagePart } from './MessagePart'
+import { MessageError } from './MessageError'
+import { RetryPart } from './RetryPart'
+import { StepFileChanges } from './StepFileChanges'
+import { UserMessageActionButtons } from './UserMessageActionButtons'
+import { EditableUserMessage, ClickableUserMessage } from './EditableUserMessage'
+import { useSettings } from '@/hooks/useSettings'
+import { CopyButton } from '@/components/ui/copy-button'
+import { readJsonArray, readJsonString } from '@/components/jsonValue'
+import { InlineImage } from '@/components/ui/inline-image'
+import { TTSButton } from '@/components/ui/tts-button'
+import { backgroundShellID, collectBackgroundParts, type ShellNoticeOutcome } from '@/lib/backgroundWork'
+import { readShowArtifactCall } from '@/lib/artifactTool'
+import { DEFAULT_TRANSCRIPT_VERBOSITY } from '@opencode-manager/shared/schemas'
+import type { WalkthroughSource } from '@opencode-manager/shared/schemas'
+import {
+  activityFailureCount,
+  activityLabel,
+  buildTranscriptLayouts,
+  explorationFailureCount,
+  explorationLabel,
+  isExplorationComplete,
+  isStandaloneSubAgentMessage,
+  isSubagentTool,
+  type AssistantLayout,
+  type TranscriptLayoutOptions,
+} from '@/lib/explorationGroups'
+import { TranscriptGroup } from './TranscriptGroup'
+import { hasToolRenderableImages } from './ToolContentFiles'
+import { ShellPreview, ToolDetails, useToolDetailsState } from './ToolDetails'
+import { cn, formatDuration } from '@/lib/utils'
+import { getAgentStyleVars } from '@/lib/agent-colors'
 
 function getMessageText(message: SessionMessageInfo): string {
   switch (message.type) {
@@ -64,12 +69,6 @@ function getMessageText(message: SessionMessageInfo): string {
     default:
       return "";
   }
-}
-
-function isSubagentTool(
-  part: SessionMessageAssistant["content"][number],
-): part is SessionMessageAssistantTool {
-  return part.type === "tool" && part.name === "subagent";
 }
 
 function isArtifactTool(
@@ -90,21 +89,17 @@ function hasRenderableContent(
       if (!simpleChatMode && (message.snapshot?.files?.length ?? 0) > 0)
         return true;
       return message.content.some((part) => {
-        if (part.type === "text") return part.text.trim().length > 0;
-        if (part.type === "reasoning")
-          return (
-            !simpleChatMode && showReasoning && part.text.trim().length > 0
-          );
-        if (part.type === "tool")
-          return (
-            !simpleChatMode || isSubagentTool(part) || isArtifactTool(part)
-          );
-        return false;
-      });
-    case "synthetic":
-    case "system": {
-      const notice = sessionNoticeContent(message);
-      return notice.completion !== undefined || notice.text.trim().length > 0;
+        if (part.type === 'text') return part.text.trim().length > 0
+        if (part.type === 'reasoning') return !simpleChatMode && showReasoning && part.text.trim().length > 0
+        if (part.type === 'tool') {
+          return !simpleChatMode || isSubagentTool(part) || isArtifactTool(part) || hasToolRenderableImages(part)
+        }
+        return false
+      })
+    case 'synthetic':
+    case 'system': {
+      const notice = sessionNoticeContent(message)
+      return notice.completion !== undefined || notice.text.trim().length > 0
     }
     case "shell":
     case "skill":
@@ -118,15 +113,7 @@ function hasRenderableContent(
   }
 }
 
-function isStandaloneSubAgentMessage(message: SessionMessageInfo): boolean {
-  if (message.type !== "assistant") return false;
-  if (message.error !== undefined || message.retry !== undefined) return false;
-  return message.content.length > 0 && message.content.every(isSubagentTool);
-}
-
-function findLastUserMessageId(
-  messages: SessionMessageInfo[],
-): string | undefined {
+function findLastUserMessageId(messages: SessionMessageInfo[]): string | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message?.type === "user") return message.id;
@@ -216,6 +203,8 @@ type SessionNoticeMessage = Extract<
   { type: "synthetic" | "system" }
 >;
 
+const shellNoticeOutcomeSchema = z.enum(['completed', 'failed'])
+
 interface SessionNoticeContent {
   text: string;
   completion?: {
@@ -225,20 +214,15 @@ interface SessionNoticeContent {
   };
 }
 
-function noticeMetadataString(
-  message: SessionNoticeMessage,
-  key: string,
-): string | undefined {
-  const value = message.metadata?.[key];
-  return typeof value === "string" ? value : undefined;
+function noticeMetadataString(message: SessionNoticeMessage, key: string): string | undefined {
+  return readJsonString(message.metadata?.[key])
 }
 
-/** OpenCode's instruction-update notice, localized and naming the instruction sources it recorded. */
 function instructionsNotice(message: SessionNoticeMessage): string {
-  const recorded = message.metadata?.instructionSources;
-  const sources = Array.isArray(recorded)
-    ? recorded.filter((value): value is string => typeof value === "string")
-    : [];
+  const sources = (readJsonArray(message.metadata?.instructionSources) ?? []).flatMap((value) => {
+    const source = readJsonString(value)
+    return source === undefined ? [] : [source]
+  })
   return sources.length > 0
     ? t("Instructions updated: {sources}", { sources: sources.join(", ") })
     : t("Instructions updated");
@@ -450,7 +434,7 @@ function QueuedPromptRow({ item, sessionID }: { item: SessionInboxUser; sessionI
           </span>
           <span
             className={cn(
-              "font-mono text-[11px] font-semibold tracking-wider",
+              "font-mono text-2xs font-semibold tracking-wider",
               isQueued ? "text-warning" : "text-info",
             )}
           >
@@ -498,30 +482,34 @@ function QueuedPromptRow({ item, sessionID }: { item: SessionInboxUser; sessionI
   );
 }
 
+function explorationStatus(parts: SessionMessageAssistantTool[]): 'running' | 'completed' | 'failed' {
+  if (!isExplorationComplete(parts)) return 'running'
+  return explorationFailureCount(parts) > 0 ? 'failed' : 'completed'
+}
+
 interface MessageRowProps {
-  message: SessionMessageInfo;
-  nextAssistantMessageId: string | undefined;
-  isLastUserMessage: boolean;
-  isSessionBusy: boolean;
-  onUndoMessage?: (restoredPrompt: string) => void;
-  editingUserMessageId: string | null;
-  handleStartEditUserMessage: (
-    userMessageId: string,
-    assistantMessageId: string,
-  ) => void;
-  handleCancelEdit: () => void;
-  sessionID: string;
-  directory?: string;
-  repoFullPath?: string;
-  repoLocalPath?: string;
-  onFileClick?: (filePath: string, lineNumber?: number) => void;
-  onChildSessionClick?: (sessionId: string) => void;
-  onOpenWalkthrough?: (source?: WalkthroughSource) => void;
-  model?: string;
-  simpleChatMode: boolean;
-  showReasoning: boolean;
-  groupToolCalls: boolean;
-  shellOutcomes: ReadonlyMap<string, ShellNoticeOutcome>;
+  message: SessionMessageInfo
+  nextAssistantMessageId: string | undefined
+  isLastUserMessage: boolean
+  isSessionBusy: boolean
+  onUndoMessage?: (restoredPrompt: string) => void
+  editingUserMessageId: string | null
+  handleStartEditUserMessage: (userMessageId: string, assistantMessageId: string) => void
+  handleCancelEdit: () => void
+  sessionID: string
+  directory?: string
+  repoFullPath?: string
+  repoLocalPath?: string
+  onFileClick?: (filePath: string, lineNumber?: number) => void
+  onChildSessionClick?: (sessionId: string) => void
+  onOpenWalkthrough?: (source?: WalkthroughSource) => void
+  model?: string
+  simpleChatMode: boolean
+  showReasoning: boolean
+  layout: AssistantLayout | undefined
+  explorationExpanded: boolean
+  shellOutcomes: ReadonlyMap<string, ShellNoticeOutcome>
+  readOnly: boolean
 }
 
 const MessageRow = memo(function MessageRow({
@@ -543,20 +531,18 @@ const MessageRow = memo(function MessageRow({
   model,
   simpleChatMode,
   showReasoning,
-  groupToolCalls,
+  layout,
+  explorationExpanded,
   shellOutcomes,
+  readOnly,
 }: MessageRowProps) {
-  const messageTextContent = getMessageText(message);
-  const shellOutcomeFor = (part: SessionMessageAssistant["content"][number]) =>
-    part.type === "tool"
-      ? shellOutcomes.get(backgroundShellID(part) ?? "")
-      : undefined;
-  const streaming =
-    message.type === "assistant" && message.time.completed === undefined;
-  const isEditingThisMessage = editingUserMessageId === message.id;
-  const canEditUserMessage = isLastUserMessage && !isSessionBusy;
-  const canUndoUserMessage =
-    isLastUserMessage && !isSessionBusy && onUndoMessage;
+  const messageTextContent = getMessageText(message)
+  const shellOutcomeFor = (part: SessionMessageAssistant['content'][number]) =>
+    part.type === 'tool' ? shellOutcomes.get(backgroundShellID(part) ?? '') : undefined
+  const streaming = message.type === 'assistant' && message.time.completed === undefined
+  const isEditingThisMessage = editingUserMessageId === message.id
+  const canEditUserMessage = !readOnly && isLastUserMessage && !isSessionBusy
+  const canUndoUserMessage = !readOnly && isLastUserMessage && !isSessionBusy && onUndoMessage
 
   if (message.type === "user") {
     if (!hasRenderableContent(message, simpleChatMode, showReasoning))
@@ -566,66 +552,11 @@ const MessageRow = memo(function MessageRow({
       <div className="group py-2" data-message-id={message.id}>
         <div
           className={cn(
-            "overflow-hidden rounded-lg border",
-            isEditingThisMessage
-              ? "border-info/60 bg-info/10"
-              : "border-warning/60 bg-warning/10",
+            "border-l-[3px] bg-muted px-4 py-3",
+            isEditingThisMessage ? "border-info" : "border-primary",
           )}
         >
-          <div
-            className={cn(
-              "flex min-h-8 items-center gap-2 px-3 py-1 text-xs font-semibold text-foreground",
-              isEditingThisMessage ? "bg-info/25" : "bg-warning/25",
-            )}
-          >
-            <span
-              aria-hidden="true"
-              className={cn(
-                "grid h-[18px] w-[18px] place-items-center rounded-full text-background",
-                isEditingThisMessage ? "bg-info" : "bg-warning",
-              )}
-            >
-              <UserIcon className="h-3 w-3" />
-            </span>
-            <span>{t("User")}</span>
-            <span className="ml-auto flex items-center gap-2 font-normal text-muted-foreground">
-              {(canEditUserMessage && nextAssistantMessageId) ||
-              canUndoUserMessage ? (
-                <span className="flex items-center gap-1 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
-                  {canEditUserMessage && nextAssistantMessageId && (
-                    <button
-                      onClick={() =>
-                        handleStartEditUserMessage(
-                          message.id,
-                          nextAssistantMessageId,
-                        )
-                      }
-                      className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
-                      title={t("Edit message")}
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-
-                  {canUndoUserMessage && (
-                    <UserMessageActionButtons
-                      sessionId={sessionID}
-                      directory={directory}
-                      userMessageId={message.id}
-                      userMessageContent={messageTextContent}
-                      onUndo={onUndoMessage}
-                    />
-                  )}
-                </span>
-              ) : null}
-              <time dateTime={new Date(message.time.created).toISOString()}>
-                {new Date(message.time.created).toLocaleTimeString(
-                  intlLocale(),
-                )}
-              </time>
-            </span>
-          </div>
-          <div className="px-4 py-3 text-foreground">
+          <div className="text-foreground">
             {isEditingThisMessage && nextAssistantMessageId ? (
               <EditableUserMessage
                 sessionId={sessionID}
@@ -653,11 +584,38 @@ const MessageRow = memo(function MessageRow({
                 isEditable={false}
               />
             )}
-            <UserAttachments
-              files={message.files}
-              agents={message.agents}
-              skills={message.skills}
-            />
+          </div>
+          <UserAttachments
+            files={message.files}
+            agents={message.agents}
+            skills={message.skills}
+          />
+          <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+            <time dateTime={new Date(message.time.created).toISOString()}>
+              {new Date(message.time.created).toLocaleTimeString(intlLocale())}
+            </time>
+            {((canEditUserMessage && nextAssistantMessageId) || canUndoUserMessage) ? (
+              <span className="flex items-center gap-1 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+                {canEditUserMessage && nextAssistantMessageId && (
+                  <button
+                    onClick={() => handleStartEditUserMessage(message.id, nextAssistantMessageId)}
+                    className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+                    title={t("Edit message")}
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {canUndoUserMessage && (
+                  <UserMessageActionButtons
+                    sessionId={sessionID}
+                    directory={directory}
+                    userMessageId={message.id}
+                    userMessageContent={messageTextContent}
+                    onUndo={onUndoMessage}
+                  />
+                )}
+              </span>
+            ) : null}
           </div>
         </div>
       </div>
@@ -672,6 +630,10 @@ const MessageRow = memo(function MessageRow({
       !message.retry
     ) {
       return null;
+    }
+    const showsFileChanges = !simpleChatMode && layout?.fileChanges === true && (message.snapshot?.files?.length ?? 0) > 0
+    if (layout && layout.items.length === 0 && !layout.footer && !message.error && !message.retry && !showsFileChanges) {
+      return null
     }
 
     const standaloneSubAgentMessage = isStandaloneSubAgentMessage(message);
@@ -700,11 +662,8 @@ const MessageRow = memo(function MessageRow({
       );
     }
 
-    const contentItems: AssistantContentItem[] =
-      groupToolCalls && !simpleChatMode
-        ? groupExplorationParts(message.content, showReasoning)
-        : message.content.map((part) => ({ type: "part", part }));
-    const isFree = (message.cost ?? 0) === 0;
+    const items = layout?.items ?? []
+    const isFree = (message.cost ?? 0) === 0
     const totalTokens = message.tokens
       ? message.tokens.input +
         message.tokens.output +
@@ -719,26 +678,12 @@ const MessageRow = memo(function MessageRow({
           data-quote-source={message.id}
           data-quote-time={message.time.completed ?? message.time.created}
         >
-          {contentItems.map((item, itemIndex) => (
-            <div
-              key={`${message.id}-${item.type === "exploration" ? `exploration-${item.parts[0].id}` : `${item.part.type}-${itemIndex}`}`}
-            >
-              {item.type === "exploration" ? (
-                <ExplorationGroup
-                  parts={item.parts}
-                  shellOutcomeFor={shellOutcomeFor}
-                  messageID={message.id}
-                  directory={directory}
-                  repoFullPath={repoFullPath}
-                  repoLocalPath={repoLocalPath}
-                  onFileClick={onFileClick}
-                  onChildSessionClick={onChildSessionClick}
-                  onOpenWalkthrough={onOpenWalkthrough}
-                />
-              ) : (
+          {items.map((item) => (
+            <div key={`${message.id}-${item.key}`}>
+              {item.type === 'part' ? (
                 <MessagePart
                   part={item.part}
-                  messageID={message.id}
+                  messageID={item.messageID}
                   directory={directory}
                   repoFullPath={repoFullPath}
                   repoLocalPath={repoLocalPath}
@@ -747,10 +692,38 @@ const MessageRow = memo(function MessageRow({
                   onChildSessionClick={onChildSessionClick}
                   onOpenWalkthrough={onOpenWalkthrough}
                 />
-              )}
+              ) : item.type === 'exploration' ? (
+                <TranscriptGroup
+                  members={item.members}
+                  label={explorationLabel(item.members.map((member) => member.part))}
+                  status={explorationStatus(item.members.map((member) => member.part))}
+                  defaultExpanded={explorationExpanded}
+                  shellOutcomes={shellOutcomes}
+                  directory={directory}
+                  repoFullPath={repoFullPath}
+                  repoLocalPath={repoLocalPath}
+                  onFileClick={onFileClick}
+                  onChildSessionClick={onChildSessionClick}
+                  onOpenWalkthrough={onOpenWalkthrough}
+                />
+              ) : item.type === 'activity' ? (
+                <TranscriptGroup
+                  members={item.members}
+                  label={activityLabel(item.members, item.live)}
+                  status={item.live ? 'running' : activityFailureCount(item.members) > 0 ? 'failed' : 'completed'}
+                  defaultExpanded={false}
+                  shellOutcomes={shellOutcomes}
+                  directory={directory}
+                  repoFullPath={repoFullPath}
+                  repoLocalPath={repoLocalPath}
+                  onFileClick={onFileClick}
+                  onChildSessionClick={onChildSessionClick}
+                  onOpenWalkthrough={onOpenWalkthrough}
+                />
+              ) : null}
             </div>
           ))}
-          {!simpleChatMode && message.snapshot?.files && (
+          {showsFileChanges && message.snapshot?.files && (
             <StepFileChanges
               files={message.snapshot.files}
               snapshot={message.snapshot.end}
@@ -761,6 +734,7 @@ const MessageRow = memo(function MessageRow({
           {message.error && <MessageError error={message.error} />}
         </div>
 
+        {layout?.footer && (
         <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           {!simpleChatMode && (
             <>
@@ -818,6 +792,7 @@ const MessageRow = memo(function MessageRow({
             )}
           </span>
         </div>
+        )}
       </div>
     );
   }
@@ -889,18 +864,19 @@ const MessageRow = memo(function MessageRow({
 });
 
 interface MessageThreadProps {
-  sessionID: string;
-  directory?: string;
-  repoFullPath?: string;
-  repoLocalPath?: string;
-  messages: SessionMessageInfo[];
-  pending: SessionInboxInfo[];
-  onFileClick?: (filePath: string, lineNumber?: number) => void;
-  onChildSessionClick?: (sessionId: string) => void;
-  onOpenWalkthrough?: (source?: WalkthroughSource) => void;
-  onUndoMessage?: (restoredPrompt: string) => void;
-  model?: string;
-  isSessionBusy?: boolean;
+  sessionID: string
+  directory?: string
+  repoFullPath?: string
+  repoLocalPath?: string
+  messages: SessionMessageInfo[]
+  pending: SessionInboxInfo[]
+  onFileClick?: (filePath: string, lineNumber?: number) => void
+  onChildSessionClick?: (sessionId: string) => void
+  onOpenWalkthrough?: (source?: WalkthroughSource) => void
+  onUndoMessage?: (restoredPrompt: string) => void
+  model?: string
+  isSessionBusy?: boolean
+  readOnly?: boolean
 }
 
 export const MessageThread = memo(function MessageThread({
@@ -916,19 +892,47 @@ export const MessageThread = memo(function MessageThread({
   onUndoMessage,
   model,
   isSessionBusy = false,
+  readOnly = false,
 }: MessageThreadProps) {
-  const [editingUserMessageId, setEditingUserMessageId] = useState<
-    string | null
-  >(null);
-  const { preferences } = useSettings();
-  const simpleChatMode = preferences?.simpleChatMode ?? false;
-  const showReasoning = preferences?.showReasoning ?? false;
-  const groupToolCalls = preferences?.groupToolCalls ?? true;
+  const [editingUserMessageId, setEditingUserMessageId] = useState<string | null>(null)
+  const { preferences } = useSettings()
+  const simpleChatMode = preferences?.simpleChatMode ?? false
+  const showReasoning = preferences?.showReasoning ?? false
+  const groupToolCalls = preferences?.groupToolCalls ?? true
+  const transcriptVerbosity = preferences?.transcriptVerbosity ?? DEFAULT_TRANSCRIPT_VERBOSITY
+  const expandToolCalls = preferences?.expandToolCalls ?? false
 
-  const lastUserMessageId = useMemo(
-    () => findLastUserMessageId(messages),
-    [messages],
-  );
+  const pendingUserIds = useMemo(
+    () => new Set(pending.filter((item) => item.type === 'user').map((item) => item.id)),
+    [pending],
+  )
+  const visibleMessages = useMemo(
+    () => (pendingUserIds.size === 0 ? messages : messages.filter((message) => !pendingUserIds.has(message.id))),
+    [messages, pendingUserIds],
+  )
+
+  const lastUserMessageId = useMemo(() => findLastUserMessageId(visibleMessages), [visibleMessages])
+
+  const layoutStateRef = useRef<{ optionsKey: string; layouts: Map<string, AssistantLayout> } | null>(null)
+  const layouts = useMemo(() => {
+    const options: TranscriptLayoutOptions = {
+      verbosity: transcriptVerbosity,
+      grouping: groupToolCalls,
+      showReasoning,
+      simpleChatMode,
+      sessionBusy: isSessionBusy,
+    }
+    const optionsKey = [transcriptVerbosity, groupToolCalls, showReasoning, simpleChatMode].join('|')
+    const previous = layoutStateRef.current
+    const next = buildTranscriptLayouts(
+      visibleMessages,
+      options,
+      previous?.optionsKey === optionsKey ? previous.layouts : undefined,
+    )
+    layoutStateRef.current = { optionsKey, layouts: next }
+    return next
+  }, [visibleMessages, transcriptVerbosity, groupToolCalls, showReasoning, simpleChatMode, isSessionBusy])
+  const explorationExpanded = transcriptVerbosity === 'high' || expandToolCalls
 
   const shellOutcomesKey = useMemo(
     () =>
@@ -936,31 +940,30 @@ export const MessageThread = memo(function MessageThread({
         .map(([id, outcome]) => `${id}=${outcome}`)
         .join(","),
     [messages],
-  );
-  const shellOutcomes = useMemo(
-    () =>
-      new Map(
-        shellOutcomesKey
-          ? shellOutcomesKey
-              .split(",")
-              .map((entry) => entry.split("=") as [string, ShellNoticeOutcome])
-          : [],
-      ),
-    [shellOutcomesKey],
-  );
+  )
+  const shellOutcomes = useMemo(() => {
+    const outcomes = new Map<string, ShellNoticeOutcome>()
+    if (!shellOutcomesKey) return outcomes
+    for (const entry of shellOutcomesKey.split(',')) {
+      const [id, outcome] = entry.split('=')
+      const parsedOutcome = shellNoticeOutcomeSchema.safeParse(outcome)
+      if (parsedOutcome.success) outcomes.set(id, parsedOutcome.data)
+    }
+    return outcomes
+  }, [shellOutcomesKey])
 
   const nextAssistantIdByMessageId = useMemo(() => {
-    const map = new Map<string, string | undefined>();
-    let nextAssistantId: string | undefined;
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const message = messages[index];
-      map.set(message.id, nextAssistantId);
-      if (message.type === "assistant") {
-        nextAssistantId = message.id;
+    const map = new Map<string, string | undefined>()
+    let nextAssistantId: string | undefined
+    for (let index = visibleMessages.length - 1; index >= 0; index -= 1) {
+      const message = visibleMessages[index]
+      map.set(message.id, nextAssistantId)
+      if (message.type === 'assistant') {
+        nextAssistantId = message.id
       }
     }
-    return map;
-  }, [messages]);
+    return map
+  }, [visibleMessages])
 
   const handleStartEditUserMessage = useCallback((userMessageId: string) => {
     setEditingUserMessageId(userMessageId);
@@ -970,7 +973,7 @@ export const MessageThread = memo(function MessageThread({
     setEditingUserMessageId(null);
   }, []);
 
-  if (messages.length === 0 && pending.length === 0) {
+  if (visibleMessages.length === 0 && pending.length === 0) {
     return (
       <div className="flex items-center justify-center h-full text-muted-foreground">
         {t("No messages yet. Start a conversation below.")}
@@ -980,15 +983,15 @@ export const MessageThread = memo(function MessageThread({
 
   return (
     <div className="flex flex-col space-y-2 p-2 overflow-x-hidden">
-      {messages.map((message) => (
+      {visibleMessages.map((message) => (
         <MessageRow
           key={message.id}
           message={message}
           nextAssistantMessageId={nextAssistantIdByMessageId.get(message.id)}
           isLastUserMessage={message.id === lastUserMessageId}
-          isSessionBusy={isSessionBusy}
+          isSessionBusy={message.id === lastUserMessageId && isSessionBusy}
           onUndoMessage={onUndoMessage}
-          editingUserMessageId={editingUserMessageId}
+          editingUserMessageId={editingUserMessageId === message.id ? editingUserMessageId : null}
           handleStartEditUserMessage={handleStartEditUserMessage}
           handleCancelEdit={handleCancelEdit}
           sessionID={sessionID}
@@ -1001,8 +1004,10 @@ export const MessageThread = memo(function MessageThread({
           model={model}
           simpleChatMode={simpleChatMode}
           showReasoning={showReasoning}
-          groupToolCalls={groupToolCalls}
+          layout={layouts.get(message.id)}
+          explorationExpanded={explorationExpanded}
           shellOutcomes={shellOutcomes}
+          readOnly={readOnly}
         />
       ))}
       {pending.map((item) =>

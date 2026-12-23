@@ -10,6 +10,8 @@ import { useSessionSearch } from '@/hooks/useSessionSearch'
 import { useSessionPins } from '@/hooks/useSessionPins'
 import { useSidebarServerSelection } from '@/hooks/useSidebarServerSelection'
 import { RemoteProjectNavList } from '@/components/navigation/RemoteProjectNav'
+import { CrossServerRecentSection } from '@/components/navigation/CrossServerRecentSection'
+import type { CrossServerRecentEntry } from '@/hooks/useAllServerRecentSessions'
 import {
   LocalRepoNewSessionButton,
   RepoNavGroup,
@@ -25,7 +27,7 @@ import {
   isCurrentSessionItem,
   isRepoReady,
 } from '@/components/navigation/sidebar-session-tree'
-import { getRepoPath } from '@/lib/navigation'
+import { getRepoPath, parseRepoRoute, parseServerSessionRoute } from '@/lib/navigation'
 import { getRepoDisplayName } from '@/lib/utils'
 import { buildPinnedSessionKeys } from '@/lib/sessionKey'
 import { t } from '@/i18n/translate'
@@ -57,13 +59,25 @@ function SessionSearchInput({ value, onChange }: { value: string; onChange: (val
   )
 }
 
+function isCurrentCrossServerEntry(entry: CrossServerRecentEntry, pathname: string): boolean {
+  if (entry.serverId === LOCAL_OPENCODE_SERVER_ID) {
+    if (!entry.repo) return false
+    const route = parseRepoRoute(pathname)
+    return route.repoId === entry.repo.id && route.sessionId === entry.session.id
+  }
+  const route = parseServerSessionRoute(pathname)
+  return route?.serverId === entry.serverId && route.sessionId === entry.session.id
+}
+
 function SessionTreeLayout({
   draft,
   onDraftChange,
+  topSection,
   children,
 }: {
   draft: string
   onDraftChange: (value: string) => void
+  topSection?: ReactNode
   children: ReactNode
 }) {
   return (
@@ -73,6 +87,7 @@ function SessionTreeLayout({
       </div>
 
       <div role="region" aria-label={t('Session navigator')} className="min-h-0 flex-1 overflow-y-auto pb-2">
+        {topSection}
         {children}
       </div>
     </div>
@@ -176,7 +191,18 @@ function LocalSessionTree() {
   }
 
   return (
-    <SessionTreeLayout draft={draft} onDraftChange={handleSearchChange}>
+    <SessionTreeLayout
+      draft={draft}
+      onDraftChange={handleSearchChange}
+      topSection={
+        <CrossServerRecentSection
+          variant="sidebar"
+          enabled={!trimmedDraft}
+          isCurrent={(entry) => isCurrentCrossServerEntry(entry, location.pathname)}
+          onSelectSession={navigate}
+        />
+      }
+    >
       {isLoading ? (
         <SessionNavStatus>{t('Loading repos...')}</SessionNavStatus>
       ) : trimmedDraft ? (
@@ -205,10 +231,23 @@ function LocalSessionTree() {
 
 function RemoteSessionTree({ serverId }: { serverId: string }) {
   const navigate = useNavigate()
+  const location = useLocation()
   const [draft, setDraft] = useState('')
+  const trimmedDraft = draft.trim()
 
   return (
-    <SessionTreeLayout draft={draft} onDraftChange={setDraft}>
+    <SessionTreeLayout
+      draft={draft}
+      onDraftChange={setDraft}
+      topSection={
+        <CrossServerRecentSection
+          variant="sidebar"
+          enabled={!trimmedDraft}
+          isCurrent={(entry) => isCurrentCrossServerEntry(entry, location.pathname)}
+          onSelectSession={navigate}
+        />
+      }
+    >
       <RemoteProjectNavList
         serverId={serverId}
         isVisible
@@ -220,10 +259,6 @@ function RemoteSessionTree({ serverId }: { serverId: string }) {
   )
 }
 
-/**
- * The sidebar session navigator. Follows the selected server: local repos for this machine, or the
- * selected linked server's projects with the same rows and search behaviour.
- */
 export function DesktopSessionTree() {
   const [selectedServerId] = useSidebarServerSelection()
 

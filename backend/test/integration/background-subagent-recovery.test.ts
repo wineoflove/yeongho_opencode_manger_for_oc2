@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { z } from "zod";
 import { buildOpenCodeBasicAuth } from "@opencode-manager/shared/opencode";
 import { FetchOpenCodeClient } from "../../src/services/opencode/client";
-import * as upstream from "../../src/services/opencode/upstream";
 import { sseAggregator } from "../../src/services/sse-aggregator";
 import {
   createOpenCodeServeDirectories,
@@ -258,11 +257,7 @@ describe.skipIf(binary === null)(
           password: previous.password,
           env: { OPENCODE_DISABLE_CLAUDE_CODE: "1" },
         });
-        vi.spyOn(upstream, "getOpenCodeUpstreamBaseUrl").mockReturnValue(
-          server.baseUrl,
-        );
-        sseAggregator.setPasswordResolver(() => previous.password);
-        sseAggregator.setPendingActionsFetcher({ api });
+        sseAggregator.setOpenCodeClient(client);
         sseAggregator.start();
 
         await expect.poll(childPending, { timeout: 20000 }).toHaveLength(1);
@@ -317,9 +312,7 @@ describe.skipIf(binary === null)(
         } finally {
           removeClient?.();
           sseAggregator.shutdown();
-          sseAggregator.setPendingActionsFetcher(null);
-          sseAggregator.setPasswordResolver(null);
-          vi.restoreAllMocks();
+          sseAggregator.setOpenCodeClient(null);
           llm.closeAllConnections();
           await new Promise<void>((resolve) => llm.close(() => resolve()));
           await server?.terminate();

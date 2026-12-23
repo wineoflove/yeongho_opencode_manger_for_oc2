@@ -38,7 +38,7 @@ interface KindMeta {
   readonly removeDescription: string
 }
 
-const KIND_META: Record<SecretKind, KindMeta> = {
+const KIND_META = {
   secret: {
     namespace: 'secrets',
     nameLabel: msg('Secret name'),
@@ -73,7 +73,7 @@ const KIND_META: Record<SecretKind, KindMeta> = {
       'This removes the variable from this scope. Sessions that reference it will no longer receive a value.',
     ),
   },
-}
+} satisfies Record<SecretKind, KindMeta>
 
 function secretReference(kind: SecretKind, name: string): string {
   return `\${{ ${KIND_META[kind].namespace}.${name} }}`
@@ -298,7 +298,7 @@ function SecretKindPanel({ scope, kind }: SecretKindPanelProps) {
 
       <SettingsList
         isLoading={entriesQuery.isLoading}
-        error={entriesQuery.error as Error | null}
+        error={entriesQuery.error}
         isEmpty={entries.length === 0}
         emptyTitle={t(meta.empty)}
         emptyHint={t(meta.emptyHint)}

@@ -1,4 +1,9 @@
-export const sessions: Record<string, string> = {
+export const sessions = {
+  "Workspace tools": "작업 공간 도구",
+  "Repo Settings": "저장소 설정",
+  "Repository settings": "저장소 설정",
+  "Loading more...": "더 불러오는 중…",
+  "Retry loading more": "더 불러오기 재시도",
   "Indexing messages. Results may be incomplete.":
     "메시지 색인 중입니다. 결과가 일부 누락될 수 있습니다.",
   "Could not load more matching messages.":
@@ -68,6 +73,12 @@ export const sessions: Record<string, string> = {
   "Back to repositories": "저장소 목록으로 돌아가기",
   "Session not found": "세션을 찾을 수 없습니다",
   "Back to sessions": "세션 목록으로 돌아가기",
+  "Back to session config": "세션 설정으로 돌아가기",
+  "Resend message": "메시지 다시 보내기",
+  "Needs your input": "입력 필요",
+  "Renaming…": "이름 변경 중…",
+  "Auto Rename": "자동 이름 변경",
+  "Set as default": "기본값으로 설정",
   "Back to parent session": "상위 세션으로 돌아가기",
   Parent: "상위 세션",
   "New session from this session": "이 세션을 참조하는 새 세션",
@@ -100,6 +111,7 @@ export const sessions: Record<string, string> = {
   "No providers found": "제공자를 찾을 수 없습니다",
   "More models": "모델 더 보기",
   "Session ID copied": "세션 ID를 복사했습니다",
+  "Failed to copy session ID": "세션 ID를 복사하지 못했습니다",
   "Could not copy session ID": "세션 ID를 복사하지 못했습니다",
   "Copy session ID": "세션 ID 복사",
   "Session duration": "세션 소요 시간",
@@ -244,6 +256,8 @@ export const sessions: Record<string, string> = {
   "Agent: {agent}": "에이전트: {agent}",
   File: "파일",
   "Stop playback": "재생 중지",
+  "Resume reading": "읽기 재개",
+  "Pause reading": "읽기 일시 중지",
   "Read aloud": "소리 내어 읽기",
   "Snapshot: {snapshot}": "스냅샷: {snapshot}",
   "Copy step complete": "완료된 단계 복사",
@@ -376,6 +390,7 @@ export const sessions: Record<string, string> = {
   "Failed to dismiss form": "양식을 닫지 못했습니다",
   "Failed to submit form": "양식을 제출하지 못했습니다",
   "Minimize form": "양식 최소화",
+  "{caption} · {count} left": "{caption} · {count}개 남음",
   No: "아니요",
   "Type your answer...": "답변을 입력하세요…",
   Yes: "예",
@@ -417,6 +432,7 @@ export const sessions: Record<string, string> = {
   "Sandbox: commands run in a microVM": "샌드박스: 명령을 microVM에서 실행",
   "Sandbox: commands run on the host": "샌드박스: 명령을 호스트에서 실행",
   "Failed to start goal": "목표를 시작하지 못했습니다",
+  "Goal command failed": "목표 명령을 실행하지 못했습니다",
   "Failed to pause goal": "목표를 일시 정지하지 못했습니다",
   "Failed to resume goal": "목표를 재개하지 못했습니다",
   "Failed to cancel goal": "목표를 취소하지 못했습니다",
@@ -424,4 +440,4 @@ export const sessions: Record<string, string> = {
   "Repo:": "저장소:",
   "Session:": "세션:",
   "Move to background": "백그라운드로 옮기기",
-};
+} satisfies Record<string, string>;

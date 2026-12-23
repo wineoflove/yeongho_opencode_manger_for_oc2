@@ -1,17 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { DevicePairingLinksResponse } from '@opencode-manager/shared/schemas'
 import { ConnectDeviceDialog } from './ConnectDeviceDialog'
-
-const mocks = vi.hoisted(() => ({
-  createDevicePairingLinks: vi.fn(),
-}))
-
-vi.mock('@/api/devicePairing', () => ({
-  createDevicePairingLinks: mocks.createDevicePairingLinks,
-}))
+import { renderWithProviders } from '@/test/render'
+import { installClipboard } from '@/test/browserFakes'
+import type { FetchRoute, FetchRouteResult } from '@/test/fetchFake'
 
 const BASE_LINKS: DevicePairingLinksResponse = {
   appLink: 'ocm://link?v=2&kind=manager&name=studio&url=https%3A%2F%2Fstudio.example.com&code=abcdefghijklmnop',
@@ -22,37 +16,50 @@ const BASE_LINKS: DevicePairingLinksResponse = {
   warnings: ['plain-http'],
 }
 
-function renderDialog() {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false },
-      mutations: { retry: false },
-    },
-  })
+interface PairingLinkServerOptions {
+  respond?: (call: number) => FetchRouteResult | Promise<FetchRouteResult>
+  status?: (call: number) => FetchRouteResult | Promise<FetchRouteResult>
+}
 
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <ConnectDeviceDialog open onOpenChange={vi.fn()} />
-    </QueryClientProvider>,
-  )
+function renderDialog(options: PairingLinkServerOptions = {}) {
+  let calls = 0
+  let statusCalls = 0
+  const linkRoute: FetchRoute = {
+    method: 'POST',
+    path: '/api/device-pairing/links',
+    respond: async () => {
+      calls += 1
+      return options.respond ? options.respond(calls) : { json: BASE_LINKS }
+    },
+  }
+  const statusRoute: FetchRoute = {
+    method: 'GET',
+    path: '/api/device-pairing/status/:id',
+    respond: async () => {
+      statusCalls += 1
+      return options.status ? options.status(statusCalls) : { json: { active: true } }
+    },
+  }
+  const result = renderWithProviders(<ConnectDeviceDialog open onOpenChange={vi.fn()} />, {
+    auth: false,
+    theme: false,
+    tts: false,
+    fetchRoutes: [linkRoute, statusRoute],
+  })
+  return { ...result, linkRequests: () => calls, statusRequests: () => statusCalls }
 }
 
 describe('ConnectDeviceDialog', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    mocks.createDevicePairingLinks.mockResolvedValue(BASE_LINKS)
-  })
-
   afterEach(() => {
     vi.useRealTimers()
   })
 
   it('requests pairing links once when it opens', async () => {
-    renderDialog()
+    const { linkRequests } = renderDialog()
 
     await screen.findByAltText('Mobile app pairing QR code')
 
-    expect(mocks.createDevicePairingLinks).toHaveBeenCalledTimes(1)
+    expect(linkRequests()).toBe(1)
   })
 
   it('hides the mobile app QR code until it is revealed', async () => {
@@ -91,11 +98,7 @@ describe('ConnectDeviceDialog', () => {
   })
 
   it('warns about a localhost address while still showing the mobile app QR code', async () => {
-    mocks.createDevicePairingLinks.mockResolvedValue({
-      ...BASE_LINKS,
-      warnings: ['plain-http', 'loopback'],
-    })
-    renderDialog()
+    renderDialog({ respond: () => ({ json: { ...BASE_LINKS, warnings: ['plain-http', 'loopback'] } }) })
 
     expect(await screen.findByAltText('Mobile app pairing QR code')).toBeInTheDocument()
     expect(
@@ -107,13 +110,11 @@ describe('ConnectDeviceDialog', () => {
   })
 
   it('explains how to unblock a plain-HTTP app link', async () => {
-    mocks.createDevicePairingLinks.mockResolvedValue({
-      ...BASE_LINKS,
-      appLink: null,
-      appLinkBlockedReason: 'insecure-origin',
-      warnings: ['plain-http'],
+    renderDialog({
+      respond: () => ({
+        json: { ...BASE_LINKS, appLink: null, appLinkBlockedReason: 'insecure-origin', warnings: ['plain-http'] },
+      }),
     })
-    renderDialog()
 
     expect(
       await screen.findByText(
@@ -123,17 +124,12 @@ describe('ConnectDeviceDialog', () => {
   })
 
   it('warns when the stored remote access headers are unreadable', async () => {
-    mocks.createDevicePairingLinks.mockResolvedValue({
-      ...BASE_LINKS,
-      headerNames: [],
-      warnings: ['plain-http', 'headers-unreadable'],
+    renderDialog({
+      respond: () => ({ json: { ...BASE_LINKS, headerNames: [], warnings: ['plain-http', 'headers-unreadable'] } }),
     })
-    renderDialog()
 
     expect(
-      await screen.findByText(
-        'Stored remote access headers could not be decrypted and are not included.',
-      ),
+      await screen.findByText('Stored remote access headers could not be decrypted and are not included.'),
     ).toBeInTheDocument()
   })
 
@@ -141,44 +137,39 @@ describe('ConnectDeviceDialog', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
 
-    renderDialog()
+    const { linkRequests } = renderDialog()
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0)
     })
 
-    expect(screen.getByText('Expires in 3:00')).toBeInTheDocument()
-    expect(mocks.createDevicePairingLinks).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Expires in 5:00')).toBeInTheDocument()
+    expect(linkRequests()).toBe(1)
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(180_000)
+      await vi.advanceTimersByTimeAsync(300_000)
     })
 
-    expect(mocks.createDevicePairingLinks).toHaveBeenCalledTimes(2)
+    expect(linkRequests()).toBe(2)
   })
 
   it('times expiry on the client clock when the client clock is ahead of the server', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
-    mocks.createDevicePairingLinks.mockImplementation(async () => ({
-      ...BASE_LINKS,
-      expiresAt: new Date(Date.now() - 600_000).toISOString(),
-    }))
 
-    renderDialog()
+    renderDialog({
+      respond: () => ({ json: { ...BASE_LINKS, expiresAt: new Date(Date.now() - 600_000).toISOString() } }),
+    })
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0)
     })
 
-    expect(mocks.createDevicePairingLinks).toHaveBeenCalledTimes(1)
-
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000)
     })
 
-    expect(mocks.createDevicePairingLinks).toHaveBeenCalledTimes(1)
-    expect(screen.getByText('Expires in 2:55')).toBeInTheDocument()
+    expect(screen.getByText('Expires in 4:55')).toBeInTheDocument()
   })
 
   it('stops the countdown while the links are loading and after a failure', async () => {
@@ -186,14 +177,9 @@ describe('ConnectDeviceDialog', () => {
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
 
     let rejectRequest: ((error: Error) => void) | undefined
-    mocks.createDevicePairingLinks.mockImplementation(
-      () =>
-        new Promise<DevicePairingLinksResponse>((_resolve, reject) => {
-          rejectRequest = reject
-        }),
-    )
-
-    renderDialog()
+    const { linkRequests } = renderDialog({
+      respond: () => new Promise<FetchRouteResult>((_resolve, reject) => { rejectRequest = reject }),
+    })
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000)
@@ -209,19 +195,108 @@ describe('ConnectDeviceDialog', () => {
 
     expect(screen.getByText('Failed to create pairing links')).toBeInTheDocument()
     expect(screen.queryByText(/^Expires in/)).not.toBeInTheDocument()
-    expect(mocks.createDevicePairingLinks).toHaveBeenCalledTimes(1)
+    expect(linkRequests()).toBe(1)
   })
 
   it('shows a failed request with a retry button', async () => {
     const user = userEvent.setup()
-    mocks.createDevicePairingLinks.mockRejectedValueOnce(new Error('Failed to create pairing links'))
-    renderDialog()
+    renderDialog({
+      respond: (call) => {
+        if (call === 1) throw new Error('Failed to create pairing links')
+        return { json: BASE_LINKS }
+      },
+    })
 
     expect(await screen.findByText('Failed to create pairing links')).toBeInTheDocument()
 
-    mocks.createDevicePairingLinks.mockResolvedValueOnce(BASE_LINKS)
     await user.click(screen.getByRole('button', { name: 'Try again' }))
 
     expect(await screen.findByAltText('Mobile app pairing QR code')).toBeInTheDocument()
+  })
+
+  it('copies the browser sign-in link', async () => {
+    const user = userEvent.setup()
+    const clipboard = installClipboard()
+    renderDialog()
+
+    await screen.findByAltText('Mobile app pairing QR code')
+    await user.click(screen.getByRole('tab', { name: 'Browser / PWA' }))
+    await user.click(await screen.findByRole('button', { name: 'Copy link' }))
+
+    expect(clipboard.writeText).toHaveBeenCalledWith(BASE_LINKS.browserLink)
+  })
+
+  it('detects a completed pairing and lets the user generate a new code', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
+
+    const { queryClient, linkRequests, statusRequests } = renderDialog({
+      respond: () => ({ json: { ...BASE_LINKS, statusId: 'status-1' } }),
+      status: () => ({ json: { active: false } }),
+    })
+    const invalidateQueries = vi.spyOn(queryClient, 'invalidateQueries')
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(screen.getByAltText('Mobile app pairing QR code')).toBeInTheDocument()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000)
+    })
+
+    expect(screen.getByText('Device paired')).toBeInTheDocument()
+    expect(statusRequests()).toBe(1)
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['paired-devices'] })
+    expect(screen.queryByAltText('Mobile app pairing QR code')).not.toBeInTheDocument()
+
+    await act(async () => {
+      screen.getByRole('button', { name: 'Connect another device' }).click()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(linkRequests()).toBe(2)
+    expect(screen.getByAltText('Mobile app pairing QR code')).toBeInTheDocument()
+  })
+
+  it('does not report a pairing when an inactive status arrives just before the code expires', async () => {
+    vi.useFakeTimers()
+    const startedAt = new Date('2026-01-01T00:00:00.000Z').getTime()
+    vi.setSystemTime(startedAt)
+    const serverExpiresAt = startedAt + 297_500
+
+    const { linkRequests, statusRequests } = renderDialog({
+      respond: () => ({ json: { ...BASE_LINKS, statusId: 'status-1' } }),
+      status: () => ({ json: { active: Date.now() < serverExpiresAt } }),
+    })
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(screen.getByAltText('Mobile app pairing QR code')).toBeInTheDocument()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(297_000)
+    })
+
+    expect(statusRequests()).toBeGreaterThan(0)
+    expect(screen.queryByText('Device paired')).not.toBeInTheDocument()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
+
+    expect(screen.queryByText('Device paired')).not.toBeInTheDocument()
+    expect(linkRequests()).toBe(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000)
+    })
+
+    expect(linkRequests()).toBe(2)
+    expect(screen.queryByText('Device paired')).not.toBeInTheDocument()
+    expect(screen.getByAltText('Mobile app pairing QR code')).toBeInTheDocument()
   })
 })

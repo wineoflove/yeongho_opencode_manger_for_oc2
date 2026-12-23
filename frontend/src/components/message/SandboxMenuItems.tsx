@@ -1,7 +1,6 @@
 import { Box, Cpu } from 'lucide-react'
 import { DropdownMenuCheckboxItem, DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { formatSandboxResources, shouldShowSandboxResources, type SandboxToggleState } from '@/lib/sandboxResources'
-import { ToolMenuItemContent } from './ToolMenuItemContent'
 import { t } from '@/i18n/translate'
 
 interface SandboxMenuItemsProps {
@@ -18,20 +17,26 @@ export function SandboxMenuItems({ sandbox, onOpenResources }: SandboxMenuItemsP
           disabled={sandbox.disabled}
           onCheckedChange={sandbox.toggle}
         >
-          <ToolMenuItemContent
-            icon={<Box className="h-4 w-4" />}
-            title={t('Sandbox commands')}
-            detail={sandbox.disabled ? sandbox.label : undefined}
-          />
+          <span className="flex items-start gap-2">
+            <Box className="mt-0.5 h-4 w-4 shrink-0" />
+            <span className="flex min-w-0 flex-col">
+              <span>{t('Sandbox commands')}</span>
+              {sandbox.disabled ? <span className="text-xs text-muted-foreground">{sandbox.label}</span> : null}
+            </span>
+          </span>
         </DropdownMenuCheckboxItem>
       ) : null}
       {shouldShowSandboxResources(sandbox) ? (
         <DropdownMenuItem className="pl-8" aria-haspopup="dialog" onSelect={() => setTimeout(onOpenResources, 0)}>
-          <ToolMenuItemContent
-            icon={<Cpu className="h-4 w-4" />}
-            title={t('Sandbox resources…')}
-            detail={`${formatSandboxResources(sandbox.effectiveResources!)}${sandbox.resources ? ' · custom' : ''}`}
-          />
+          <span className="flex items-start gap-2">
+            <Cpu className="mt-0.5 h-4 w-4 shrink-0" />
+            <span className="flex min-w-0 flex-col">
+              <span>{t('Sandbox resources…')}</span>
+              <span className="text-xs text-muted-foreground">
+                {formatSandboxResources(sandbox.effectiveResources!)}{sandbox.resources ? ` · ${t('custom')}` : ''}
+              </span>
+            </span>
+          </span>
         </DropdownMenuItem>
       ) : null}
     </>

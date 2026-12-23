@@ -1,24 +1,13 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ApiKeyDialog } from './ApiKeyDialog'
-import { providerCredentialsApi } from '@/api/providers'
-import { oauthApi } from '@/api/oauth'
-import { FetchError } from '@/api/fetchWrapper'
+import { renderWithProviders } from '@/test/render'
+import type { FetchRoute } from '@/test/fetchFake'
 import type { Provider } from '@/api/providers'
+import type { IntegrationMethod } from '@/api/oauth'
 
-vi.mock('@/api/providers', () => ({
-  providerCredentialsApi: {
-    set: vi.fn(),
-  },
-}))
-
-vi.mock('@/api/oauth', () => ({
-  oauthApi: {
-    getAuthMethods: vi.fn(),
-  },
-}))
+type ProviderAuthMethods = Record<string, IntegrationMethod[]>
 
 function providerFixture(id: string, name: string): Provider {
   return { id, name, models: [] }
@@ -28,69 +17,85 @@ const azureProvider = providerFixture('azure', 'Azure')
 const anthropicProvider = providerFixture('anthropic', 'Anthropic')
 const openAIProvider = providerFixture('openai', 'OpenAI')
 
-function renderDialog(provider: Provider, hasAccounts = false) {
+const defaultAuthMethods = {
+  azure: [
+    {
+      type: 'key',
+      label: 'API key',
+      form: [
+        {
+          key: 'resourceName',
+          type: 'string',
+          title: 'Enter Azure Resource Name',
+          placeholder: 'e.g. my-models',
+          required: true,
+        },
+      ],
+    },
+  ],
+  anthropic: [{ type: 'key', label: 'API key' }],
+  openai: [
+    {
+      id: 'fixture-chatgpt-login',
+      type: 'oauth',
+      label: 'ChatGPT Pro/Plus',
+      form: [{ key: 'workspace', type: 'string', title: 'ChatGPT workspace', required: true }],
+    },
+    { type: 'key', label: 'Manually enter API Key' },
+    { type: 'env', names: ['OPENAI_API_KEY'] },
+  ],
+} satisfies ProviderAuthMethods
+
+interface RenderOptions {
+  hasAccounts?: boolean
+  authMethods?: ProviderAuthMethods
+  save?: FetchRoute['respond']
+}
+
+function renderDialog(provider: Provider, options: RenderOptions = {}) {
   const onSuccess = vi.fn()
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-  render(
-    <QueryClientProvider client={queryClient}>
-      <ApiKeyDialog open onOpenChange={vi.fn()} provider={provider} onSuccess={onSuccess} hasAccounts={hasAccounts} />
-    </QueryClientProvider>,
+  const result = renderWithProviders(
+    <ApiKeyDialog open onOpenChange={vi.fn()} provider={provider} onSuccess={onSuccess} hasAccounts={options.hasAccounts ?? false} />,
+    {
+      auth: false,
+      theme: false,
+      toaster: false,
+      fetchRoutes: [
+        {
+          method: 'GET',
+          path: '/api/oauth/auth-methods',
+          respond: () => ({ json: { providers: options.authMethods ?? defaultAuthMethods } }),
+        },
+        {
+          method: 'POST',
+          path: '/api/providers/:providerId/credentials',
+          respond: options.save ?? (() => ({ json: { success: true } })),
+        },
+      ],
+    },
   )
-  return { onSuccess }
+  return { ...result, onSuccess }
 }
 
 describe('ApiKeyDialog', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    vi.mocked(providerCredentialsApi.set).mockResolvedValue(undefined)
-    vi.mocked(oauthApi.getAuthMethods).mockResolvedValue({
-      azure: [
-        {
-          type: 'key',
-          label: 'API key',
-          form: [
-            {
-              key: 'resourceName',
-              type: 'string',
-              title: 'Enter Azure Resource Name',
-              placeholder: 'e.g. my-models',
-              required: true,
-            },
-          ],
-        },
-      ],
-      anthropic: [{ type: 'key', label: 'API key' }],
-      openai: [
-        {
-          id: 'fixture-chatgpt-login',
-          type: 'oauth',
-          label: 'ChatGPT Pro/Plus',
-          form: [{ key: 'workspace', type: 'string', title: 'ChatGPT workspace', required: true }],
-        },
-        { type: 'key', label: 'Manually enter API Key' },
-        { type: 'env', names: ['OPENAI_API_KEY'] },
-      ],
-    })
-  })
-
   it('submits the api key alone for key methods without form fields', async () => {
     const user = userEvent.setup()
-    const { onSuccess } = renderDialog(anthropicProvider)
+    const { onSuccess, fetchFake } = renderDialog(anthropicProvider)
 
     await user.type(await screen.findByLabelText('API Key'), 'sk-ant-test')
     await user.click(screen.getByRole('button', { name: 'Connect' }))
 
     await waitFor(() => {
-      expect(providerCredentialsApi.set).toHaveBeenCalledWith('anthropic', 'sk-ant-test', undefined)
+      expect(fetchFake.lastRequest('POST', '/api/providers/anthropic/credentials')?.body).toEqual({
+        apiKey: 'sk-ant-test',
+      })
     })
     expect(onSuccess).toHaveBeenCalledTimes(1)
   })
 
   it('adds another Anthropic key as the selected account while keeping existing accounts', async () => {
     const user = userEvent.setup()
-    const { onSuccess } = renderDialog(anthropicProvider, true)
+    const { onSuccess, fetchFake } = renderDialog(anthropicProvider, { hasAccounts: true })
 
     const dialog = await screen.findByRole('dialog', { name: 'Add Anthropic API key' })
     expect(
@@ -102,14 +107,16 @@ describe('ApiKeyDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Add Key' }))
 
     await waitFor(() => {
-      expect(providerCredentialsApi.set).toHaveBeenCalledExactlyOnceWith('anthropic', 'sk-ant-second', undefined)
+      expect(fetchFake.lastRequest('POST', '/api/providers/anthropic/credentials')?.body).toEqual({
+        apiKey: 'sk-ant-second',
+      })
     })
     expect(onSuccess).toHaveBeenCalledOnce()
   })
 
   it('stores a key through the key method of a mixed OpenAI integration without its OAuth fields', async () => {
     const user = userEvent.setup()
-    const { onSuccess } = renderDialog(openAIProvider, true)
+    const { onSuccess, fetchFake } = renderDialog(openAIProvider, { hasAccounts: true })
 
     expect(await screen.findByText('OPENAI_API_KEY')).toBeInTheDocument()
     expect(screen.queryByLabelText('ChatGPT workspace')).not.toBeInTheDocument()
@@ -117,22 +124,25 @@ describe('ApiKeyDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Add Key' }))
 
     await waitFor(() => {
-      expect(providerCredentialsApi.set).toHaveBeenCalledExactlyOnceWith('openai', 'sk-openai-second', undefined)
+      expect(fetchFake.lastRequest('POST', '/api/providers/openai/credentials')?.body).toEqual({
+        apiKey: 'sk-openai-second',
+      })
     })
     expect(onSuccess).toHaveBeenCalledOnce()
   })
 
   it('renders required key method fields and submits their answers with the api key', async () => {
     const user = userEvent.setup()
-    const { onSuccess } = renderDialog(azureProvider)
+    const { onSuccess, fetchFake } = renderDialog(azureProvider)
 
     await user.type(await screen.findByLabelText('API Key'), 'az-test')
     await user.type(screen.getByLabelText('Enter Azure Resource Name'), 'my-models')
     await user.click(screen.getByRole('button', { name: 'Connect' }))
 
     await waitFor(() => {
-      expect(providerCredentialsApi.set).toHaveBeenCalledWith('azure', 'az-test', {
-        resourceName: 'my-models',
+      expect(fetchFake.lastRequest('POST', '/api/providers/azure/credentials')?.body).toEqual({
+        apiKey: 'az-test',
+        answer: { resourceName: 'my-models' },
       })
     })
     expect(onSuccess).toHaveBeenCalledTimes(1)
@@ -140,7 +150,7 @@ describe('ApiKeyDialog', () => {
 
   it('loads form fields and stores a key using the distinct integration ID', async () => {
     const user = userEvent.setup()
-    const { onSuccess } = renderDialog({
+    const { onSuccess, fetchFake } = renderDialog({
       ...providerFixture('deployment-models', 'Deployment models'),
       integrationID: 'azure',
     })
@@ -149,24 +159,26 @@ describe('ApiKeyDialog', () => {
     await user.type(screen.getByLabelText('Enter Azure Resource Name'), 'fixture-resource')
     await user.click(screen.getByRole('button', { name: 'Connect' }))
     await waitFor(() =>
-      expect(providerCredentialsApi.set).toHaveBeenCalledExactlyOnceWith('azure', 'fixture-key', {
-        resourceName: 'fixture-resource',
+      expect(fetchFake.lastRequest('POST', '/api/providers/azure/credentials')?.body).toEqual({
+        apiKey: 'fixture-key',
+        answer: { resourceName: 'fixture-resource' },
       }),
     )
     expect(onSuccess).toHaveBeenCalledOnce()
   })
 
   it('shows only server-declared environment names for the authentication integration', async () => {
-    vi.mocked(oauthApi.getAuthMethods).mockResolvedValue({
-      'auth-provider': [{ type: 'key' }, { type: 'env', names: ['DECLARED_TOKEN'] }],
-    })
-    renderDialog({
+    const { fetchFake } = renderDialog({
       ...providerFixture('model-provider', 'Models'),
       integrationID: 'auth-provider',
+    }, {
+      authMethods: {
+        'auth-provider': [{ type: 'key' }, { type: 'env', names: ['DECLARED_TOKEN'] }],
+      },
     })
     expect(await screen.findByText('DECLARED_TOKEN')).toBeInTheDocument()
     expect(screen.queryByText('MODEL-PROVIDER_API_KEY')).not.toBeInTheDocument()
-    expect(providerCredentialsApi.set).not.toHaveBeenCalled()
+    expect(fetchFake.requests.filter((request) => request.method === 'POST')).toEqual([])
   })
 
   it('keeps Connect disabled until the required key method field is filled', async () => {
@@ -184,10 +196,12 @@ describe('ApiKeyDialog', () => {
 
   it('shows the upstream validation failure without reporting success', async () => {
     const user = userEvent.setup()
-    vi.mocked(providerCredentialsApi.set).mockRejectedValue(
-      new FetchError('Missing required form field: resourceName', 502, 'InvalidRequestError'),
-    )
-    const { onSuccess } = renderDialog(azureProvider)
+    const { onSuccess } = renderDialog(azureProvider, {
+      save: () => ({
+        status: 502,
+        json: { error: 'Missing required form field: resourceName', code: 'InvalidRequestError' },
+      }),
+    })
 
     await user.type(await screen.findByLabelText('API Key'), 'az-test')
     await user.type(screen.getByLabelText('Enter Azure Resource Name'), 'my-models')
@@ -201,41 +215,42 @@ describe('ApiKeyDialog', () => {
 
   it('keeps Connect enabled while a conditional required field is hidden and renders external fields', async () => {
     const user = userEvent.setup()
-    vi.mocked(oauthApi.getAuthMethods).mockResolvedValue({
-      azure: [
-        {
-          type: 'key',
-          label: 'API key',
-          form: [
-            {
-              key: 'deploymentType',
-              type: 'string',
-              title: 'Deployment',
-              required: true,
-              default: 'github.com',
-              options: [
-                { value: 'github.com', label: 'GitHub.com' },
-                { value: 'enterprise', label: 'GitHub Enterprise' },
-              ],
-            },
-            {
-              key: 'enterpriseUrl',
-              type: 'string',
-              title: 'Enterprise URL',
-              required: true,
-              when: [{ key: 'deploymentType', op: 'eq', value: 'enterprise' }],
-            },
-            {
-              key: 'docs',
-              type: 'external',
-              url: 'https://example.com/docs',
-              title: 'Read the docs',
-            },
-          ],
-        },
-      ],
+    renderDialog(azureProvider, {
+      authMethods: {
+        azure: [
+          {
+            type: 'key',
+            label: 'API key',
+            form: [
+              {
+                key: 'deploymentType',
+                type: 'string',
+                title: 'Deployment',
+                required: true,
+                default: 'github.com',
+                options: [
+                  { value: 'github.com', label: 'GitHub.com' },
+                  { value: 'enterprise', label: 'GitHub Enterprise' },
+                ],
+              },
+              {
+                key: 'enterpriseUrl',
+                type: 'string',
+                title: 'Enterprise URL',
+                required: true,
+                when: [{ key: 'deploymentType', op: 'eq', value: 'enterprise' }],
+              },
+              {
+                key: 'docs',
+                type: 'external',
+                url: 'https://example.com/docs',
+                title: 'Read the docs',
+              },
+            ],
+          },
+        ],
+      },
     })
-    renderDialog(azureProvider)
 
     await user.type(await screen.findByLabelText('API Key'), 'az-test')
 

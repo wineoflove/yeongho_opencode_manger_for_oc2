@@ -1,7 +1,6 @@
 import type { AllowedText } from './core'
 
 export const shellAllowed: readonly AllowedText[] = [
-  { file: 'src/components/navigation/MoreDrawer.tsx', text: 'Manager v', reason: 'Product name and version prefix' },
   { file: 'src/components/ui/alert.tsx', text: 'Alert', reason: 'React DevTools displayName' },
   { file: 'src/components/ui/alert.tsx', text: 'AlertTitle', reason: 'React DevTools displayName' },
   { file: 'src/components/ui/alert.tsx', text: 'AlertDescription', reason: 'React DevTools displayName' },

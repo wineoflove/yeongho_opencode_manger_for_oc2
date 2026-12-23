@@ -27,11 +27,11 @@ interface PreviewWorkspaceProps {
 
 type ViewportPreset = 'mobile' | 'tablet' | 'full'
 
-const VIEWPORT_WIDTHS: Record<ViewportPreset, number | null> = {
+const VIEWPORT_WIDTHS = {
   mobile: 390,
   tablet: 820,
   full: null,
-}
+} satisfies Record<ViewportPreset, number | null>
 
 const VIEWPORT_PRESETS: Array<{
   preset: ViewportPreset
@@ -141,11 +141,11 @@ export function PreviewWorkspace({ isOpen, directory, compact }: PreviewWorkspac
         if (requestIdRef.current !== requestId) return
         setSession({ targetPort: port, path, renderKey: requestId, data })
       })
-      .catch((error: unknown) => {
+      .catch((cause: unknown) => {
         if (requestIdRef.current !== requestId) return
         sessionPortRef.current = null
         activePathRef.current = null
-        setSessionError(getOpenCodeApiErrorMessage(error, t('Failed to start preview')))
+        setSessionError(getOpenCodeApiErrorMessage(cause, t('Failed to start preview')))
       })
   }, [])
 
@@ -194,8 +194,8 @@ export function PreviewWorkspace({ isOpen, directory, compact }: PreviewWorkspac
       .then((data) => {
         window.open(buildPreviewStartUrl(data, requestedPath), '_blank', 'noopener,noreferrer')
       })
-      .catch((error: unknown) => {
-        setSessionError(getOpenCodeApiErrorMessage(error, t('Failed to open preview')))
+      .catch((cause: unknown) => {
+        setSessionError(getOpenCodeApiErrorMessage(cause, t('Failed to open preview')))
       })
   }, [requestedPort, requestedPath])
 

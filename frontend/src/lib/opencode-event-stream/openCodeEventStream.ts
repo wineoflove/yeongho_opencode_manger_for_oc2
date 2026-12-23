@@ -1,6 +1,12 @@
 import { DEFAULTS } from '@opencode-manager/shared/config'
-import { LOCAL_OPENCODE_SERVER_ID, type SSEEventEnvelope } from '@opencode-manager/shared/schemas'
+import {
+  LOCAL_OPENCODE_SERVER_ID,
+  type OpenCodeStreamEvent,
+} from '@opencode-manager/shared/schemas'
+import { parseJsonText, JsonValueSchema, type JsonValue } from '@opencode-manager/shared/utils'
+import { z } from 'zod'
 import { createBrowserEventStreamTransport } from './browserTransport'
+import { parseStreamEventPayload } from './eventSchemas'
 import type {
   EventStreamHealthState,
   EventStreamStatusHandler,
@@ -34,9 +40,25 @@ interface OpenCodeEventStreamOptions {
 
 const { RECONNECT_DELAY_MS, MAX_RECONNECT_DELAY_MS, CONNECT_TIMEOUT_MS, STALL_THRESHOLD_MS, WATCHDOG_TICK_MS } = DEFAULTS.SSE
 
+const StreamEnvelopeSchema = z.looseObject({
+  payload: JsonValueSchema.optional(),
+  directory: JsonValueSchema.optional(),
+  serverId: JsonValueSchema.optional(),
+})
+
+const ConnectedPayloadSchema = z.object({
+  clientId: z.string().optional(),
+  connected: z.number().optional(),
+  total: z.number().optional(),
+})
+
+const ResyncPayloadSchema = z.object({
+  serverId: z.string().optional(),
+})
+
 export class OpenCodeEventStream {
   private connection: { close(): void } | null = null
-  private readonly transport: EventStreamTransport
+  private transport: EventStreamTransport
   private subscribers = new Map<string, Subscriber>()
   private directoryRefCounts = new Map<string, number>()
   private pendingDirectories = new Set<string>()
@@ -64,10 +86,17 @@ export class OpenCodeEventStream {
   constructor(options: OpenCodeEventStreamOptions = {}) {
     this.transport = options.transport ?? createBrowserEventStreamTransport()
 
-    if (typeof window !== 'undefined') {
+    if ('window' in globalThis) {
       window.addEventListener('pagehide', this.handlePageHide)
       window.addEventListener('pageshow', this.handlePageShow)
     }
+  }
+
+  setTransport(transport: EventStreamTransport): void {
+    this.disconnect()
+    this.subscribers.clear()
+    this.directoryRefCounts.clear()
+    this.transport = transport
   }
 
   subscribeGlobalMonitor(input: SubscriberInput): GlobalMonitorSubscription {
@@ -197,16 +226,13 @@ export class OpenCodeEventStream {
   }
 
   private buildUrl(): string {
-    const url = new URL('/api/sse/stream', window.location.origin)
-    const directories = Array.from(this.directoryRefCounts.keys())
-    if (directories.length > 0) {
-      url.searchParams.set('directories', directories.join(','))
-    }
-    return url.toString()
+    return new URL('/api/sse/stream', window.location.origin).toString()
   }
 
   private connect(): void {
     if (this.connection) return
+
+    this.pendingDirectories = new Set(this.directoryRefCounts.keys())
 
     this.connection = this.transport.open(this.buildUrl(), {
       onOpen: () => this.handleOpen(),
@@ -266,27 +292,18 @@ export class OpenCodeEventStream {
   }
 
   private handleMessage(data: string): void {
-    try {
-      this.markActivity()
-      this.broadcast(flattenEventEnvelope(JSON.parse(data)))
-    } catch {
-      this.markActivity()
-    }
+    this.markActivity()
+    const event = flattenEventEnvelope(parseJsonText(data))
+    if (event) this.broadcast(event)
   }
 
   private handleConnected(data: string): void {
-    try {
-      const parsed = JSON.parse(data) as { clientId?: unknown; connected?: unknown; total?: unknown }
-      if (typeof parsed.clientId === 'string') {
-        this.clientId = parsed.clientId
-      }
-      if (typeof parsed.connected === 'number') {
-        this.upstreamConnectedCount = parsed.connected
-      }
-      if (typeof parsed.total === 'number') {
-        this.upstreamTotalCount = parsed.total
-      }
-    } catch {
+    const payload = ConnectedPayloadSchema.safeParse(parseJsonText(data))
+    if (payload.success) {
+      if (payload.data.clientId !== undefined) this.clientId = payload.data.clientId
+      if (payload.data.connected !== undefined) this.upstreamConnectedCount = payload.data.connected
+      if (payload.data.total !== undefined) this.upstreamTotalCount = payload.data.total
+    } else {
       this.clientId = null
     }
 
@@ -340,7 +357,6 @@ export class OpenCodeEventStream {
     this.upstreamConnectedCount = null
     this.upstreamTotalCount = null
     this.lastEventAt = null
-    this.pendingDirectories = new Set(this.directoryRefCounts.keys())
     this.notifyStatusChange(false)
     this.notifyHealth()
   }
@@ -427,10 +443,10 @@ export class OpenCodeEventStream {
     })
   }
 
-  private broadcast(data: unknown): void {
+  private broadcast(event: OpenCodeStreamEvent): void {
     this.subscribers.forEach((subscriber) => {
       try {
-        subscriber.onEvent(data)
+        subscriber.onEvent(event)
       } catch {
         void 0
       }
@@ -494,30 +510,31 @@ export class OpenCodeEventStream {
 
 function parseResyncServerId(data?: string): string | undefined {
   if (!data) return undefined
-  try {
-    const parsed = JSON.parse(data) as { serverId?: unknown }
-    return typeof parsed.serverId === 'string' ? parsed.serverId : undefined
-  } catch {
-    return undefined
-  }
+  const payload = ResyncPayloadSchema.safeParse(parseJsonText(data))
+  return payload.success ? payload.data.serverId : undefined
 }
 
-function flattenEventEnvelope(parsed: unknown): unknown {
-  if (
-    parsed !== null &&
-    typeof parsed === 'object' &&
-    'payload' in parsed &&
-    (parsed as { payload: unknown }).payload !== null &&
-    typeof (parsed as { payload: unknown }).payload === 'object'
-  ) {
-    const { payload, directory, serverId } = parsed as SSEEventEnvelope
-    return {
-      ...payload,
-      ...(typeof directory === 'string' ? { directory } : {}),
-      ...(typeof serverId === 'string' ? { serverId } : {}),
-    }
-  }
-  return parsed
+function flattenEventEnvelope(frame: JsonValue | null): OpenCodeStreamEvent | null {
+  const envelope = StreamEnvelopeSchema.safeParse(frame)
+  if (!envelope.success) return null
+
+  const payload = envelope.data.payload
+  const event =
+    (payload === undefined ? null : parseStreamEventPayload(payload)) ??
+    parseStreamEventPayload(frame)
+  if (!event) return null
+
+  const flattened: OpenCodeStreamEvent = { ...event }
+  const directory = optionalString(envelope.data.directory)
+  const serverId = optionalString(envelope.data.serverId)
+  if (directory !== undefined) flattened.directory = directory
+  if (serverId !== undefined) flattened.serverId = serverId
+  return flattened
+}
+
+function optionalString(value: JsonValue | undefined): string | undefined {
+  const parsed = z.string().safeParse(value)
+  return parsed.success ? parsed.data : undefined
 }
 
 export const openCodeEventStream = new OpenCodeEventStream()

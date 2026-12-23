@@ -7,7 +7,8 @@ export const REMOTE_ACCESS_HEADER_NAME_MAX_LENGTH = 128;
 export const REMOTE_ACCESS_HEADERS_MAX_ENCODED_LENGTH = 1800;
 export const CLOUDFLARE_ACCESS_HEADER_NAMES = ["CF-Access-Client-Id", "CF-Access-Client-Secret"] as const;
 export const DEVICE_PAIRING_PATH = "/pair";
-export const DEVICE_PAIRING_CODE_TTL_SECONDS = 180;
+export const DEVICE_PAIRING_CONNECT_PATH = "/auth/connect";
+export const DEVICE_PAIRING_CODE_TTL_SECONDS = 300;
 
 export const DEVICE_PAIRING_ERROR_CODES = {
   PAIRING_CODE_INVALID: "PAIRING_CODE_INVALID",
@@ -39,7 +40,6 @@ const BLOCKED_REMOTE_ACCESS_HEADER_NAMES = new Set([
   "cf-connecting-ip",
 ]);
 
-/** Reports whether a header name is reserved by the transport or uses the proxy- prefix. */
 export function isBlockedRemoteAccessHeaderName(name: string): boolean {
   const normalized = name.trim().toLowerCase();
   return BLOCKED_REMOTE_ACCESS_HEADER_NAMES.has(normalized) || normalized.startsWith("proxy-");
@@ -80,7 +80,6 @@ export const RemoteAccessHeaderListSchema = z
     `Remote access headers are too long to fit in a QR code (limit ${REMOTE_ACCESS_HEADERS_MAX_ENCODED_LENGTH} encoded characters)`,
   );
 
-/** Serializes a remote-access header into the `Name:Value` form carried by the link `h` parameter. */
 export function formatRemoteAccessHeaderParam(header: RemoteAccessHeader): string {
   return `${header.name}:${header.value}`;
 }
@@ -152,7 +151,12 @@ export const DevicePairingLinksResponseSchema = z.object({
   browserLink: z.string(),
   expiresAt: z.string(),
   headerNames: z.array(z.string()),
+  statusId: z.string().min(1).optional(),
   warnings: z.array(DevicePairingLinkWarningSchema),
+});
+
+export const DevicePairingStatusResponseSchema = z.object({
+  active: z.boolean(),
 });
 
 export const PairedDeviceSchema = z.object({
@@ -185,28 +189,75 @@ export type DevicePairingUnavailableReason = z.infer<typeof DevicePairingUnavail
 export type DevicePairingAvailability = z.infer<typeof DevicePairingAvailabilitySchema>;
 export type CreateDevicePairingLinksRequest = z.infer<typeof CreateDevicePairingLinksRequestSchema>;
 export type DevicePairingLinksResponse = z.infer<typeof DevicePairingLinksResponseSchema>;
+export type DevicePairingStatusResponse = z.infer<typeof DevicePairingStatusResponseSchema>;
 export type PairedDevice = z.infer<typeof PairedDeviceSchema>;
 export type PairedDevicesResponse = z.infer<typeof PairedDevicesResponseSchema>;
 export type DevicePairingErrorCode =
   (typeof DEVICE_PAIRING_ERROR_CODES)[keyof typeof DEVICE_PAIRING_ERROR_CODES];
 
-/** Builds the browser pairing link whose code stays in the URL fragment. */
 export function buildManagerBrowserPairingLink(origin: string, code: string): string {
-  return `${trimUrlTrailingSlashes(origin)}${DEVICE_PAIRING_PATH}#c=${encodeURIComponent(code)}`;
+  return `${trimUrlTrailingSlashes(origin)}${DEVICE_PAIRING_CONNECT_PATH}/${encodeURIComponent(code)}`;
 }
 
-/** Reads a pairing code from a URL fragment, or null when the fragment holds no valid code. */
 export function readPairingCodeFromHash(hash: string): string | null {
   const code = new URLSearchParams(hash.replace(/^#/, "")).get("c");
   const parsed = DevicePairingCodeSchema.safeParse(code);
   return parsed.success ? parsed.data : null;
 }
 
-/** Parses a browser pairing link into its origin and code, or null when the text is not one. */
-export function parseManagerBrowserPairingLink(text: string): { origin: string; code: string } | null {
-  const url = parseHttpUrl(text.trim());
+const CONNECT_PAIRING_PREFIX = `${DEVICE_PAIRING_CONNECT_PATH}/`;
+const ManagerPairingPayloadSchema = z.object({
+  code: DevicePairingCodeSchema,
+  urls: z.array(z.string()).min(1),
+});
+
+function readCleanPairingOrigin(value: string | undefined): string | null {
+  if (value === undefined) return null;
+  const url = parseHttpUrl(value.trim());
   if (!url) return null;
-  if (url.pathname !== DEVICE_PAIRING_PATH) return null;
-  const code = readPairingCodeFromHash(url.hash);
-  return code === null ? null : { origin: url.origin, code };
+  if (url.username || url.password || url.search || url.hash) return null;
+  if (url.pathname !== "/") return null;
+  return url.origin;
+}
+
+function readConnectPairingCode(url: URL): string | null {
+  if (url.username || url.password || url.search || url.hash) return null;
+  if (!url.pathname.startsWith(CONNECT_PAIRING_PREFIX)) return null;
+  const encoded = url.pathname.slice(CONNECT_PAIRING_PREFIX.length);
+  if (encoded.length === 0 || encoded.includes("/")) return null;
+  let code: string;
+  try {
+    code = decodeURIComponent(encoded);
+  } catch {
+    return null;
+  }
+  const parsed = DevicePairingCodeSchema.safeParse(code);
+  return parsed.success ? parsed.data : null;
+}
+
+function parseManagerPairingPayload(text: string): { origin: string; code: string } | null {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const parsed = ManagerPairingPayloadSchema.safeParse(payload);
+  if (!parsed.success) return null;
+  const origin = readCleanPairingOrigin(parsed.data.urls[0]);
+  if (origin === null) return null;
+  return { origin, code: parsed.data.code };
+}
+
+export function parseManagerBrowserPairingLink(text: string): { origin: string; code: string } | null {
+  const trimmed = text.trim();
+  const url = parseHttpUrl(trimmed);
+  if (url) {
+    const connectCode = readConnectPairingCode(url);
+    if (connectCode !== null) return { origin: url.origin, code: connectCode };
+    if (url.pathname !== DEVICE_PAIRING_PATH) return null;
+    const code = readPairingCodeFromHash(url.hash);
+    return code === null ? null : { origin: url.origin, code };
+  }
+  return parseManagerPairingPayload(trimmed);
 }

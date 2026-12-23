@@ -13,69 +13,112 @@ import { Combobox } from '@/components/ui/combobox'
 import { Label } from '@/components/ui/label'
 import { RefreshCw, Loader2 } from 'lucide-react'
 import { settingsApi } from '@/api/settings'
-import type { ModelConfig, ProviderConfig } from '@/api/types/settings'
 import { msg, t, tn } from '@/i18n/translate'
-
-type ConfigModel = Partial<ModelConfig> & {
-  limit?: {
-    context?: number
-    input?: number
-    output?: number
-  }
-} & Record<string, unknown>
-
-type ConfigProvider = Omit<Partial<ProviderConfig>, 'models' | 'env'> & {
-  api?: string
-  npm?: string
-  env?: string[]
-  models?: Record<string, ConfigModel>
-} & Record<string, unknown>
+import type { OpenCodeProviderConfig, OpenCodeProviderModelConfig } from '@opencode-manager/shared/opencode'
+import type { OpenCodeProviderModelPatch } from '@/api/types/settings'
+import { JsonObjectSchema, parseJsonText, type JsonObject, type JsonValue } from '@opencode-manager/shared/utils'
 
 const handledModelKeys = new Set([
-  'id',
-  'providerID',
-  'api',
+  'modelID',
   'name',
   'family',
+  'releaseDate',
+  'package',
+  'settings',
+  'headers',
   'capabilities',
   'cost',
-  'limit',
-  'status',
-  'options',
-  'headers',
-  'release_date',
   'variants',
+  'limit',
 ])
 
-function parseJsonObject(value: string): Record<string, unknown> | null {
-  try {
-    const parsed = JSON.parse(value) as unknown
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>
-    }
-    return null
-  } catch {
-    return null
-  }
+const stringRecordSchema = z.record(z.string(), z.string())
+
+const costEntrySchema = z.object({
+  tier: z.object({ type: z.literal('context'), size: z.number() }).optional(),
+  input: z.number(),
+  output: z.number(),
+  cache: z.object({ read: z.number().optional(), write: z.number().optional() }).optional(),
+})
+
+const costSchema = z.union([costEntrySchema, z.array(costEntrySchema)])
+
+const variantSchema = z.object({
+  id: z.string(),
+  settings: JsonObjectSchema.optional(),
+  headers: stringRecordSchema.optional(),
+  body: JsonObjectSchema.optional(),
+})
+
+const variantsSchema = z.array(variantSchema)
+
+type ModelCost = z.infer<typeof costSchema>
+
+type ModelVariant = z.infer<typeof variantsSchema>[number]
+
+function parseJson(value: string): JsonValue | undefined {
+  return parseJsonText(value) ?? undefined
 }
 
-function stringifyJson(value: unknown): string {
-  if (!value || (typeof value === 'object' && !Array.isArray(value) && Object.keys(value as Record<string, unknown>).length === 0)) {
+function parseJsonObject(value: string): JsonObject | undefined {
+  const parsed = JsonObjectSchema.safeParse(parseJson(value))
+  return parsed.success ? parsed.data : undefined
+}
+
+function stringifyJson(value: JsonValue | undefined): string {
+  const object = JsonObjectSchema.safeParse(value)
+  if (!value || (object.success && Object.keys(object.data).length === 0)) {
     return ''
   }
 
   return JSON.stringify(value, null, 2)
 }
 
-function parseOptionalJsonField(value: string): Record<string, unknown> | undefined {
+function parseOptionalJsonField(value: string): JsonObject | undefined {
   if (!value.trim()) return undefined
-  return parseJsonObject(value) ?? undefined
+  return parseJsonObject(value)
+}
+
+
+function parseOptionalCostField(value: string): ModelCost | undefined {
+  if (!value.trim()) return undefined
+  const parsed = costSchema.safeParse(parseJson(value))
+  return parsed.success ? parsed.data : undefined
+}
+
+function parseOptionalVariantsField(value: string): ModelVariant[] | undefined {
+  if (!value.trim()) return undefined
+  const parsed = variantsSchema.safeParse(parseJson(value))
+  return parsed.success ? parsed.data : undefined
+}
+
+function parseOptionalHeadersField(value: string): Record<string, string> | undefined {
+  if (!value.trim()) return undefined
+  const parsed = stringRecordSchema.safeParse(parseJson(value))
+  return parsed.success ? parsed.data : undefined
 }
 
 function parseOptionalNumber(value: string): number | undefined {
   if (!value.trim()) return undefined
   const parsed = Number(value)
   return Number.isFinite(parsed) ? parsed : undefined
+}
+
+function withRemovedKeysAsNull(previous: JsonValue, next: JsonObject): JsonObject {
+  const previousObject = JsonObjectSchema.safeParse(previous)
+  if (!previousObject.success) return next
+
+  const patch: JsonObject = { ...next }
+  for (const key of Object.keys(previousObject.data)) {
+    if (!(key in next)) patch[key] = null
+  }
+  for (const [key, value] of Object.entries(next)) {
+    const nestedNext = JsonObjectSchema.safeParse(value)
+    if (nestedNext.success) {
+      patch[key] = withRemovedKeysAsNull(previousObject.data[key], nestedNext.data)
+    }
+  }
+  return patch
 }
 
 function sanitizeModelId(modelId: string): string {
@@ -90,13 +133,13 @@ function prettifyModelName(modelId: string): string {
     .replace(/\b\w/g, (c) => c.toUpperCase())
 }
 
-function jsonObjectField(message: string) {
+function jsonField<T>(errorMessage: string, parse: (value: string) => T | undefined) {
   return z.string().superRefine((value, ctx) => {
     if (!value.trim()) return
-    if (!parseJsonObject(value)) {
+    if (parse(value) === undefined) {
       ctx.addIssue({
         code: 'custom',
-        message,
+        message: t(errorMessage),
       })
     }
   })
@@ -106,28 +149,25 @@ const modelFormSchema = z.object({
   providerId: z.string(),
   modelId: z.string().min(1, msg('Model ID is required')).regex(/^[a-zA-Z0-9._-]+$/, msg('Must use only letters, numbers, dots, hyphens, and underscores')),
   backingModelId: z.string(),
-  providerModelProviderId: z.string(),
   displayName: z.string(),
   family: z.string(),
-  status: z.enum(['none', 'alpha', 'beta', 'deprecated', 'active']),
   releaseDate: z.string(),
-  apiUrl: z.string(),
-  apiNpm: z.string(),
+  modelPackage: z.string(),
   contextLimit: z.string(),
   inputLimit: z.string(),
   outputLimit: z.string(),
-  capabilitiesJson: jsonObjectField(msg('Capabilities must be a valid JSON object')),
-  costJson: jsonObjectField(msg('Cost must be a valid JSON object')),
-  optionsJson: jsonObjectField(msg('Options must be a valid JSON object')),
-  headersJson: jsonObjectField(msg('Headers must be a valid JSON object')),
-  variantsJson: jsonObjectField(msg('Variants must be a valid JSON object')),
-  extraJson: jsonObjectField(msg('Advanced fields must be a valid JSON object')),
+  settingsJson: jsonField(msg('Settings must be a valid JSON object'), parseJsonObject),
+  headersJson: jsonField(msg('Headers must be a valid JSON object of strings'), parseOptionalHeadersField),
+  capabilitiesJson: jsonField(msg('Capabilities must be a valid JSON object'), parseJsonObject),
+  costJson: jsonField(msg('Cost must be a valid cost object or array'), parseOptionalCostField),
+  variantsJson: jsonField(msg('Variants must be a valid variants array'), parseOptionalVariantsField),
+  extraJson: jsonField(msg('Advanced fields must be a valid JSON object'), parseJsonObject),
   createNewProvider: z.boolean(),
   newProviderType: z.enum(['api', 'npm']),
   newProviderId: z.string(),
   newProviderName: z.string().optional(),
   newProviderBaseUrl: z.string().optional(),
-  newProviderNpm: z.string().optional(),
+  newProviderPackage: z.string().optional(),
 }).superRefine((data, ctx) => {
   if (data.createNewProvider) {
     if (!data.newProviderId?.trim()) {
@@ -138,8 +178,8 @@ const modelFormSchema = z.object({
     if (data.newProviderType === 'api' && !data.newProviderBaseUrl?.trim()) {
       ctx.addIssue({ code: 'custom', message: t('Base URL is required for API providers'), path: ['newProviderBaseUrl'] })
     }
-    if (data.newProviderType === 'npm' && !data.newProviderNpm?.trim()) {
-      ctx.addIssue({ code: 'custom', message: t('NPM package is required for npm providers'), path: ['newProviderNpm'] })
+    if (data.newProviderType === 'npm' && !data.newProviderPackage?.trim()) {
+      ctx.addIssue({ code: 'custom', message: t('NPM package is required for npm providers'), path: ['newProviderPackage'] })
     }
   } else {
     if (!data.providerId?.trim()) {
@@ -166,20 +206,20 @@ export interface NewProviderConfig {
   type: 'api' | 'npm'
   name?: string
   baseUrl?: string
-  npm?: string
+  package?: string
 }
 
 interface OpenCodeModelDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  onSubmit: (providerId: string, modelId: string, model: ConfigModel, newProvider?: NewProviderConfig) => void
+  onSubmit: (providerId: string, modelId: string, model: OpenCodeProviderModelPatch, newProvider?: NewProviderConfig) => void
   availableProviders: string[]
-  existingProviders?: Record<string, ConfigProvider>
+  existingProviders?: Record<string, OpenCodeProviderConfig>
   selectedProviderId: string
   editingModel?: {
     providerId: string
     modelId: string
-    model: ConfigModel
+    model: OpenCodeProviderModelConfig
   }
 }
 
@@ -201,21 +241,18 @@ export function OpenCodeModelDialog({
       return {
         providerId: editingModel.providerId,
         modelId: editingModel.modelId,
-        backingModelId: typeof editingModel.model.id === 'string' ? editingModel.model.id : '',
-        providerModelProviderId: typeof editingModel.model.providerID === 'string' ? editingModel.model.providerID : '',
+        backingModelId: editingModel.model.modelID || '',
         displayName: editingModel.model.name || '',
         family: editingModel.model.family || '',
-        status: (editingModel.model.status as ModelFormValues['status']) || 'none',
-        releaseDate: editingModel.model.release_date || '',
-        apiUrl: editingModel.model.api?.url || '',
-        apiNpm: editingModel.model.api?.npm || '',
+        releaseDate: editingModel.model.releaseDate || '',
+        modelPackage: editingModel.model.package || '',
         contextLimit: editingModel.model.limit?.context?.toString() || '',
         inputLimit: editingModel.model.limit?.input?.toString() || '',
         outputLimit: editingModel.model.limit?.output?.toString() || '',
+        settingsJson: stringifyJson(editingModel.model.settings),
+        headersJson: stringifyJson(editingModel.model.headers),
         capabilitiesJson: stringifyJson(editingModel.model.capabilities),
         costJson: stringifyJson(editingModel.model.cost),
-        optionsJson: stringifyJson(editingModel.model.options),
-        headersJson: stringifyJson(editingModel.model.headers),
         variantsJson: stringifyJson(editingModel.model.variants),
         extraJson: stringifyJson(extraEntries),
         createNewProvider: false,
@@ -223,7 +260,7 @@ export function OpenCodeModelDialog({
         newProviderId: '',
         newProviderName: '',
         newProviderBaseUrl: '',
-        newProviderNpm: '',
+        newProviderPackage: '',
       }
     }
 
@@ -231,20 +268,17 @@ export function OpenCodeModelDialog({
       providerId: selectedProviderId || availableProviders[0] || '',
       modelId: '',
       backingModelId: '',
-      providerModelProviderId: '',
       displayName: '',
       family: '',
-      status: 'none',
       releaseDate: '',
-      apiUrl: '',
-      apiNpm: '',
+      modelPackage: '',
       contextLimit: '',
       inputLimit: '',
       outputLimit: '',
+      settingsJson: '',
+      headersJson: '',
       capabilitiesJson: '',
       costJson: '',
-      optionsJson: '',
-      headersJson: '',
       variantsJson: '',
       extraJson: '',
       createNewProvider: availableProviders.length === 0,
@@ -252,7 +286,7 @@ export function OpenCodeModelDialog({
       newProviderId: '',
       newProviderName: '',
       newProviderBaseUrl: '',
-      newProviderNpm: '',
+      newProviderPackage: '',
     }
   }, [editingModel, selectedProviderId, availableProviders])
 
@@ -281,9 +315,9 @@ export function OpenCodeModelDialog({
     if (createNewProvider) {
       return watchedNewProviderBaseUrl?.trim() || ''
     }
-    const provider = existingProviders?.[watchedProviderId]
-    const options = provider?.options as { baseURL?: string } | undefined
-    return (options?.baseURL || provider?.api || '').trim()
+    const baseURL = existingProviders?.[watchedProviderId]?.settings?.baseURL
+    const trimmedBaseURL = z.string().safeParse(baseURL)
+    return trimmedBaseURL.success ? trimmedBaseURL.data.trim() : ''
   }, [createNewProvider, watchedNewProviderBaseUrl, watchedProviderId, existingProviders])
 
   const discoverModels = useCallback(async (forceRefresh = false) => {
@@ -354,43 +388,41 @@ export function OpenCodeModelDialog({
 
   const handleSubmit = (values: ModelFormValues) => {
     const extra = parseOptionalJsonField(values.extraJson)
-    const capabilities = parseOptionalJsonField(values.capabilitiesJson)
-    const cost = parseOptionalJsonField(values.costJson)
-    const options = parseOptionalJsonField(values.optionsJson)
-    const headers = parseOptionalJsonField(values.headersJson)
-    const variants = parseOptionalJsonField(values.variantsJson)
+    const headers = parseOptionalHeadersField(values.headersJson)
+    const cost = parseOptionalCostField(values.costJson)
+    const variants = parseOptionalVariantsField(values.variantsJson)
 
-    const model: ConfigModel = {
-      ...(extra || {}),
-    }
-
-    if (values.backingModelId.trim()) model.id = values.backingModelId.trim()
-    if (values.providerModelProviderId.trim()) model.providerID = values.providerModelProviderId.trim()
-    if (values.displayName.trim()) model.name = values.displayName.trim()
-    if (values.family.trim()) model.family = values.family.trim()
-    if (values.status !== 'none') model.status = values.status
-    if (values.releaseDate.trim()) model.release_date = values.releaseDate.trim()
-
-    if (values.apiUrl.trim() || values.apiNpm.trim()) {
-      model.api = { url: values.apiUrl.trim(), ...(values.apiNpm.trim() ? { npm: values.apiNpm.trim() } : {}) }
+    const builtModel: OpenCodeProviderModelPatch = {
+      ...(extra ?? {}),
+      modelID: values.backingModelId.trim() || null,
+      name: values.displayName.trim() || null,
+      family: values.family.trim() || null,
+      releaseDate: values.releaseDate.trim() || null,
+      package: values.modelPackage.trim() || null,
     }
 
     const contextLimit = parseOptionalNumber(values.contextLimit)
     const inputLimit = parseOptionalNumber(values.inputLimit)
     const outputLimit = parseOptionalNumber(values.outputLimit)
     if (contextLimit !== undefined || inputLimit !== undefined || outputLimit !== undefined) {
-      model.limit = {
-        ...(contextLimit !== undefined ? { context: contextLimit } : {}),
-        ...(inputLimit !== undefined ? { input: inputLimit } : {}),
-        ...(outputLimit !== undefined ? { output: outputLimit } : {}),
-      } as ConfigModel['limit']
+      const limit: NonNullable<OpenCodeProviderModelConfig['limit']> = {}
+      if (contextLimit !== undefined) limit.context = contextLimit
+      if (inputLimit !== undefined) limit.input = inputLimit
+      if (outputLimit !== undefined) limit.output = outputLimit
+      builtModel.limit = limit
+    } else {
+      builtModel.limit = null
     }
 
-    if (capabilities) model.capabilities = capabilities as ConfigModel['capabilities']
-    if (cost) model.cost = cost as ConfigModel['cost']
-    if (options) model.options = options
-    if (headers) model.headers = headers as Record<string, string>
-    if (variants) model.variants = variants as ConfigModel['variants']
+    builtModel.settings = parseOptionalJsonField(values.settingsJson) ?? null
+    builtModel.headers = headers ?? null
+    builtModel.capabilities = parseOptionalJsonField(values.capabilitiesJson) ?? null
+    builtModel.cost = cost ?? null
+    builtModel.variants = variants ?? null
+
+    const model: OpenCodeProviderModelPatch = editingModel
+      ? { ...builtModel, ...withRemovedKeysAsNull(editingModel.model, builtModel) }
+      : builtModel
 
     let newProvider: NewProviderConfig | undefined
     if (values.createNewProvider) {
@@ -399,7 +431,7 @@ export function OpenCodeModelDialog({
         type: values.newProviderType,
         name: values.newProviderName || undefined,
         baseUrl: values.newProviderBaseUrl || undefined,
-        npm: values.newProviderNpm || undefined,
+        package: values.newProviderPackage || undefined,
       }
     }
 
@@ -517,7 +549,7 @@ export function OpenCodeModelDialog({
                   )}
 
                   {newProviderType === 'npm' && (
-                    <FormField control={form.control} name="newProviderNpm" render={({ field }) => (
+                    <FormField control={form.control} name="newProviderPackage" render={({ field }) => (
                       <FormItem>
                         <FormLabel>{t('NPM Package')}</FormLabel>
                         <FormControl><Input {...field} placeholder={t('e.g., @scope/package')} /></FormControl>
@@ -597,7 +629,7 @@ export function OpenCodeModelDialog({
                 )} />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <FormField control={form.control} name="displayName" render={({ field }) => (
                   <FormItem>
                     <FormLabel>{t('Display Name')}</FormLabel>
@@ -613,64 +645,23 @@ export function OpenCodeModelDialog({
                     <FormMessage />
                   </FormItem>
                 )} />
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <FormField control={form.control} name="status" render={({ field }) => (
+                <FormField control={form.control} name="modelPackage" render={({ field }) => (
                   <FormItem>
-                    <FormLabel>{t('Status')}</FormLabel>
-                    <Select onValueChange={field.onChange} value={field.value}>
-                      <FormControl>
-                        <SelectTrigger><SelectValue placeholder={t('Select status')} /></SelectTrigger>
-                      </FormControl>
-                      <SelectContent>
-                        <SelectItem value="none">{t('None')}</SelectItem>
-                        <SelectItem value="active">{t('Active')}</SelectItem>
-                        <SelectItem value="beta">{t('Beta')}</SelectItem>
-                        <SelectItem value="alpha">{t('Alpha')}</SelectItem>
-                        <SelectItem value="deprecated">{t('Deprecated')}</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <FormMessage />
-                  </FormItem>
-                )} />
-
-                <FormField control={form.control} name="releaseDate" render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Release Date')}</FormLabel>
-                    <FormControl><Input {...field} placeholder="YYYY-MM-DD" /></FormControl>
+                    <FormLabel>{t('Package')}</FormLabel>
+                    <FormControl><Input {...field} placeholder={t('Optional')} /></FormControl>
                     <FormMessage />
                   </FormItem>
                 )} />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <FormField control={form.control} name="providerModelProviderId" render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Model Provider ID')}</FormLabel>
-                    <FormControl><Input {...field} placeholder={t('Optional provider override')} /></FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )} />
-
-                <div className="grid grid-cols-2 gap-4">
-                  <FormField control={form.control} name="apiUrl" render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>API URL</FormLabel>
-                      <FormControl><Input {...field} placeholder={t('Optional')} /></FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )} />
-
-                  <FormField control={form.control} name="apiNpm" render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{t('API NPM')}</FormLabel>
-                      <FormControl><Input {...field} placeholder={t('Optional')} /></FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )} />
-                </div>
-              </div>
+              <FormField control={form.control} name="releaseDate" render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Release Date')}</FormLabel>
+                  <FormControl><Input {...field} placeholder={t('YYYY-MM-DD or YYYY-MM')} /></FormControl>
+                  <FormMessage />
+                </FormItem>
+              )} />
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <FormField control={form.control} name="contextLimit" render={({ field }) => (
@@ -701,9 +692,9 @@ export function OpenCodeModelDialog({
               <div className="space-y-4 rounded-lg border p-4 bg-muted/20">
                 <h4 className="text-sm font-medium">{t('Structured JSON fields')}</h4>
 
-                <FormField control={form.control} name="optionsJson" render={({ field }) => (
+                <FormField control={form.control} name="settingsJson" render={({ field }) => (
                   <FormItem>
-                    <FormLabel>{t('Options JSON')}</FormLabel>
+                    <FormLabel>{t('Settings JSON')}</FormLabel>
                     <FormControl>
                       <Textarea {...field} className="min-h-[120px] font-mono text-xs" placeholder={`{
   "temperature": 1
@@ -754,9 +745,9 @@ export function OpenCodeModelDialog({
                   <FormItem>
                     <FormLabel>{t('Variants JSON')}</FormLabel>
                     <FormControl>
-                      <Textarea {...field} className="min-h-[120px] font-mono text-xs" placeholder={`{
-  "fast": {}
-}`} />
+                      <Textarea {...field} className="min-h-[120px] font-mono text-xs" placeholder={`[
+  { "id": "fast", "settings": {} }
+]`} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>

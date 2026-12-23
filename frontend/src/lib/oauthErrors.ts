@@ -10,18 +10,18 @@ const ERROR_MESSAGES: Record<OAuthErrorCode, string> = {
   ClientError: msg('Could not reach the OpenCode server. Please try again.'),
 }
 
-export function mapOAuthError(err: unknown, context: 'authorize' | 'callback' | 'credential'): string {
+export function mapOAuthError(cause: unknown, context: 'authorize' | 'callback' | 'credential'): string {
   const defaultMessage = context === 'authorize'
     ? t('Failed to initiate OAuth authorization')
     : context === 'callback'
       ? t('Failed to complete OAuth callback')
       : t('Failed to save API key. Please try again.')
 
-  if (!(err instanceof Error)) return defaultMessage
+  if (!(cause instanceof Error)) return defaultMessage
 
-  if (err instanceof FetchError && err.code && isOAuthErrorCode(err.code)) {
-    return t(ERROR_MESSAGES[err.code])
+  if (cause instanceof FetchError && cause.code && isOAuthErrorCode(cause.code)) {
+    return t(ERROR_MESSAGES[cause.code])
   }
 
-  return err.message || defaultMessage
+  return cause.message || defaultMessage
 }

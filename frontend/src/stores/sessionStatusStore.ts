@@ -1,13 +1,10 @@
 import { create } from 'zustand'
 import { LOCAL_OPENCODE_SERVER_ID } from '@opencode-manager/shared/schemas'
-import type { SessionInfo } from '@opencode-manager/shared/opencode'
+import type { SessionInfo, SessionStatus } from '@opencode-manager/shared/opencode'
+import type { ActiveSessions } from '@/api/opencode'
 import { childLifecycle, type BackgroundTaskLifecycle, type ChildOutcome } from '@/lib/backgroundWork'
 
-export type SessionStatusType = 
-  | { type: 'idle' }
-  | { type: 'busy' }
-  | { type: 'compact' }
-  | { type: 'retry'; attempt: number; message: string; next: number }
+export type SessionStatusType = SessionStatus | { type: 'compact' }
 
 interface StatusSnapshotToken {
   revision: number
@@ -34,6 +31,7 @@ interface SessionStatusStore {
   parents: Map<string, string | null>
   directories: Map<string, string>
   sessionServers: Map<string, string>
+  sessionProjects: Map<string, string>
   runningShells: Map<string, RunningShell>
   shellRevisions: Map<string, number>
   shellRevision: number
@@ -42,6 +40,8 @@ interface SessionStatusStore {
   setOutcome: (sessionID: string, outcome: ChildOutcome) => void
   clearOutcome: (sessionID: string) => void
   setOptimisticActive: (sessionID: string, timeoutMs?: number) => void
+  beginCompaction: (sessionID: string) => void
+  endCompaction: (sessionID: string) => void
   replaceStatuses: (statuses: Record<string, SessionStatusType>, token: StatusSnapshotToken) => void
   replaceServerStatuses: (serverId: string, statuses: Record<string, SessionStatusType>, token: StatusSnapshotToken) => void
   applySessionSnapshot: (sessionID: string, session: SessionInfo, token: StatusSnapshotToken) => void
@@ -53,6 +53,7 @@ interface SessionStatusStore {
   setSessionParent: (sessionID: string, parentID: string | null) => void
   setSessionDirectory: (sessionID: string, directory: string) => void
   setSessionServer: (sessionID: string, serverId: string) => void
+  setSessionProject: (sessionID: string, projectID: string) => void
   setShellRunning: (shellID: string, sessionID: string, directory: string) => void
   clearShell: (shellID: string) => void
   replaceRunningShells: (directory: string, shells: Array<{ id: string; sessionID: string }>, token: ShellSnapshotToken) => void
@@ -64,6 +65,7 @@ interface SessionStatusStore {
 const DEFAULT_STATUS: SessionStatusType = { type: 'idle' }
 const OPTIMISTIC_ACTIVE_TIMEOUT_MS = 120_000
 const optimisticActiveTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const preCompactionStatuses = new Map<string, SessionStatusType>()
 const inFlightSnapshots = new Map<number, number>()
 const sessionSnapshotOrders = new Map<string, number>()
 let snapshotOrderCounter = 0
@@ -81,7 +83,7 @@ const clearOptimisticActiveTimer = (sessionID: string): void => {
 
 const getStatusHash = (status: SessionStatusType): string => {
   if (status.type === 'retry') {
-    return `${status.type}:${status.attempt}:${status.message}:${status.next}`
+    return JSON.stringify(status)
   }
   return status.type
 }
@@ -199,7 +201,7 @@ const prunedRevisions = (currentRevisions: Map<string, number>): Map<string, num
   return nextRevisions
 }
 
-export function busyStatusesFromActiveSessions(active: Record<string, unknown>): Record<string, SessionStatusType> {
+export function busyStatusesFromActiveSessions(active: ActiveSessions): Record<string, SessionStatusType> {
   return Object.fromEntries(
     Object.keys(active).map((sessionID) => [sessionID, { type: 'busy' as const }]),
   )
@@ -251,13 +253,14 @@ export const useSessionStatus = create<SessionStatusStore>((set, get) => {
     const knownSessions = markSessionKnown(state.knownSessions, sessionID)
     const unavailableSessions = new Set(state.unavailableSessions)
     unavailableSessions.delete(sessionID)
-    return {
-      statuses,
-      statusCache,
-      ...(knownSessions ? { knownSessions } : {}),
-      unavailableSessions,
-      ...(recordRevisionPatch(state, sessionID) ?? {}),
+    const revisionPatch = recordRevisionPatch(state, sessionID)
+    const patch: Partial<SessionStatusStore> = { statuses, statusCache, unavailableSessions }
+    if (knownSessions) patch.knownSessions = knownSessions
+    if (revisionPatch) {
+      patch.statusRevisions = revisionPatch.statusRevisions
+      patch.revision = revisionPatch.revision
     }
+    return patch
   }
 
   const isLiveAfterCapture = (sessionID: string, captureRevision: number, captureOrder: number): boolean => {
@@ -335,14 +338,15 @@ export const useSessionStatus = create<SessionStatusStore>((set, get) => {
       sameSets(state.unavailableSessions, unavailableSessions)
     ) return null
 
-    return {
+    const patch: Partial<SessionStatusStore> = {
       statuses: newMap,
       statusCache: newCache,
       statusRevisions: nextRevisions,
       knownSessions: nextKnownSessions,
       unavailableSessions,
-      ...(sessionServers === null ? {} : { sessionServers }),
     }
+    if (sessionServers !== null) patch.sessionServers = sessionServers
+    return patch
   }
 
   const pruneRevisionsForRejectedSnapshot = (): void => {
@@ -364,6 +368,7 @@ export const useSessionStatus = create<SessionStatusStore>((set, get) => {
     parents: new Map(),
     directories: new Map(),
     sessionServers: new Map(),
+    sessionProjects: new Map(),
     runningShells: new Map(),
     shellRevisions: new Map(),
     shellRevision: 0,
@@ -380,10 +385,9 @@ export const useSessionStatus = create<SessionStatusStore>((set, get) => {
         const revisionPatch = recordRevisionPatch(get(), sessionID)
         const knownSessions = markSessionKnown(get().knownSessions, sessionID)
         if (revisionPatch || knownSessions) {
-          set({
-            ...(revisionPatch ?? {}),
-            ...(knownSessions ? { knownSessions } : {}),
-          })
+          const patch: Partial<SessionStatusStore> = { ...revisionPatch }
+          if (knownSessions) patch.knownSessions = knownSessions
+          set(patch)
         }
         return
       }
@@ -401,7 +405,8 @@ export const useSessionStatus = create<SessionStatusStore>((set, get) => {
         const outcomes = new Map(state.outcomes)
         outcomes.set(sessionID, outcome)
         const knownSessions = markSessionKnown(state.knownSessions, sessionID)
-        return { outcomes, ...(knownSessions ? { knownSessions } : {}) }
+        if (knownSessions) return { outcomes, knownSessions }
+        return { outcomes }
       })
     },
 
@@ -418,6 +423,7 @@ export const useSessionStatus = create<SessionStatusStore>((set, get) => {
       releaseSnapshot(token)
       if (isLiveAfterCapture(sessionID, token.revision, token.order)) return
       recordSnapshotOrder(sessionID, token.order)
+      if (session.projectID) get().setSessionProject(sessionID, session.projectID)
       if (session.time.idle !== undefined) {
         get().setStatus(sessionID, { type: 'idle' })
         if (session.outcome) get().setOutcome(sessionID, session.outcome)
@@ -454,6 +460,22 @@ export const useSessionStatus = create<SessionStatusStore>((set, get) => {
       }
 
       set((state) => applyStatusPatch(state, sessionID, { type: 'busy' }))
+    },
+
+    beginCompaction: (sessionID: string) => {
+      const currentStatus = get().getStatus(sessionID)
+      if (currentStatus.type !== 'compact') {
+        preCompactionStatuses.set(sessionID, currentStatus)
+      }
+      get().setStatus(sessionID, { type: 'compact' })
+    },
+
+    endCompaction: (sessionID: string) => {
+      const previousStatus = preCompactionStatuses.get(sessionID)
+      if (previousStatus === undefined) return
+      preCompactionStatuses.delete(sessionID)
+      if (get().getStatus(sessionID).type !== 'compact') return
+      get().setStatus(sessionID, previousStatus)
     },
 
     replaceStatuses: (statuses: Record<string, SessionStatusType>, token: StatusSnapshotToken) => {
@@ -572,12 +594,22 @@ export const useSessionStatus = create<SessionStatusStore>((set, get) => {
     },
 
     setSessionServer: (sessionID: string, serverId: string) => {
-      if (serverId === LOCAL_OPENCODE_SERVER_ID) return
-      if (get().sessionServers.get(sessionID) === serverId) return
+      if ((get().sessionServers.get(sessionID) ?? LOCAL_OPENCODE_SERVER_ID) === serverId) return
       set((state) => {
         const sessionServers = new Map(state.sessionServers)
-        sessionServers.set(sessionID, serverId)
+        if (serverId === LOCAL_OPENCODE_SERVER_ID) sessionServers.delete(sessionID)
+        else sessionServers.set(sessionID, serverId)
         return { sessionServers }
+      })
+    },
+
+    setSessionProject: (sessionID: string, projectID: string) => {
+      if (!projectID) return
+      if (get().sessionProjects.get(sessionID) === projectID) return
+      set((state) => {
+        const sessionProjects = new Map(state.sessionProjects)
+        sessionProjects.set(sessionID, projectID)
+        return { sessionProjects }
       })
     },
 
@@ -634,10 +666,10 @@ export const useSessionStatus = create<SessionStatusStore>((set, get) => {
       const revisionsChanged = !sameEntries(currentRevisions, nextRevisions)
       if (!shellsChanged && !revisionsChanged) return
 
-      set({
-        ...(shellsChanged ? { runningShells } : {}),
-        ...(revisionsChanged ? { shellRevisions: nextRevisions } : {}),
-      })
+      const patch: Partial<SessionStatusStore> = {}
+      if (shellsChanged) patch.runningShells = runningShells
+      if (revisionsChanged) patch.shellRevisions = nextRevisions
+      set(patch)
     },
 
     beginShellSnapshot: () => {
@@ -658,6 +690,7 @@ export const useSessionStatus = create<SessionStatusStore>((set, get) => {
 
     forgetSession: (sessionID: string) => {
       clearOptimisticActiveTimer(sessionID)
+      preCompactionStatuses.delete(sessionID)
       const current = get()
       const ownsShell = Array.from(current.runningShells.values()).some((shell) => shell.sessionID === sessionID)
       const hasSession =
@@ -668,6 +701,7 @@ export const useSessionStatus = create<SessionStatusStore>((set, get) => {
         current.parents.has(sessionID) ||
         current.directories.has(sessionID) ||
         current.sessionServers.has(sessionID) ||
+        current.sessionProjects.has(sessionID) ||
         ownsShell
       if (!hasSession && current.unavailableSessions.has(sessionID) && inFlightSnapshots.size === 0) return
 
@@ -681,6 +715,7 @@ export const useSessionStatus = create<SessionStatusStore>((set, get) => {
         const parents = new Map(state.parents)
         const directories = new Map(state.directories)
         const sessionServers = new Map(state.sessionServers)
+        const sessionProjects = new Map(state.sessionProjects)
         const runningShells = new Map(state.runningShells)
         statuses.delete(sessionID)
         statusCache.delete(sessionID)
@@ -689,6 +724,7 @@ export const useSessionStatus = create<SessionStatusStore>((set, get) => {
         parents.delete(sessionID)
         directories.delete(sessionID)
         sessionServers.delete(sessionID)
+        sessionProjects.delete(sessionID)
         const removedShellIDs: string[] = []
         for (const [shellID, shell] of runningShells.entries()) {
           if (shell.sessionID !== sessionID) continue
@@ -704,6 +740,7 @@ export const useSessionStatus = create<SessionStatusStore>((set, get) => {
           parents,
           directories,
           sessionServers,
+          sessionProjects,
           runningShells,
           ...(shellTouchPatch(state, removedShellIDs) ?? {}),
           ...(recordRevisionPatch(state, sessionID) ?? {}),

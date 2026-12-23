@@ -1,5 +1,4 @@
 import { Hono, type Context } from 'hono'
-import { z } from 'zod'
 import {
   UpdateOpenCodeConfigPatchRequestSchema,
   UpdateOpenCodeConfigRequestSchema,
@@ -20,15 +19,21 @@ import {
   OpenCodeConfigRedactedValueError,
   OpenCodeConfigShadowedRemovalError,
   OpenCodeConfigSourceInvalidError,
+  OpenCodeConfigValidationError,
   readOpenCodeConfigFile,
+  readOpenCodeConfigSnapshot,
   withOpenCodeConfigLock,
 } from '../services/opencode-config-file'
+import { readManagedOpenCodeConfig } from '../services/opencode-config-effective'
 import { applyOpenCodeConfigUpdate, toOpenCodeConfigApplyResponse } from '../services/opencode-config-apply'
 import { redactOpenCodeConfigContent, redactOpenCodeConfigFile } from '../services/opencode-config-redact'
+import { patchNamesOpenCodeConfigEntities } from '../services/opencode-config-references'
+import { opencodeServerManager } from '../services/opencode-single-server'
 import { logger } from '../utils/logger'
 
 interface OpenCodeConfigRoutesOptions {
   redactSecrets?: boolean
+  isRestartPending?: () => boolean
 }
 
 async function readMcpStatus(openCodeClient: OpenCodeClient): Promise<McpStatusMap> {
@@ -45,12 +50,19 @@ function mergeMcpServerStatus(views: McpServerView[], status: McpStatusMap) {
   return views.map((view) => {
     const live = status[view.name]
     if (!live) return view
-    return {
-      ...view,
-      status: live.status,
-      ...('error' in live && live.error ? { error: live.error } : {}),
-    }
+    const merged = { ...view, status: live.status }
+    return 'error' in live && live.error ? { ...merged, error: live.error } : merged
   })
+}
+
+function toClientReadErrorResponse(c: Context, cause: unknown, message: string) {
+  if (cause instanceof ClientError) {
+    if (cause.reason === 'Transport') {
+      return c.json({ error: 'OpenCode server unavailable' }, 503)
+    }
+    return c.json({ error: message }, 502)
+  }
+  return c.json({ error: message }, 500)
 }
 
 export function createOpenCodeConfigRoutes(
@@ -59,6 +71,7 @@ export function createOpenCodeConfigRoutes(
   options: OpenCodeConfigRoutesOptions = {},
 ) {
   const app = new Hono()
+  const isRestartPending = options.isRestartPending ?? (() => opencodeServerManager.isRestartPending())
 
   app.get('/', async (c) => {
     try {
@@ -82,7 +95,7 @@ export function createOpenCodeConfigRoutes(
               entry.type === 'document'
                 ? {
                     ...entry,
-                    info: redactOpenCodeConfigContent(entry.info).content as typeof entry.info,
+                    info: redactOpenCodeConfigContent(entry.info).content,
                   }
                 : entry,
             )
@@ -90,30 +103,40 @@ export function createOpenCodeConfigRoutes(
       })
     } catch (error) {
       logger.error('Failed to get effective OpenCode config:', error)
-      if (error instanceof ClientError) {
-        if (error.reason === 'Transport') {
-          return c.json({ error: 'OpenCode server unavailable' }, 503)
-        }
-        return c.json({ error: 'Failed to get effective OpenCode config' }, 502)
-      }
-      return c.json({ error: 'Failed to get effective OpenCode config' }, 500)
+      return toClientReadErrorResponse(c, error, 'Failed to get effective OpenCode config')
+    }
+  })
+
+  app.get('/managed', async (c) => {
+    try {
+      const snapshot = await withOpenCodeConfigLock(readOpenCodeConfigSnapshot)
+      const info = await readManagedOpenCodeConfig(openCodeClient.api, snapshot.sources)
+      return c.json({
+        info: options.redactSecrets
+          ? redactOpenCodeConfigContent(info).content
+          : info,
+      })
+    } catch (error) {
+      logger.error('Failed to get managed OpenCode config:', error)
+      return toClientReadErrorResponse(c, error, 'Failed to get managed OpenCode config')
     }
   })
 
   app.get('/mcp', async (c) => {
     try {
-      const [config, status] = await Promise.all([
-        withOpenCodeConfigLock(readOpenCodeConfigFile),
+      const snapshot = await withOpenCodeConfigLock(readOpenCodeConfigSnapshot)
+      const [info, status] = await Promise.all([
+        readManagedOpenCodeConfig(openCodeClient.api, snapshot.sources),
         readMcpStatus(openCodeClient),
       ])
-      const views = mcpServerViewsFromConfig(config?.content.mcp)
+      const views = mcpServerViewsFromConfig(info.mcp)
       return c.json({
-        revision: config?.revision ?? null,
+        revision: snapshot.revision,
         servers: mergeMcpServerStatus(views, status),
       })
     } catch (error) {
       logger.error('Failed to get OpenCode MCP servers:', error)
-      return c.json({ error: 'Failed to get OpenCode MCP servers' }, 500)
+      return toClientReadErrorResponse(c, error, 'Failed to get OpenCode MCP servers')
     }
   })
 
@@ -152,6 +175,12 @@ export function createOpenCodeConfigRoutes(
       return c.json({ error: 'Invalid config data', details: parsed.error.issues }, 400)
     }
 
+    if (isRestartPending() && patchNamesOpenCodeConfigEntities(parsed.data.patch)) {
+      return c.json({
+        error: 'OpenCode has not loaded the saved configuration yet. Restart OpenCode before editing entries.',
+      }, 409)
+    }
+
     return applyUpdate(c, {
       content: parsed.data.patch,
       source: parsed.data.source,
@@ -176,10 +205,11 @@ async function applyUpdate(
     if (!redactSecrets) {
       return c.json(response.body, response.status)
     }
-    return c.json({
-      ...redactOpenCodeConfigFile(result.config),
-      ...(result.status === 'restart_pending' ? { restartRequired: true } : {}),
-    }, response.status)
+    const redactedConfig = redactOpenCodeConfigFile(result.config)
+    return c.json(
+      result.status === 'restart_pending' ? { ...redactedConfig, restartRequired: true } : redactedConfig,
+      response.status,
+    )
   } catch (error) {
     logger.error('Failed to update OpenCode config:', error)
     if (error instanceof OpenCodeConfigConflictError) {
@@ -198,12 +228,12 @@ async function applyUpdate(
     if (error instanceof OpenCodeConfigRedactedValueError) {
       return c.json({ error: error.message, paths: error.paths }, 400)
     }
-    if (error instanceof z.ZodError) {
-      return c.json({ error: 'Invalid config data', details: error.issues }, 400)
+    if (error instanceof OpenCodeConfigValidationError) {
+      return c.json({ error: 'Invalid config data', validationIssues: error.issues }, 400)
     }
     if (error instanceof SyntaxError) {
       return c.json({ error: 'Invalid config data', details: error.message }, 400)
     }
-    return c.json({ error: 'Failed to update OpenCode config' }, 500)
+    return toClientReadErrorResponse(c, error, 'Failed to update OpenCode config')
   }
 }

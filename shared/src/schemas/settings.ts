@@ -4,8 +4,9 @@ import { OPENCODE_CONFIG_SOURCE_NAMES } from "../config/defaults";
 import { ColorThemeIdSchema, MANAGER_COLOR_THEME_ID } from "../themes";
 import { SessionPermissionModeSchema } from "./session-permissions";
 import { GOAL_MAX_CONTINUATIONS_MIN, GOAL_MAX_CONTINUATIONS_MAX } from "./limits";
-import { SessionSandboxResourcesSchema } from "./session-sandbox";
 import { parseOpenCodeModelRef } from "../opencode/modelRef";
+import { SessionSandboxCpusSchema, SessionSandboxMemoryMibSchema } from "./session-sandbox";
+import { JsonObjectSchema, type JsonValue } from "../utils/json";
 
 export const CustomCommandSchema = z.object({
   name: z.string(),
@@ -75,7 +76,7 @@ export type ActivityWindowMinutes = z.infer<typeof ActivityWindowMinutesSchema>;
 
 export const DEFAULT_ACTIVITY_WINDOW_MINUTES: ActivityWindowMinutes = 30;
 
-export function isActivityWindowMinutes(value: unknown): value is ActivityWindowMinutes {
+export function isActivityWindowMinutes(value: JsonValue | undefined): value is ActivityWindowMinutes {
   return ActivityWindowMinutesSchema.safeParse(value).success;
 }
 
@@ -104,6 +105,7 @@ export const DEFAULT_KEYBOARD_SHORTCUTS = {
   halfPageUp: 'Ctrl+U',
   halfPageDown: 'Ctrl+D',
   speakVisible: 'S',
+  verbosityCycle: '',
 } satisfies Record<string, string>;
 
 export type KeyboardShortcutAction = keyof typeof DEFAULT_KEYBOARD_SHORTCUTS;
@@ -150,8 +152,6 @@ export const ServerEnvVarSchema = z.object({
   value: z.string(),
 });
 
-type ServerEnvVar = z.infer<typeof ServerEnvVarSchema>
-
 export const BLOCKED_SERVER_ENV_KEYS = [
   'OPENCODE_PASSWORD',
   'OPENCODE_SERVER_PASSWORD',
@@ -176,8 +176,8 @@ export const SandboxPreferencesSchema = z.object({
   enabled: z.boolean(),
   gitCredentials: z.boolean().optional(),
   defaultForNewSessions: z.boolean().optional(),
-  cpus: SessionSandboxResourcesSchema.shape.cpus.optional(),
-  memoryMib: SessionSandboxResourcesSchema.shape.memoryMib.optional(),
+  cpus: SessionSandboxCpusSchema.optional(),
+  memoryMib: SessionSandboxMemoryMibSchema.optional(),
   idleStopMinutes: z.number().int().min(1).max(1440).optional(),
   maxRunningVms: z.number().int().min(1).max(32).optional(),
 });
@@ -206,6 +206,20 @@ export const DEFAULT_SESSION_DEFAULTS = {
   goalMaxContinuations: 20,
 } satisfies SessionDefaults;
 
+export const FontSizeSchema = z.enum(['small', 'medium', 'large', 'xlarge']);
+
+export type FontSize = z.infer<typeof FontSizeSchema>;
+
+export const TranscriptVerbositySchema = z.enum(['low', 'medium', 'high']);
+
+export type TranscriptVerbosity = z.infer<typeof TranscriptVerbositySchema>;
+
+export const DEFAULT_TRANSCRIPT_VERBOSITY: TranscriptVerbosity = 'medium';
+
+export function isTranscriptVerbosity(value: JsonValue | undefined): value is TranscriptVerbosity {
+  return TranscriptVerbositySchema.safeParse(value).success;
+}
+
 export const DevicePairingPreferencesSchema = z.object({
   allowPrivateNetworkHttp: z.boolean().optional(),
 });
@@ -215,6 +229,7 @@ export type DevicePairingPreferences = z.infer<typeof DevicePairingPreferencesSc
 export const UserPreferencesSchema = z.object({
   theme: z.enum(["dark", "light", "system"]),
   colorTheme: ColorThemeIdSchema.optional(),
+  fontSize: FontSizeSchema.optional(),
   mode: z.enum(["plan", "build"]),
   defaultModel: z.string().optional(),
   walkthroughModel: z.string().optional(),
@@ -224,6 +239,7 @@ export const UserPreferencesSchema = z.object({
   expandDiffs: z.boolean(),
   expandToolCalls: z.boolean(),
   groupToolCalls: z.boolean(),
+  transcriptVerbosity: TranscriptVerbositySchema.optional(),
   showReasoning: z.boolean(),
   simpleChatMode: z.boolean(),
   leaderKey: z.string().optional(),
@@ -281,25 +297,27 @@ export const DEFAULT_STT_CONFIG: STTConfig = {
 export const DEFAULT_USER_PREFERENCES = {
   theme: "dark" as const,
   colorTheme: MANAGER_COLOR_THEME_ID,
+  fontSize: 'medium' as const,
   mode: "build" as const,
   activityWindowMinutes: DEFAULT_ACTIVITY_WINDOW_MINUTES,
   autoScroll: true,
   expandDiffs: true,
   expandToolCalls: false,
   groupToolCalls: true,
+  transcriptVerbosity: DEFAULT_TRANSCRIPT_VERBOSITY,
   showReasoning: false,
   simpleChatMode: false,
-  keyboardShortcuts: {} as Record<string, string>,
+  keyboardShortcuts: {},
   customCommands: [],
   customAgents: [],
-  gitCredentials: [] as GitCredential[],
-  defaultGitCredentialId: undefined as string | undefined,
+  gitCredentials: [],
+  defaultGitCredentialId: undefined,
   gitIdentity: DEFAULT_GIT_IDENTITY,
   tts: DEFAULT_TTS_CONFIG,
   stt: DEFAULT_STT_CONFIG,
   notifications: DEFAULT_NOTIFICATION_PREFERENCES,
   repoSortMode: 'recent' as const,
-  serverEnvVars: [] as ServerEnvVar[],
+  serverEnvVars: [],
   sandbox: DEFAULT_SANDBOX_PREFERENCES,
   sessionDefaults: DEFAULT_SESSION_DEFAULTS,
   locale: 'ko' as const,
@@ -314,164 +332,6 @@ export const UpdateSettingsRequestSchema = z.object({
   preferences: UserPreferencesSchema.partial(),
 });
 
-export const ProviderApiConfigSchema = z.object({
-  url: z.string(),
-  npm: z.string().optional(),
-});
-
-export type ProviderApiConfig = z.infer<typeof ProviderApiConfigSchema>;
-
-export const ModelCapabilitiesSchema = z.object({
-  temperature: z.boolean(),
-  reasoning: z.boolean(),
-  attachment: z.boolean(),
-  toolcall: z.boolean(),
-  input: z.object({
-    text: z.boolean(),
-    audio: z.boolean(),
-    image: z.boolean(),
-    video: z.boolean(),
-    pdf: z.boolean(),
-  }),
-  output: z.object({
-    text: z.boolean(),
-    audio: z.boolean(),
-    image: z.boolean(),
-    video: z.boolean(),
-    pdf: z.boolean(),
-  }),
-  interleaved: z.union([
-    z.boolean(),
-    z.object({
-      field: z.enum(["reasoning_content", "reasoning_details"]),
-    }),
-  ]),
-});
-
-export const ModelCostSchema = z.object({
-  input: z.number(),
-  output: z.number(),
-  cache: z.object({
-    read: z.number(),
-    write: z.number(),
-  }).optional(),
-  experimentalOver200K: z.object({
-    input: z.number(),
-    output: z.number(),
-    cache: z.object({
-      read: z.number(),
-      write: z.number(),
-    }).optional(),
-  }).optional(),
-});
-
-export const ModelLimitSchema = z.object({
-  context: z.number(),
-  input: z.number().optional(),
-  output: z.number(),
-});
-
-export const ModelConfigSchema = z.object({
-  id: z.string().optional(),
-  providerID: z.string().optional(),
-  api: ProviderApiConfigSchema.optional(),
-  name: z.string().optional(),
-  family: z.string().optional(),
-  capabilities: ModelCapabilitiesSchema.optional(),
-  cost: ModelCostSchema.optional(),
-  limit: ModelLimitSchema.optional(),
-  status: z.enum(["alpha", "beta", "deprecated", "active"]).optional(),
-  options: z.record(z.string(), z.any()).optional(),
-  headers: z.record(z.string(), z.string()).optional(),
-  release_date: z.string().optional(),
-  variants: z.record(z.string(), z.record(z.string(), z.any())).optional(),
-});
-
-export type ModelConfig = z.infer<typeof ModelConfigSchema>;
-
-export const ProviderSourceSchema = z.enum(["env", "config", "custom", "api"]);
-
-export const ProviderConfigSchema = z.object({
-  id: z.string().optional(),
-  name: z.string().optional(),
-  source: ProviderSourceSchema.optional(),
-  env: z.array(z.string()).optional().default([]),
-  key: z.string().optional(),
-  api: z.string().optional(),
-  npm: z.string().optional(),
-  whitelist: z.array(z.string()).optional(),
-  blacklist: z.array(z.string()).optional(),
-  options: z.record(z.string(), z.any()).optional(),
-  models: z.record(z.string(), ModelConfigSchema).optional(),
-});
-
-export type ProviderSource = z.infer<typeof ProviderSourceSchema>;
-export type ProviderConfig = z.infer<typeof ProviderConfigSchema>;
-
-export const OpenCodePluginOptionsSchema = z.record(z.string(), z.unknown());
-export const OpenCodePluginSpecSchema = z.union([
-  z.string(),
-  z.tuple([z.string(), OpenCodePluginOptionsSchema]),
-]);
-
-export const OpenCodeNativePluginSchema = z.union([
-  z.string(),
-  z.object({
-    package: z.string(),
-    options: OpenCodePluginOptionsSchema.optional(),
-  }),
-]);
-
-export const OpenCodePermissionRuleSchema = z.object({
-  action: z.string(),
-  resource: z.string(),
-  effect: z.enum(["allow", "deny", "ask"]),
-});
-
-export const OpenCodeConfigSchema = z.object({
-  $schema: z.string().optional(),
-  theme: z.string().optional(),
-  model: z.string().optional(),
-  small_model: z.string().optional(),
-  default_agent: z.string().optional(),
-  provider: z.record(z.string(), ProviderConfigSchema).optional(),
-  providers: z.record(z.string(), z.record(z.string(), z.any())).optional(),
-  agent: z.record(z.string(), z.any()).optional(),
-  agents: z.record(z.string(), z.record(z.string(), z.any())).optional(),
-  command: z.record(z.string(), z.any()).optional(),
-  commands: z.record(z.string(), z.record(z.string(), z.any())).optional(),
-  keybinds: z.record(z.string(), z.any()).optional(),
-  autoupdate: z.union([z.boolean(), z.literal("notify")]).optional(),
-  update: z.enum(["disable", "notify", "auto"]).optional(),
-  formatter: z.record(z.string(), z.any()).optional(),
-  permission: z.record(z.string(), z.any()).optional(),
-  permissions: z.array(OpenCodePermissionRuleSchema).optional(),
-  mcp: z.record(z.string(), z.any()).optional(),
-  instructions: z.array(z.string()).optional(),
-  disabled_providers: z.array(z.string()).optional(),
-  share: z.enum(["manual", "auto", "disabled"]).optional(),
-  plugin: z.array(OpenCodePluginSpecSchema).optional(),
-  plugins: z.array(OpenCodeNativePluginSchema).optional(),
-  skills: z.union([
-    z.array(z.string()),
-    z.object({
-      paths: z.array(z.string()).optional(),
-      urls: z.array(z.string()).optional(),
-    }),
-  ]).optional(),
-  snapshots: z.boolean().optional(),
-  username: z.string().optional(),
-  media: z.record(z.string(), z.any()).optional(),
-  references: z.record(z.string(), z.any()).optional(),
-  worktree: z.record(z.string(), z.any()).optional(),
-  websearch: z.union([z.literal(false), z.record(z.string(), z.any())]).optional(),
-  warming: z.union([z.boolean(), z.record(z.string(), z.any())]).optional(),
-  compaction: z.record(z.string(), z.any()).optional(),
-  experimental: z.record(z.string(), z.any()).optional(),
-  tool_output: z.record(z.string(), z.any()).optional(),
-  watcher: z.record(z.string(), z.any()).optional(),
-}).strip();
-
 export const OpenCodeConfigValidationIssueSchema = z.object({
   path: z.string(),
   message: z.string(),
@@ -483,7 +343,7 @@ export const OpenCodeConfigSourceFileSchema = z.object({
   name: OpenCodeConfigSourceNameSchema,
   path: z.string(),
   rawContent: z.string(),
-  content: z.record(z.string(), z.unknown()),
+  content: JsonObjectSchema,
   isValid: z.boolean(),
   validationIssues: z.array(OpenCodeConfigValidationIssueSchema).optional(),
   updatedAt: z.number(),
@@ -491,7 +351,7 @@ export const OpenCodeConfigSourceFileSchema = z.object({
 
 export const OpenCodeConfigFileSchema = z.object({
   path: z.string(),
-  content: z.record(z.string(), z.unknown()),
+  content: JsonObjectSchema,
   rawContent: z.string(),
   isValid: z.boolean(),
   validationIssues: z.array(OpenCodeConfigValidationIssueSchema).optional(),
@@ -501,13 +361,13 @@ export const OpenCodeConfigFileSchema = z.object({
 });
 
 export const UpdateOpenCodeConfigRequestSchema = z.object({
-  content: z.union([z.record(z.string(), z.unknown()), z.string()]),
+  content: z.union([JsonObjectSchema, z.string()]),
   source: OpenCodeConfigSourceNameSchema.optional(),
   expectedRevision: z.string().optional(),
 });
 
 export const UpdateOpenCodeConfigPatchRequestSchema = z.object({
-  patch: z.record(z.string(), z.unknown()),
+  patch: JsonObjectSchema,
   source: OpenCodeConfigSourceNameSchema.optional(),
   expectedRevision: z.string().optional(),
 });

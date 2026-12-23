@@ -1,4 +1,62 @@
-export const settings: Record<string, string> = {
+export const settings = {
+  'Run as subagent': '하위 에이전트로 실행',
+  'Execute this command in a subagent session': '하위 에이전트 세션에서 이 명령 실행',
+  'Scale text and spacing across the app': '앱 전체의 글자 크기와 간격을 조정합니다',
+  'Select a font size': '글꼴 크기 선택',
+  Small: '작게',
+  Large: '크게',
+  'Extra large': '아주 크게',
+  'Start new sessions in': '새 세션을 시작할 프로젝트',
+  'Choose which project the phone home opens with': '휴대폰 홈 화면에서 처음 열 프로젝트를 선택합니다',
+  'Most recent project': '최근 프로젝트',
+  'Default project': '기본 프로젝트',
+  'Transcript verbosity': '대화 상세 수준',
+  'Cycle transcript verbosity': '대화 상세 수준 전환',
+  'How much tool activity the chat shows. Low rolls tool calls into one summary line you can expand.':
+    '대화에 표시할 도구 활동의 양을 정합니다. 낮음으로 설정하면 도구 호출을 펼쳐 볼 수 있는 한 줄 요약으로 묶습니다.',
+  'Select a verbosity level': '상세 수준 선택',
+  Low: '낮음',
+  Medium: '보통',
+  High: '높음',
+  'Group tool calls': '도구 호출 묶기',
+  'Collapse tool activity into summary lines. Off shows every tool call on its own.':
+    '도구 활동을 요약해 표시합니다. 끄면 각 도구 호출을 따로 표시합니다.',
+  'All schedules': '전체 일정',
+  'Manage scheduled jobs across repositories': '모든 저장소의 예약 작업을 관리합니다',
+  'When a session goal completes or pauses on its own': '세션 목표가 완료되거나 자동으로 일시정지될 때',
+  Package: '패키지',
+  'Settings JSON': '설정 JSON',
+  'Settings must be a valid JSON object': '설정은 유효한 JSON 객체여야 합니다',
+  'Headers must be a valid JSON object of strings': '헤더는 값이 문자열인 유효한 JSON 객체여야 합니다',
+  'Cost must be a valid cost object or array': '비용은 유효한 비용 객체 또는 배열이어야 합니다',
+  'Variants must be a valid variants array': '변형은 유효한 변형 배열이어야 합니다',
+  'YYYY-MM-DD or YYYY-MM': 'YYYY-MM-DD 또는 YYYY-MM',
+  'Unable to load provider integrations.': '제공자 연동 정보를 불러오지 못했습니다.',
+  'Provider connection status and available authentication methods could not be verified. Reload the settings page to try again.':
+    '연결 상태와 인증 방법을 확인할 수 없습니다. 설정을 다시 열어 주세요.',
+  'Loading configuration...': '설정을 불러오는 중…',
+  'OpenCode configuration unavailable': 'OpenCode 설정을 사용할 수 없습니다',
+  'Failed to load the OpenCode configuration': 'OpenCode 설정을 불러오지 못했습니다',
+  'OpenCode is not running, so the configured commands cannot be listed. Use Edit to change the config file directly.':
+    'OpenCode가 실행 중이 아니어서 명령 목록을 표시할 수 없습니다. 편집을 눌러 설정 파일을 직접 수정하세요.',
+  'OpenCode is not running, so the configured agents cannot be listed. Use Edit to change the config file directly.':
+    'OpenCode가 실행 중이 아니어서 에이전트 목록을 표시할 수 없습니다. 편집을 눌러 설정 파일을 직접 수정하세요.',
+  'OpenCode is not running, so the configured MCP servers cannot be listed. Use Edit to change the config file directly.':
+    'OpenCode가 실행 중이 아니어서 MCP 서버 목록을 표시할 수 없습니다. 편집을 눌러 설정 파일을 직접 수정하세요.',
+  'OpenCode is not running, so the configured models cannot be listed. Use Edit to change the config file directly.':
+    'OpenCode가 실행 중이 아니어서 모델 목록을 표시할 수 없습니다. 편집을 눌러 설정 파일을 직접 수정하세요.',
+  'Sign-in link copied': '로그인 링크를 복사했습니다',
+  'Failed to copy sign-in link': '로그인 링크를 복사하지 못했습니다',
+  'Device paired': '기기를 연결했습니다',
+  'Connect another device': '다른 기기 연결',
+  'Different version: some features may not work': '버전이 달라 일부 기능이 작동하지 않을 수 있습니다',
+  'That is not a valid OpenCode pairing link. Run `opencode pair --remote` on the server and paste the link it prints.':
+    '올바른 OpenCode 페어링 링크가 아닙니다. 서버에서 `opencode pair --remote`를 실행하고 표시된 링크를 붙여넣으세요.',
+  'Re-pair from QR code': 'QR 코드로 다시 연결',
+  'Run {remote} on the server (or {local} on the same network), then scan its QR code or paste the link.':
+    '서버에서 {remote}를 실행한 뒤 QR 코드를 스캔하거나 링크를 붙여넣으세요. 같은 네트워크에서는 {local}을 실행해도 됩니다.',
+  'OpenCode pairing links keep this Manager signed in automatically while the server stays reachable.':
+    'OpenCode 페어링 링크를 사용하면 서버에 연결할 수 있는 동안 Manager가 로그인 상태를 유지합니다.',
   'Use current address: {url}': '현재 주소 사용: {url}',
   'Telegram notifications': '텔레그램 알림',
   'Enable Telegram notifications': '텔레그램 알림 사용',
@@ -917,7 +975,6 @@ export const settings: Record<string, string> = {
   'Scan pairing QR code': '페어링 QR 코드 스캔',
   'Point the camera at the QR code shown by the OpenCode server you want to link.':
     '연결할 OpenCode 서버에 표시된 QR 코드에 카메라를 맞추세요.',
-  'Paste the pairing link instead.': '대신 페어링 링크를 붙여 넣으세요.',
   'Invalid header name': '헤더 이름이 올바르지 않습니다',
   'Invalid header value': '헤더 값이 올바르지 않습니다',
   'Failed to save remote access headers': '원격 접속 헤더를 저장하지 못했습니다',
@@ -994,4 +1051,4 @@ export const settings: Record<string, string> = {
   'Delete {filename}': '{filename} 삭제',
   'Delete uploaded file': '업로드 파일 삭제',
   '{filename} will be permanently deleted from this server. Sessions that referenced it can no longer read it.': '{filename}이(가) 이 서버에서 영구히 삭제됩니다. 이 파일을 참조한 세션에서도 더 이상 읽을 수 없습니다.',
-}
+} satisfies Record<string, string>

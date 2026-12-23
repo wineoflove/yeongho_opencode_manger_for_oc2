@@ -1,5 +1,6 @@
 import { FetchError } from '@opencode-manager/shared'
 import { t } from '@/i18n/translate'
+import { z } from 'zod'
 
 export interface ParsedError {
   title: string
@@ -8,14 +9,30 @@ export interface ParsedError {
   statusCode?: number
 }
 
-export function isGatewayTimeout(error: unknown): boolean {
-  return error instanceof FetchError && error.statusCode === 524
+const ValidationIssueSchema = z.object({ path: z.string(), message: z.string() })
+
+const ErrorResponseSchema = z.looseObject({
+  response: z
+    .looseObject({
+      data: z
+        .looseObject({
+          details: z.string().optional(),
+          error: z.string().optional(),
+          validationIssues: z.array(ValidationIssueSchema).optional(),
+        })
+        .optional(),
+    })
+    .optional(),
+})
+
+export function isGatewayTimeout(cause: unknown): boolean {
+  return cause instanceof FetchError && cause.statusCode === 524
 }
 
-export function parseNetworkError(error: unknown): ParsedError {
-  if (error instanceof Error) {
-    if (error instanceof FetchError) {
-      if (error.statusCode === 502) {
+export function parseNetworkError(cause: unknown): ParsedError {
+  if (cause instanceof Error) {
+    if (cause instanceof FetchError) {
+      if (cause.statusCode === 502) {
         return {
           title: t('Server Unavailable'),
           message: t('The OpenCode server is not responding. It may need to be restarted.'),
@@ -23,7 +40,7 @@ export function parseNetworkError(error: unknown): ParsedError {
         }
       }
 
-      if (error.statusCode === 524 || error.statusCode === 408 || error.code === 'TIMEOUT') {
+      if (cause.statusCode === 524 || cause.statusCode === 408 || cause.code === 'TIMEOUT') {
         return {
           title: t('Request Timeout'),
           message: t('The request took too long to complete. Please try again.'),
@@ -32,7 +49,7 @@ export function parseNetworkError(error: unknown): ParsedError {
       }
     }
 
-    const message = error.message.toLowerCase()
+    const message = cause.message.toLowerCase()
 
     if (message.includes('timeout') || message.includes('etimedout')) {
       return {
@@ -67,7 +84,7 @@ export function parseNetworkError(error: unknown): ParsedError {
 
     return {
       title: t('Error'),
-      message: error.message,
+      message: cause.message,
       isRetryable: true,
     }
   }
@@ -79,36 +96,23 @@ export function parseNetworkError(error: unknown): ParsedError {
   }
 }
 
-/**
- * Extracts a human-readable message from a Manager REST API error, handling
- * both {@link FetchError} and axios-style `{ response: { data } }` shapes,
- * including OpenCode config validation issues.
- */
-export function getOpenCodeApiErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof FetchError) {
-    let message = error.detail || error.message || fallback
+export function getOpenCodeApiErrorMessage(cause: unknown, fallback: string): string {
+  if (cause instanceof FetchError) {
+    let message = cause.detail || cause.message || fallback
 
-    if (error.validationIssues && error.validationIssues.length > 0) {
-      const issues = error.validationIssues.map((issue) => `${issue.path}: ${issue.message}`).join('; ')
+    if (cause.validationIssues && cause.validationIssues.length > 0) {
+      const issues = cause.validationIssues
+        .map((issue) => `${issue.path}: ${issue.message}`)
+        .join('; ')
       message = t('Validation failed: {issues}', { issues })
     }
 
     return message
   }
 
-  if (error && typeof error === 'object' && 'response' in error) {
-    const response = (
-      error as {
-        response?: {
-          data?: {
-            details?: string
-            error?: string
-            validationIssues?: Array<{ path: string; message: string }>
-          }
-        }
-      }
-    ).response
-    const data = response?.data
+  const parsed = ErrorResponseSchema.safeParse(cause)
+  if (parsed.success) {
+    const data = parsed.data.response?.data
 
     let message = data?.details || data?.error || fallback
 

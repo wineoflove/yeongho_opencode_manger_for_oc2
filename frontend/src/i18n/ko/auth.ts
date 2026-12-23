@@ -1,4 +1,10 @@
 export const auth: Record<string, string> = {
+  'That is not a Manager sign-in link.': 'Manager 로그인 링크가 아닙니다.',
+  'This link is for {origin}. Open that address to sign in.': '이 링크는 {origin}용입니다. 해당 주소에서 로그인하세요.',
+  'Hide pairing link': '페어링 링크 입력 닫기',
+  'Paste pairing link': '페어링 링크 붙여넣기',
+  'Paste a pairing link': '페어링 링크를 붙여넣으세요',
+  'Paste the pairing link instead.': '페어링 링크를 붙여넣어 로그인할 수도 있습니다.',
   'Invalid email address': '올바른 이메일 주소를 입력하세요',
   'Password is required': '비밀번호를 입력하세요',
   'Name must be at least 2 characters': '이름은 2자 이상이어야 합니다',

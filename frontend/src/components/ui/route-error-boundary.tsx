@@ -5,35 +5,35 @@ import { NotFoundState } from '@/components/ui/not-found-state'
 import { parseNetworkError } from '@/lib/opencode-errors'
 import { t } from '@/i18n/translate'
 
-function getErrorDetails(error: unknown) {
-  if (isRouteErrorResponse(error)) {
-    if (error.status === 401 || error.status === 403) {
+function getErrorDetails(cause: unknown) {
+  if (isRouteErrorResponse(cause)) {
+    if (cause.status === 401 || cause.status === 403) {
       return {
         title: t('Authentication Required'),
         message: t('Please log in to access this page.'),
         isRetryable: false,
-        statusCode: error.status,
+        statusCode: cause.status,
       }
     }
-    if (error.status === 404) {
+    if (cause.status === 404) {
       return {
         title: t('Page Not Found'),
         message: t('The page you are looking for does not exist.'),
         isRetryable: false,
-        statusCode: error.status,
+        statusCode: cause.status,
       }
     }
     return {
-      title: error.statusText || t('Error'),
-      message: error.data?.message || error.status.toString(),
+      title: cause.statusText || t('Error'),
+      message: cause.data?.message || cause.status.toString(),
       isRetryable: true,
-      statusCode: error.status,
+      statusCode: cause.status,
     }
   }
 
-  if (error instanceof Error) {
-    const networkParsed = parseNetworkError(error)
-    if (networkParsed.title === 'Connection Failed') {
+  if (cause instanceof Error) {
+    const networkParsed = parseNetworkError(cause)
+    if (networkParsed.title === t('Connection Failed')) {
       return {
         ...networkParsed,
         title: t("You're offline"),

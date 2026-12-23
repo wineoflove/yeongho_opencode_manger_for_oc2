@@ -14,6 +14,7 @@ function createTranscript(initial: string[]) {
   document.body.appendChild(container)
   let rows = initial
   let scrollTop = 0
+  let scrollEventTimer: number | undefined
   const maxScroll = () => Math.max(0, rows.length * ROW - VIEWPORT)
   Object.defineProperty(container, 'clientHeight', {
     configurable: true,
@@ -27,18 +28,24 @@ function createTranscript(initial: string[]) {
     configurable: true,
     get: () => scrollTop,
     set: (value: number) => {
-      scrollTop = Math.max(0, Math.min(value, maxScroll()))
-      container.dispatchEvent(new Event('scroll'))
+      const nextScrollTop = Math.max(0, Math.min(value, maxScroll()))
+      if (nextScrollTop === scrollTop) return
+      scrollTop = nextScrollTop
+      if (scrollEventTimer !== undefined) return
+      scrollEventTimer = window.setTimeout(() => {
+        scrollEventTimer = undefined
+        container.dispatchEvent(new Event('scroll'))
+      }, 0)
     },
   })
-  container.getBoundingClientRect = () => ({ top: 0 }) as DOMRect
+  container.getBoundingClientRect = () => new DOMRect()
   const render = (next: string[]) => {
     rows = next
     container.replaceChildren(
       ...next.map((id) => {
         const element = document.createElement('div')
         element.dataset.messageId = id
-        element.getBoundingClientRect = () => ({ top: rows.indexOf(id) * ROW - scrollTop }) as DOMRect
+        element.getBoundingClientRect = () => new DOMRect(0, rows.indexOf(id) * ROW - scrollTop)
         return element
       }),
     )
@@ -54,7 +61,10 @@ function createTranscript(initial: string[]) {
       scrollTop = Math.max(0, Math.min(value, maxScroll()))
     },
     topRowOffset: (id: string) => rows.indexOf(id) * ROW - scrollTop,
-    remove: () => container.remove(),
+    remove: () => {
+      window.clearTimeout(scrollEventTimer)
+      container.remove()
+    },
   }
 }
 
@@ -62,8 +72,26 @@ type Transcript = ReturnType<typeof createTranscript>
 
 const ids = (from: number, to: number) => Array.from({ length: to - from }, (_, index) => `msg_${from + index}`)
 
-function scrollEvent(container: HTMLDivElement) {
-  return { currentTarget: container } as unknown as UIEvent<HTMLDivElement>
+function scrollEvent(container: HTMLDivElement): UIEvent<HTMLDivElement> {
+  return {
+    currentTarget: container,
+    target: container,
+    nativeEvent: new window.UIEvent('scroll'),
+    bubbles: false,
+    cancelable: false,
+    defaultPrevented: false,
+    eventPhase: 2,
+    isTrusted: false,
+    timeStamp: 0,
+    type: 'scroll',
+    detail: 0,
+    view: { document, styleMedia: { type: 'screen', matchMedium: () => false } },
+    preventDefault: () => {},
+    stopPropagation: () => {},
+    isDefaultPrevented: () => false,
+    isPropagationStopped: () => false,
+    persist: () => {},
+  }
 }
 
 interface Deferred {
@@ -100,7 +128,7 @@ interface Props {
 }
 
 function setup(transcript: Transcript, fetchOlder: (options?: FetchOlderOptions) => Promise<boolean>) {
-  const containerRef = { current: transcript.container as HTMLDivElement | null }
+  const containerRef = { current: transcript.container }
   const onRequest = vi.fn()
   const initialProps: Props = {
     scopeKey: 'a',
@@ -365,6 +393,11 @@ describe('useOlderHistoryLoader', () => {
     expect(fetchOlder).not.toHaveBeenCalled()
   })
 })
+interface CombinedProps {
+  rows: string[]
+  olderPageCommit?: number
+}
+
 describe('useOlderHistoryLoader with useAutoScroll', () => {
   let transcript: Transcript
 
@@ -383,14 +416,20 @@ describe('useOlderHistoryLoader with useAutoScroll', () => {
     vi.useRealTimers()
   })
 
-  const message = (id: string) => ({ id, type: 'assistant', time: { created: 0 } }) as SessionMessageInfo
+  const message = (id: string): SessionMessageInfo => ({
+    id,
+    type: 'assistant',
+    agent: 'build',
+    model: { providerID: 'anthropic', id: 'claude-sonnet-4' },
+    content: [],
+    time: { created: 0 },
+  })
 
   function setupCombined(fetchOlder: (options?: FetchOlderOptions) => Promise<boolean>, coordinate: boolean) {
-    const containerRef = {
-      current: transcript.container as HTMLDivElement | null,
-    }
+    const containerRef = { current: transcript.container }
+    const initialProps: CombinedProps = { rows: transcript.rows }
     const hook = renderHook(
-      ({ rows, olderPageCommit }: { rows: string[]; olderPageCommit?: number }) => {
+      ({ rows, olderPageCommit }: CombinedProps) => {
         const messages = rows.map(message)
         const autoScroll = useAutoScroll({
           container: transcript.container,
@@ -411,7 +450,7 @@ describe('useOlderHistoryLoader with useAutoScroll', () => {
         })
         return { ...autoScroll, ...loader }
       },
-      { initialProps: { rows: transcript.rows, olderPageCommit: undefined as number | undefined } },
+      { initialProps },
     )
     act(() => vi.advanceTimersByTime(50))
     return hook
@@ -442,6 +481,31 @@ describe('useOlderHistoryLoader with useAutoScroll', () => {
       } else {
         expect(transcript.topRowOffset('msg_10')).toBe(expectedOffset)
       }
+    },
+  )
+
+  it.each([true, false])(
+    'keeps the restored position after a native upward scroll disengages following (coordinated: %s)',
+    async (coordinate) => {
+      const { fetchOlder, calls } = deferredFetch()
+      const { result, rerender } = setupCombined(fetchOlder, coordinate)
+      expect(transcript.container.scrollTop).toBe(600)
+
+      act(() => {
+        transcript.container.scrollTop = 60
+        vi.advanceTimersByTime(50)
+        result.current.handleScroll(scrollEvent(transcript.container))
+      })
+      await act(async () => {
+        calls[0].options?.onBeforePrepend?.(1)
+        transcript.render(ids(5, 20))
+        rerender({ rows: ids(5, 20), olderPageCommit: 1 })
+        calls[0].result.resolve(true)
+      })
+      act(() => vi.advanceTimersByTime(50))
+
+      expect(fetchOlder).toHaveBeenCalledOnce()
+      expect(transcript.topRowOffset('msg_10')).toBe(-60)
     },
   )
 })

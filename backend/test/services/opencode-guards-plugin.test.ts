@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import http from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { createServer, type Server } from 'node:http'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { z } from 'zod'
+import { JsonValueSchema, type JsonObject, type JsonValue } from '@opencode-manager/shared/utils'
 import { buildGuardsPluginSource } from '../../src/services/opencode-guards-plugin'
 import {
   getGuardsSwitchFile,
@@ -17,7 +18,7 @@ import { resolveOpenCode2Binary, runOpenCodeStandalone } from '../helpers/openco
 const marker = 'Retrieve original: hash=abcdef0123456789'
 const longBody = 'passed\n'.repeat(1000)
 
-type ShellResult = ToolResult & {
+interface ShellResult extends ToolResult {
   output?: { output: string; exit?: number; truncated: boolean }
   content?: Array<{ type: string; text?: string }> | string
 }
@@ -39,11 +40,11 @@ describe('ocm.guards plugin', () => {
     return loadGeneratedPlugin(join(getOpenCodePluginDir(configHome), 'ocm-guards.js'), { location: { directory: root } })
   }
 
-  function before(tool: string, input: unknown, id = 'call_test') {
+  function before(tool: string, input: JsonValue, id = 'call_test') {
     return plugin.triggerToolExecuteBefore({ tool, sessionID: 'ses_test', id, input })
   }
 
-  async function runShell(command: unknown, result: ShellResult, tool = 'shell') {
+  async function runShell(command: string | null, result: ShellResult, tool = 'shell') {
     const input = { command }
     await before(tool, input)
     await plugin.triggerToolExecuteAfter({ tool, sessionID: 'ses_test', id: 'call_test', input, status: 'completed', result })
@@ -85,7 +86,7 @@ describe('ocm.guards plugin', () => {
     ...['PUT', 'PATCH', 'POST'].map((method) => ['ocm', { action: 'request', params: { method, body: { value: marker } } }] as const),
     ['write', { content: 'Retrieve more: hash=123456abcdef' }],
     ['write', { content: '<<ccr:abcdef>>' }],
-  ] satisfies readonly (readonly [string, Record<string, unknown>])[])('rejects compressed %s writes (%j)', async (tool, input) => {
+  ] satisfies readonly (readonly [string, JsonObject])[])('rejects compressed %s writes (%j)', async (tool, input) => {
     await expect(before(tool, input)).rejects.toThrow('OCM_GUARD_G1_COMPRESSED_CONTENT')
   })
 
@@ -97,7 +98,7 @@ describe('ocm.guards plugin', () => {
     ['write', { content: null }],
     ['ocm', { action: 'request', params: null }],
     ['write', null],
-  ] satisfies readonly (readonly [string, unknown])[])('allows nonmarker or malformed %s input (%j)', async (tool, input) => {
+  ] satisfies readonly (readonly [string, JsonValue])[])('allows nonmarker or malformed %s input (%j)', async (tool, input) => {
     await expect(before(tool, input)).resolves.toBeUndefined()
   })
 
@@ -110,7 +111,7 @@ describe('ocm.guards plugin', () => {
   })
 
   it('removes a screenshot filename outside the workspace and explains it in the result', async () => {
-    const input: Record<string, unknown> = { filename: `${root}-sibling/shot.png` }
+    const input = { filename: `${root}-sibling/shot.png` }
     await before('playwright_browser_take_screenshot', input)
     expect(input).toEqual({})
 
@@ -313,12 +314,14 @@ describe('ocm.guards plugin', () => {
   })
 })
 
-type ChatMessage = { role?: string; content?: unknown }
-type ChatRequest = { messages?: ChatMessage[]; tools?: unknown[] }
+const ChatRequestSchema = z.object({
+  messages: z.array(z.object({ role: z.string().optional(), content: JsonValueSchema.optional() })).optional(),
+  tools: z.array(JsonValueSchema).optional(),
+})
+const BoundPortSchema = z.object({ port: z.number() })
 
-/** Serves a scripted model that calls each tool in turn and records the tool results it receives. */
-function startScriptedModel(calls: Array<{ name: string; args: Record<string, unknown> }>, toolResults: string[]) {
-  const server = http.createServer((req, res) => {
+function startScriptedModel(calls: Array<{ name: string; args: JsonObject }>, toolResults: string[]) {
+  const server = createServer((req, res) => {
     if (req.method !== 'POST' || !req.url?.endsWith('/chat/completions')) {
       res.writeHead(404)
       res.end()
@@ -329,11 +332,11 @@ function startScriptedModel(calls: Array<{ name: string; args: Record<string, un
       body += chunk.toString()
     })
     req.on('end', () => {
-      const parsed = JSON.parse(body || '{}') as ChatRequest
+      const parsed = ChatRequestSchema.parse(JSON.parse(body || '{}'))
       const toolMessages = (parsed.messages ?? []).filter((message) => message.role === 'tool')
       toolResults.splice(0, toolResults.length, ...toolMessages.map((message) => String(message.content ?? '')))
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
-      const write = (chunk: unknown) => res.write(`data: ${JSON.stringify(chunk)}\n\n`)
+      const write = (chunk: JsonObject) => res.write(`data: ${JSON.stringify(chunk)}\n\n`)
       const base = { id: 'chatcmpl-guards', object: 'chat.completion.chunk', created: 1, model: 'mock-model' }
       const next = Array.isArray(parsed.tools) && parsed.tools.length > 0 ? calls[toolMessages.length] : undefined
       if (next) {
@@ -348,8 +351,8 @@ function startScriptedModel(calls: Array<{ name: string; args: Record<string, un
       res.end()
     })
   })
-  return new Promise<{ server: http.Server; port: number }>((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve({ server, port: (server.address() as AddressInfo).port }))
+  return new Promise<{ server: Server; port: number }>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({ server, port: BoundPortSchema.parse(server.address()).port }))
   })
 }
 

@@ -1,13 +1,9 @@
 import { useMutation } from '@tanstack/react-query'
 import { cancelInbox, updateInboxDelivery } from '@/api/opencode'
-import { useOpenCodeServerId } from '@/contexts/OpenCodeServerContext'
+import { useOpenCodeServerId } from '@/contexts/opencode-server-context'
 import { showToast } from '@/lib/toast'
 import { t } from '@/i18n/translate'
 
-/**
- * Changes how a pending prompt is delivered, or cancels it. The transcript follows the server's
- * inbox events, so a failure only reports that the prompt was already delivered or could not change.
- */
 export function usePendingInboxActions(sessionID: string) {
   const serverId = useOpenCodeServerId()
 

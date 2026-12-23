@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
+import { z } from 'zod'
 import { useNavigate } from 'react-router-dom'
 import {
   useAllSchedules,
@@ -47,17 +48,23 @@ import { CalendarClock, Loader2, Plus, ArrowLeft, SlidersHorizontal } from 'luci
 
 import { useScheduleUrlState } from '@/hooks/useScheduleUrlState'
 import { OverviewTab } from '@/components/schedules/OverviewTab'
-import type { ScheduleTab } from '@/hooks/useScheduleUrlState'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 
 import type { ScheduleJobWithRepo, ScheduleRunWithContext } from '@/api/schedules'
 import { Combobox } from '@/components/ui/combobox'
 import { getRepoPath, getServerProjectPath } from '@/lib/navigation'
 import { t } from '@/i18n/translate'
+import { DrawerTriggerButton } from '@/components/navigation/DrawerTriggerButton'
 
-type StatusFilter = 'all' | 'enabled' | 'disabled'
-type ScheduleModeFilter = 'all' | 'cron' | 'interval'
-type SortOption = 'nextRun' | 'name' | 'repo'
+const statusFilterSchema = z.enum(['all', 'enabled', 'disabled'])
+const scheduleModeFilterSchema = z.enum(['all', 'cron', 'interval'])
+const sortOptionSchema = z.enum(['nextRun', 'name', 'repo'])
+const runSortOptionSchema = z.enum(['startedAt', 'jobName', 'duration'])
+const scheduleTabSchema = z.enum(['overview', 'jobs', 'detail', 'runs', 'prompts'])
+
+type StatusFilter = z.infer<typeof statusFilterSchema>
+type ScheduleModeFilter = z.infer<typeof scheduleModeFilterSchema>
+type SortOption = z.infer<typeof sortOptionSchema>
 
 function jobBucket(job: ScheduleJobWithRepo): string {
   return job.repoId === null ? `server:${job.serverId ?? ''}:${job.repoPath}` : job.repoPath
@@ -301,7 +308,7 @@ export function GlobalSchedules() {
       { value: 'all', label: t('All Status') },
       { value: 'enabled', label: t('Enabled') },
       { value: 'disabled', label: t('Disabled') },
-    ],
+    ] as const,
     [],
   )
 
@@ -310,7 +317,7 @@ export function GlobalSchedules() {
       { value: 'all', label: t('All Modes') },
       { value: 'cron', label: t('Cron') },
       { value: 'interval', label: t('Interval') },
-    ],
+    ] as const,
     [],
   )
 
@@ -319,7 +326,7 @@ export function GlobalSchedules() {
       { value: 'nextRun', label: t('Next Run') },
       { value: 'name', label: t('Name') },
       { value: 'repo', label: t('Repository') },
-    ],
+    ] as const,
     [],
   )
 
@@ -516,6 +523,7 @@ export function GlobalSchedules() {
         </div>
         <div className="flex items-center gap-2">
           <Header.Actions>
+            <DrawerTriggerButton className="md:hidden" />
             <ScheduleReportsBell />
             <Button
               onClick={() => {
@@ -545,7 +553,10 @@ export function GlobalSchedules() {
 
       <Tabs
         value={scheduleTab}
-        onValueChange={(v) => setScheduleTab(v as ScheduleTab)}
+        onValueChange={(v) => {
+          const parsedTab = scheduleTabSchema.safeParse(v)
+          if (parsedTab.success) setScheduleTab(parsedTab.data)
+        }}
         className="flex-1 min-h-0 flex flex-col overflow-hidden"
       >
         <div className="border-b border-border px-4">
@@ -633,7 +644,7 @@ export function GlobalSchedules() {
                         checked={statusFilter === opt.value}
                         onCheckedChange={(checked) => {
                           if (checked) {
-                            setStatusFilter(opt.value as StatusFilter)
+                            setStatusFilter(opt.value)
                           } else {
                             setStatusFilter('all')
                           }
@@ -660,7 +671,7 @@ export function GlobalSchedules() {
                         checked={scheduleModeFilter === opt.value}
                         onCheckedChange={(checked) => {
                           if (checked) {
-                            setScheduleModeFilter(opt.value as ScheduleModeFilter)
+                            setScheduleModeFilter(opt.value)
                           } else {
                             setScheduleModeFilter('all')
                           }
@@ -672,7 +683,10 @@ export function GlobalSchedules() {
                     ))}
                   <DropdownMenuSeparator />
                   <DropdownMenuLabel>{t('Sort')}</DropdownMenuLabel>
-                  <DropdownMenuRadioGroup value={sortOption} onValueChange={(v) => setSortOption(v as SortOption)}>
+                  <DropdownMenuRadioGroup value={sortOption} onValueChange={(v) => {
+                    const parsedSort = sortOptionSchema.safeParse(v)
+                    if (parsedSort.success) setSortOption(parsedSort.data)
+                  }}>
                     {sortOptions.map((opt) => (
                       <DropdownMenuRadioItem key={opt.value} value={opt.value} onSelect={(e) => e.preventDefault()}>
                         {opt.label}
@@ -684,7 +698,7 @@ export function GlobalSchedules() {
             </ScheduleListToolbar>
           </div>
 
-          <div className="flex-1 min-h-0 flex flex-col overflow-y-auto px-2 sm:px-4 pt-2 pb-mobile-tabbar sm:pb-4">
+          <div className="flex-1 min-h-0 flex flex-col overflow-y-auto px-2 sm:px-4 pt-2 pb-safe sm:pb-4">
             {!hasJobs ? (
               <div className="flex min-h-full items-center justify-center">
                 <Card className="max-w-md border-dashed border-border/70">
@@ -843,7 +857,10 @@ export function GlobalSchedules() {
                   <DropdownMenuLabel>{t('Sort')}</DropdownMenuLabel>
                   <DropdownMenuRadioGroup
                     value={runSortOption}
-                    onValueChange={(v) => setRunSortOption(v as 'startedAt' | 'jobName' | 'duration')}
+                    onValueChange={(v) => {
+                      const parsedRunSort = runSortOptionSchema.safeParse(v)
+                      if (parsedRunSort.success) setRunSortOption(parsedRunSort.data)
+                    }}
                   >
                     {runSortOptions.map((opt) => (
                       <DropdownMenuRadioItem key={opt.value} value={opt.value} onSelect={(e) => e.preventDefault()}>
@@ -861,7 +878,7 @@ export function GlobalSchedules() {
             </ScheduleListToolbar>
           </div>
 
-          <div className="flex-1 min-h-0 flex flex-col overflow-y-auto px-2 sm:px-4 pt-2 pb-mobile-tabbar sm:pb-4">
+          <div className="flex-1 min-h-0 flex flex-col overflow-y-auto px-2 sm:px-4 pt-2 pb-safe sm:pb-4">
             <div className="min-h-0 overflow-auto rounded-lg border border-border/70">
               <ScheduleRunsTable
                 runs={sortedRuns}
@@ -879,7 +896,7 @@ export function GlobalSchedules() {
           </div>
         </TabsContent>
         <TabsContent value="prompts" className="mt-0 flex-1 min-h-0 flex flex-col overflow-hidden">
-          <div className="flex-1 min-h-0 overflow-y-auto px-2 sm:px-4 pt-2 pb-mobile-tabbar sm:pb-4">
+          <div className="flex-1 min-h-0 overflow-y-auto px-2 sm:px-4 pt-2 pb-safe sm:pb-4">
             <PromptsTab
               promptDialog={promptDialog}
               templateId={templateId}

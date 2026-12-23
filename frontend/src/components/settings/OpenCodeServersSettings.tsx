@@ -10,13 +10,14 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { DeleteDialog } from '@/components/ui/delete-dialog'
+import { readFailureMessage } from '@/components/jsonValue'
 import { showToast } from '@/lib/toast'
 import { useOpenCodeServers } from '@/hooks/useOpenCodeServers'
-import { OpenCodeServerDialog, type OpenCodeServerFormValues } from './OpenCodeServerDialog'
 import { t } from '@/i18n/translate'
+import { OpenCodeServerDialog, OpenCodeVersionBadge, type OpenCodeServerFormValues } from './OpenCodeServerDialog'
 
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback
+function errorMessage(cause: unknown, fallback: string): string {
+  return readFailureMessage(cause) || fallback
 }
 
 function ServerTestResult({ result }: { result: OpenCodeServerTestResult }) {
@@ -32,11 +33,7 @@ function ServerTestResult({ result }: { result: OpenCodeServerTestResult }) {
     <div className="flex flex-wrap items-center gap-2 text-sm">
       <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
       <span>OpenCode {result.version ?? t('unknown version')}</span>
-      {result.versionSupported ? (
-        <Badge variant="secondary">{t('Supported')}</Badge>
-      ) : (
-        <Badge variant="destructive">{t('Unsupported version')}</Badge>
-      )}
+      <OpenCodeVersionBadge result={result} />
     </div>
   )
 }

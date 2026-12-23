@@ -1,5 +1,3 @@
-import { EventSource } from 'eventsource'
-import { DEFAULTS } from '@opencode-manager/shared/config'
 import {
   buildServerDirectoryKey,
   LOCAL_OPENCODE_SERVER_ID,
@@ -8,28 +6,41 @@ import {
 } from '@opencode-manager/shared/schemas'
 import { sessionIDFromEvent, type OpenCodeApi, type V2Event } from '@opencode-manager/shared/opencode'
 import { logger } from '../utils/logger'
+import { z } from 'zod'
+import { parseJsonObject, type JsonObject } from '@opencode-manager/shared/utils'
 import type {
   OpenCodeServerChange,
-  OpenCodeServerConnection,
   OpenCodeServerRegistry,
 } from './opencode-server-registry'
+
+export interface RemoteServerEventApi {
+  event: OpenCodeEventStreamApi['event']
+  permission: { request: Pick<OpenCodeApi['permission']['request'], 'list'> }
+  form: Pick<OpenCodeApi['form'], 'list'>
+  session: Pick<OpenCodeApi['session'], 'active' | 'get'>
+}
+
+export type RemoteServerEventHubRegistry = Pick<
+  OpenCodeServerRegistry,
+  'list' | 'get' | 'getConnection' | 'onChange' | 'test' | 'renewExpiringPairingTokens'
+> & {
+  getClient(serverId: string): { api: RemoteServerEventApi }
+}
 import {
   applySessionActivity,
+  buildSessionStatusReplayEvent,
   collectPendingReplayEvents,
-  createAuthorizedEventSourceInit,
   createReplayEventBuilder,
-  nextBackoffDelay,
-  parseOpenCodeEvent,
   planSessionStatusReplay,
+  routeOpenCodeEvent,
   type ReplayEventBuilder,
 } from './opencode-event-routing'
+import { subscribeOpenCodeEvents, type OpenCodeEventStreamApi, type OpenCodeEventSubscription } from './opencode-event-subscription'
 import type { RemoteReplayHandler } from './sse-aggregator'
 
-const { RECONNECT_DELAY_MS, MAX_RECONNECT_DELAY_MS } = DEFAULTS.SSE
-
 export interface RemoteEventAggregator {
-  deliverRemoteEnvelope(serverId: string, directory: string | null, payloadJson: string): void
-  deliverRemoteEnvelopeToClient(clientId: string, serverId: string, directory: string, payloadJson: string): void
+  deliverRemoteEnvelope(serverId: string, directory: string | null, event: V2Event): void
+  deliverRemoteEnvelopeToClient(clientId: string, serverId: string, directory: string, event: V2Event): void
   sendRemoteResync(serverId: string): void
   hasClientDirectory(clientId: string, key: string): boolean
   setRemoteReplayHandler(handler: RemoteReplayHandler | null): void
@@ -38,26 +49,13 @@ export interface RemoteEventAggregator {
   setRemoteSubagentResolver(resolver: ((serverId: string, sessionId: string) => boolean) | null): void
 }
 
-export interface RemoteEventSource {
-  onopen: ((event: unknown) => void) | null
-  onerror: ((event: unknown) => void) | null
-  onmessage: ((event: { data: string }) => void) | null
-  close(): void
-}
-
-export type RemoteEventSourceInit = ConstructorParameters<typeof EventSource>[1]
-export type RemoteEventSourceFactory = (url: string, init?: RemoteEventSourceInit) => RemoteEventSource
-
 export interface RemoteServerEventHubOptions {
-  eventSourceFactory?: RemoteEventSourceFactory
   reconnectDelayMs?: number
   maxReconnectDelayMs?: number
 }
 
 interface RemoteServerStream {
-  source: RemoteEventSource | null
-  reconnectTimeout: ReturnType<typeof setTimeout> | null
-  reconnectDelay: number
+  subscription: OpenCodeEventSubscription | null
   connected: boolean
   error: string | null
   version: string | null
@@ -68,40 +66,40 @@ interface RemoteServerStream {
   subagentSessions: Set<string>
 }
 
-function createDefaultEventSource(url: string, init?: RemoteEventSourceInit): RemoteEventSource {
-  return new EventSource(url, init) as unknown as RemoteEventSource
-}
+const streamErrorSchema = z.object({
+  message: z.string().optional(),
+  code: z.union([z.number(), z.string()]).optional(),
+})
 
-function describeStreamError(error: unknown): string {
-  if (typeof error === 'string' && error) return error
-  if (error instanceof Error && error.message) return error.message
-  if (typeof error === 'object' && error !== null) {
-    const { message, code } = error as { message?: unknown; code?: unknown }
-    if (typeof message === 'string' && message) return message
-    if (typeof code === 'number' || typeof code === 'string') return `event stream closed (code=${String(code)})`
+const streamErrorTextSchema = z.string()
+
+const PAIRING_TOKEN_RENEWAL_INTERVAL_MS = 12 * 60 * 60 * 1000
+
+function describeStreamError(cause: unknown): string {
+  const text = streamErrorTextSchema.safeParse(cause)
+  if (text.success && text.data) return text.data
+  if (cause instanceof Error && cause.message) return cause.message
+  const parsed = streamErrorSchema.safeParse(cause)
+  if (parsed.success) {
+    if (parsed.data.message) return parsed.data.message
+    if (parsed.data.code !== undefined) return `event stream closed (code=${String(parsed.data.code)})`
   }
   return 'event stream disconnected'
 }
 
 export class RemoteServerEventHub {
   private readonly streams = new Map<string, RemoteServerStream>()
-  private readonly eventSourceFactory: RemoteEventSourceFactory
-  private readonly reconnectDelayMs: number
-  private readonly maxReconnectDelayMs: number
   private unsubscribeRegistry: (() => void) | null = null
   private started = false
   private versionProbeSequence = 0
+  private renewalTimer: ReturnType<typeof setInterval> | null = null
   private readonly buildReplayEvent: ReplayEventBuilder = createReplayEventBuilder('ocm_replay_remote_')
 
   constructor(
-    private readonly registry: OpenCodeServerRegistry,
+    private readonly registry: RemoteServerEventHubRegistry,
     private readonly aggregator: RemoteEventAggregator,
-    options: RemoteServerEventHubOptions = {},
-  ) {
-    this.eventSourceFactory = options.eventSourceFactory ?? createDefaultEventSource
-    this.reconnectDelayMs = options.reconnectDelayMs ?? RECONNECT_DELAY_MS
-    this.maxReconnectDelayMs = options.maxReconnectDelayMs ?? MAX_RECONNECT_DELAY_MS
-  }
+    private readonly options: RemoteServerEventHubOptions = {},
+  ) {}
 
   start(): void {
     if (this.started) return
@@ -110,11 +108,18 @@ export class RemoteServerEventHub {
       this.replayPendingActions(clientId, serverId, directory))
     this.aggregator.setRemoteSubagentResolver((serverId, sessionId) => this.isSubagentSession(serverId, sessionId))
     this.unsubscribeRegistry = this.registry.onChange(change => this.handleRegistryChange(change))
+    this.renewPairingTokens()
+    this.renewalTimer = setInterval(() => this.renewPairingTokens(), PAIRING_TOKEN_RENEWAL_INTERVAL_MS)
+    this.renewalTimer.unref?.()
     this.connectAll()
   }
 
   shutdown(): void {
     this.started = false
+    if (this.renewalTimer) {
+      clearInterval(this.renewalTimer)
+      this.renewalTimer = null
+    }
     if (this.unsubscribeRegistry) {
       this.unsubscribeRegistry()
       this.unsubscribeRegistry = null
@@ -157,7 +162,7 @@ export class RemoteServerEventHub {
     const stream = this.streams.get(serverId)
     if (!stream || !this.hasActiveSession(stream, directory)) return
 
-    let api: OpenCodeApi
+    let api: RemoteServerEventApi
     try {
       api = this.registry.getClient(serverId).api
     } catch (error) {
@@ -191,7 +196,7 @@ export class RemoteServerEventHub {
     events: V2Event[],
   ): void {
     for (const event of events) {
-      this.aggregator.deliverRemoteEnvelopeToClient(clientId, serverId, directory, JSON.stringify(event))
+      this.aggregator.deliverRemoteEnvelopeToClient(clientId, serverId, directory, event)
     }
   }
 
@@ -214,97 +219,68 @@ export class RemoteServerEventHub {
     if (!this.started) return
     this.closeStream(serverId)
 
-    let connection: OpenCodeServerConnection
     try {
-      connection = this.registry.getConnection(serverId)
+      this.registry.getConnection(serverId)
     } catch (error) {
       this.recordError(serverId, describeStreamError(error))
       logger.warn(`Remote event stream unavailable for ${serverId}: ${describeStreamError(error)}`)
       return
     }
 
-    const authorization = connection.authorization
-    const init: RemoteEventSourceInit = createAuthorizedEventSourceInit(authorization)
-
     const stream = this.ensureStream(serverId)
-    let source: RemoteEventSource
-    try {
-      source = this.eventSourceFactory(`${connection.baseUrl}/api/event`, init)
-    } catch (error) {
-      this.recordError(serverId, describeStreamError(error))
-      this.scheduleReconnect(serverId)
-      return
-    }
-
-    stream.source = source
     stream.error = null
-    source.onopen = () => this.handleOpen(serverId, source)
-    source.onerror = (event) => this.handleStreamError(serverId, source, event)
-    source.onmessage = (event) => this.handleMessage(serverId, event.data)
+
+    const subscription = subscribeOpenCodeEvents({
+      api: () => this.registry.getClient(serverId).api,
+      label: serverId,
+      onOpen: () => this.handleOpen(serverId, subscription),
+      onEvent: (event) => this.handleMessage(serverId, event),
+      onDisconnect: (error) => this.handleStreamError(serverId, error),
+      reconnectDelayMs: this.options.reconnectDelayMs,
+      maxReconnectDelayMs: this.options.maxReconnectDelayMs,
+    })
+
+    stream.subscription = subscription
     logger.info(`Remote event stream connecting: ${serverId}`)
   }
 
-  private handleOpen(serverId: string, source: RemoteEventSource): void {
+  private handleOpen(serverId: string, subscription: OpenCodeEventSubscription): void {
     const stream = this.streams.get(serverId)
-    if (!stream || stream.source !== source) return
+    if (!stream || stream.subscription !== subscription) return
 
     stream.connected = true
     stream.error = null
-    stream.reconnectDelay = this.reconnectDelayMs
     logger.info(`Remote event stream connected: ${serverId}`)
     this.aggregator.notifyServerConnected(serverId)
     this.aggregator.sendRemoteResync(serverId)
     void this.refreshVersion(serverId)
-    void this.replaySessionStatuses(serverId, source)
+    void this.replaySessionStatuses(serverId, subscription)
   }
 
-  private handleStreamError(serverId: string, source: RemoteEventSource, error: unknown): void {
-    const stream = this.streams.get(serverId)
-    if (!stream || stream.source !== source) return
-
-    stream.connected = false
-    stream.error = describeStreamError(error)
-    logger.warn(`Remote event stream error for ${serverId}: ${stream.error}`)
-    this.closeSource(stream)
-    this.scheduleReconnect(serverId)
-  }
-
-  private scheduleReconnect(serverId: string): void {
-    const stream = this.streams.get(serverId)
-    if (!this.started || !stream || stream.reconnectTimeout) return
-
-    const delay = stream.reconnectDelay
-    stream.reconnectTimeout = setTimeout(() => {
-      const current = this.streams.get(serverId)
-      if (!current) return
-      current.reconnectTimeout = null
-      current.reconnectDelay = nextBackoffDelay(current.reconnectDelay, this.maxReconnectDelayMs)
-      this.connectServer(serverId)
-    }, delay)
-  }
-
-  private handleMessage(serverId: string, data: string): void {
+  private handleStreamError(serverId: string, cause: unknown): void {
     const stream = this.streams.get(serverId)
     if (!stream) return
 
-    const routed = parseOpenCodeEvent(data, stream.sessionDirectories)
-    if (!routed) return
+    stream.connected = false
+    stream.error = describeStreamError(cause)
+    logger.warn(`Remote event stream error for ${serverId}: ${stream.error}`)
+  }
 
-    try {
-      const { event, resolvedDirectory, payloadJson } = routed
-      const sessionID = sessionIDFromEvent(event)
-      if (sessionID) applySessionActivity(stream.busySessions, event)
-      if (sessionID && event.type === 'session.deleted') {
-        stream.subagentSessions.delete(sessionID)
-      } else if (event.type === 'session.created' && event.data.parentID) {
-        stream.subagentSessions.add(event.data.sessionID)
-      }
+  private handleMessage(serverId: string, event: V2Event): void {
+    const stream = this.streams.get(serverId)
+    if (!stream) return
 
-      this.aggregator.notifyServerEvent(serverId, resolvedDirectory ?? null, event)
-      this.aggregator.deliverRemoteEnvelope(serverId, resolvedDirectory ?? null, payloadJson)
-    } catch (error) {
-      logger.error(`Remote event stream failed to handle ${routed.event.type} for ${serverId}:`, error)
+    const { resolvedDirectory } = routeOpenCodeEvent(event, stream.sessionDirectories)
+    const sessionID = sessionIDFromEvent(event)
+    if (sessionID) applySessionActivity(stream.busySessions, event)
+    if (sessionID && event.type === 'session.deleted') {
+      stream.subagentSessions.delete(sessionID)
+    } else if (event.type === 'session.created' && event.data.parentID) {
+      stream.subagentSessions.add(event.data.sessionID)
     }
+
+    this.aggregator.notifyServerEvent(serverId, resolvedDirectory ?? null, event)
+    this.aggregator.deliverRemoteEnvelope(serverId, resolvedDirectory ?? null, event)
   }
 
   private handleRegistryChange(change: OpenCodeServerChange): void {
@@ -331,7 +307,6 @@ export class RemoteServerEventHub {
 
     const stream = this.streams.get(change.serverId)
     if (stream) {
-      stream.reconnectDelay = this.reconnectDelayMs
       stream.version = null
       stream.versionRequested = false
       stream.versionProbeToken = 0
@@ -339,15 +314,19 @@ export class RemoteServerEventHub {
     this.connectServer(change.serverId)
   }
 
-  private isStreamCurrent(serverId: string, stream: RemoteServerStream, source: RemoteEventSource): boolean {
-    return this.streams.get(serverId) === stream && stream.source === source && stream.connected
+  private isStreamCurrent(
+    serverId: string,
+    stream: RemoteServerStream,
+    subscription: OpenCodeEventSubscription,
+  ): boolean {
+    return this.streams.get(serverId) === stream && stream.subscription === subscription && stream.connected
   }
 
-  private async replaySessionStatuses(serverId: string, source: RemoteEventSource): Promise<void> {
+  private async replaySessionStatuses(serverId: string, subscription: OpenCodeEventSubscription): Promise<void> {
     const stream = this.streams.get(serverId)
-    if (!stream || !this.isStreamCurrent(serverId, stream, source)) return
+    if (!stream || !this.isStreamCurrent(serverId, stream, subscription)) return
 
-    let api: OpenCodeApi
+    let api: RemoteServerEventApi
     try {
       api = this.registry.getClient(serverId).api
     } catch (error) {
@@ -355,33 +334,33 @@ export class RemoteServerEventHub {
       return
     }
 
-    let active: Record<string, unknown>
+    let active: JsonObject
     try {
-      active = await api.session.active()
+      active = parseJsonObject(await api.session.active()) ?? {}
     } catch (error) {
       logger.warn(`remote status replay: failed to fetch active sessions for ${serverId}: ${String(error)}`)
       return
     }
 
-    if (!this.isStreamCurrent(serverId, stream, source)) return
+    if (!this.isStreamCurrent(serverId, stream, subscription)) return
 
-    await this.resolveActiveSessionDirectories(api, serverId, stream, Object.keys(active ?? {}))
-    if (!this.isStreamCurrent(serverId, stream, source)) return
+    await this.resolveActiveSessionDirectories(api, serverId, stream, Object.keys(active))
+    if (!this.isStreamCurrent(serverId, stream, subscription)) return
 
     const plan = planSessionStatusReplay(active, stream.sessionDirectories)
     let replayed = 0
 
     for (const { sessionID, directory } of plan.idle) {
-      const event = this.buildReplayEvent('session.status', directory, { sessionID, status: { type: 'idle' } })
-      this.aggregator.deliverRemoteEnvelope(serverId, directory, JSON.stringify(event))
+      const event = buildSessionStatusReplayEvent(this.buildReplayEvent, directory, sessionID, 'idle')
+      this.aggregator.deliverRemoteEnvelope(serverId, directory, event)
       stream.busySessions.delete(sessionID)
       replayed++
     }
 
     for (const sessionID of plan.busy) {
       const directory = stream.sessionDirectories.get(sessionID) ?? null
-      const event = this.buildReplayEvent('session.status', directory ?? '', { sessionID, status: { type: 'busy' } })
-      this.aggregator.deliverRemoteEnvelope(serverId, directory, JSON.stringify(event))
+      const event = buildSessionStatusReplayEvent(this.buildReplayEvent, directory ?? '', sessionID, 'busy')
+      this.aggregator.deliverRemoteEnvelope(serverId, directory, event)
       stream.busySessions.add(sessionID)
       replayed++
     }
@@ -392,7 +371,7 @@ export class RemoteServerEventHub {
   }
 
   private async resolveActiveSessionDirectories(
-    api: OpenCodeApi,
+    api: Pick<RemoteServerEventApi, 'session'>,
     serverId: string,
     stream: RemoteServerStream,
     sessionIDs: string[],
@@ -409,6 +388,12 @@ export class RemoteServerEventHub {
         logger.warn(`remote status replay: failed to resolve the directory of ${sessionID} on ${serverId}: ${String(error)}`)
       }
     }))
+  }
+
+  private renewPairingTokens(): void {
+    void this.registry.renewExpiringPairingTokens().catch((error) => {
+      logger.warn('Failed to renew OpenCode pairing tokens:', error)
+    })
   }
 
   private async refreshVersion(serverId: string): Promise<void> {
@@ -442,9 +427,7 @@ export class RemoteServerEventHub {
     if (existing) return existing
 
     const stream: RemoteServerStream = {
-      source: null,
-      reconnectTimeout: null,
-      reconnectDelay: this.reconnectDelayMs,
+      subscription: null,
       connected: false,
       error: null,
       version: null,
@@ -464,20 +447,16 @@ export class RemoteServerEventHub {
     stream.error = error
   }
 
-  private closeSource(stream: RemoteServerStream): void {
-    if (!stream.source) return
-    stream.source.close()
-    stream.source = null
+  private closeSubscription(stream: RemoteServerStream): void {
+    if (!stream.subscription) return
+    stream.subscription.close()
+    stream.subscription = null
   }
 
   private closeStream(serverId: string): void {
     const stream = this.streams.get(serverId)
     if (!stream) return
-    if (stream.reconnectTimeout) {
-      clearTimeout(stream.reconnectTimeout)
-      stream.reconnectTimeout = null
-    }
-    this.closeSource(stream)
+    this.closeSubscription(stream)
     stream.connected = false
   }
 

@@ -3,7 +3,8 @@ import { Database } from 'bun:sqlite'
 import { migrate } from '../../src/db/migration-runner'
 import { allMigrations } from '../../src/db/migrations'
 import { createRepo } from '../../src/db/queries'
-import { createScheduleRun, updateScheduleRunMetadata } from '../../src/db/schedules'
+import { createScheduleJob, createScheduleRun, updateScheduleRunMetadata } from '../../src/db/schedules'
+import { buildCreateSchedulePersistenceInput } from '../../src/services/schedule-config'
 import { NotificationService, type NotificationServerRegistry } from '../../src/services/notification'
 import { SettingsService } from '../../src/services/settings'
 import { setSessionPermissionMode } from '../../src/db/session-permission-modes'
@@ -11,8 +12,9 @@ import { SessionPermissionModeService } from '../../src/services/session-permiss
 import { SessionAncestry } from '../../src/services/session-ancestry'
 import { createFakeSessionPermissionClient } from '../helpers/fake-session-permission-client'
 import { sseAggregator, type SSEEvent } from '../../src/services/sse-aggregator'
-import type { PushNotificationPayload } from '@opencode-manager/shared/types'
-import type { SessionGoal } from '@opencode-manager/shared/schemas'
+import type { GoalState } from '@opencode-manager/shared/opencode'
+import type { SessionGoalOutcome } from '../../src/services/goal-outcomes'
+import { CreateScheduleJobRequestSchema, type ScheduleJob } from '@opencode-manager/shared/schemas'
 
 const DIRECTORY = '/abs/repo'
 const USER_ID = 'user-1'
@@ -81,6 +83,32 @@ function createService(
   return service
 }
 
+function createScheduledJob(db: Database, showInInbox: boolean, serverId?: string): ScheduleJob {
+  const request = CreateScheduleJobRequestSchema.parse({
+    name: 'Nightly audit',
+    scheduleMode: 'interval',
+    intervalMinutes: 60,
+    prompt: 'Summarize the repository.',
+    showInInbox,
+  })
+  return createScheduleJob(db, 1, buildCreateSchedulePersistenceInput(request), serverId)
+}
+
+function linkRunSession(db: Database, job: ScheduleJob, sessionId: string, serverId?: string) {
+  const now = Date.now()
+  const run = createScheduleRun(db, {
+    jobId: job.id,
+    repoId: job.repoId,
+    serverId,
+    triggerSource: 'schedule',
+    status: 'running',
+    startedAt: now,
+    createdAt: now,
+  })
+  updateScheduleRunMetadata(db, job.repoId, job.id, run.id, { sessionId })
+  return run
+}
+
 describe('NotificationService.handleSSEEvent session routing', () => {
   beforeEach(() => {
     sseAggregator.shutdown()
@@ -97,7 +125,7 @@ describe('NotificationService.handleSSEEvent session routing', () => {
     await service.handleSSEEvent(DIRECTORY, formCreatedEvent('ses_form'))
 
     expect(send).toHaveBeenCalledTimes(1)
-    const payload = send.mock.calls[0]?.[1] as PushNotificationPayload
+    const payload = send.mock.calls[0]![1]
     expect(payload.title).toBe('Question')
     expect(payload.tag).toBe('form.created-ses_form')
     expect(payload.data?.sessionId).toBe('ses_form')
@@ -131,7 +159,7 @@ describe('NotificationService.handleSSEEvent session routing', () => {
     await service.handleSSEEvent(DIRECTORY, permissionAskedEvent('ses_perm'))
 
     expect(send).toHaveBeenCalledTimes(1)
-    const payload = send.mock.calls[0]?.[1] as PushNotificationPayload
+    const payload = send.mock.calls[0]![1]
     expect(payload.tag).toBe('permission.asked-ses_perm')
     expect(payload.data?.sessionId).toBe('ses_perm')
     expect(payload.data?.url).toBe('/repos/1/sessions/ses_perm')
@@ -145,16 +173,17 @@ describe('NotificationService.handleSSEEvent session routing', () => {
     updateScheduleRunMetadata(db, 1, 5, run.id, { sessionId: 'ses_sched' })
     const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
 
-    await service.handleSSEEvent(DIRECTORY, {
+    const idleEvent: SSEEvent = {
       id: 'evt_idle_1',
       created: 1700000000000,
       type: 'session.idle',
       location: { directory: DIRECTORY },
       data: { sessionID: 'ses_sched' },
-    } as SSEEvent)
+    }
+    await service.handleSSEEvent(DIRECTORY, idleEvent)
     await service.handleSSEEvent(DIRECTORY, permissionAskedEvent('ses_sched'))
 
-    const urls = send.mock.calls.map((call) => (call[1] as PushNotificationPayload).data?.url)
+    const urls = send.mock.calls.map((call) => call[1].data?.url)
     expect(urls).toEqual([`/schedules?scheduleTab=runs&runId=${run.id}`, '/repos/1/sessions/ses_sched'])
   })
 
@@ -218,6 +247,127 @@ describe('NotificationService.handleSSEEvent session routing', () => {
   })
 })
 
+describe('NotificationService quiet schedule announcements', () => {
+  const REMOTE_SERVER_ID = 'srv_kitchen'
+
+  function idleEvent(sessionID: string): SSEEvent {
+    return {
+      id: 'evt_idle_quiet_1',
+      created: 1700000000000,
+      type: 'session.idle',
+      location: { directory: DIRECTORY },
+      data: { sessionID },
+    }
+  }
+
+  function failedEvent(sessionID: string): SSEEvent {
+    return {
+      id: 'evt_failed_quiet_1',
+      created: 1700000000000,
+      type: 'session.execution.failed',
+      durable: { aggregateID: sessionID, seq: 1, version: 1 },
+      location: { directory: DIRECTORY },
+      data: { sessionID, error: { type: 'provider', message: 'boom' } },
+    }
+  }
+
+  function remoteRegistry(): NotificationServerRegistry {
+    return {
+      get: (serverId) => (serverId === REMOTE_SERVER_ID ? { name: 'Kitchen', enabled: true } : null),
+    }
+  }
+
+  beforeEach(() => {
+    sseAggregator.shutdown()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('skips the completion push for a quiet schedule run', async () => {
+    const db = new Database(':memory:')
+    const service = createService(db)
+    const job = createScheduledJob(db, false)
+    linkRunSession(db, job, 'ses_quiet')
+    const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
+
+    await service.handleSSEEvent(DIRECTORY, idleEvent('ses_quiet'))
+
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('still pushes a failure for a quiet schedule run', async () => {
+    const db = new Database(':memory:')
+    const service = createService(db)
+    const job = createScheduledJob(db, false)
+    linkRunSession(db, job, 'ses_quiet')
+    const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
+
+    await service.handleSSEEvent(DIRECTORY, failedEvent('ses_quiet'))
+
+    expect(send).toHaveBeenCalledTimes(1)
+    const payload = send.mock.calls[0]![1]
+    expect(payload.title).toBe('Error')
+    expect(payload.tag).toBe('session.execution.failed-ses_quiet')
+  })
+
+  it('pushes the run report for an announcing schedule run', async () => {
+    const db = new Database(':memory:')
+    const service = createService(db)
+    const job = createScheduledJob(db, true)
+    const run = linkRunSession(db, job, 'ses_loud')
+    const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
+
+    await service.handleSSEEvent(DIRECTORY, idleEvent('ses_loud'))
+
+    expect(send).toHaveBeenCalledTimes(1)
+    const payload = send.mock.calls[0]![1]
+    expect(payload.title).toBe('Session complete')
+    expect(payload.data?.url).toBe(`/schedules?scheduleTab=runs&runId=${run.id}`)
+  })
+
+  it('skips the completion push for a quiet remote schedule run', async () => {
+    const db = new Database(':memory:')
+    const service = createService(db, remoteRegistry())
+    const job = createScheduledJob(db, false, REMOTE_SERVER_ID)
+    linkRunSession(db, job, 'ses_remote_quiet', REMOTE_SERVER_ID)
+    const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
+
+    await service.handleSSEEvent(DIRECTORY, idleEvent('ses_remote_quiet'), REMOTE_SERVER_ID)
+
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('pushes the completion of an announcing remote schedule run', async () => {
+    const db = new Database(':memory:')
+    const service = createService(db, remoteRegistry())
+    const job = createScheduledJob(db, true, REMOTE_SERVER_ID)
+    linkRunSession(db, job, 'ses_remote_loud', REMOTE_SERVER_ID)
+    const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
+
+    await service.handleSSEEvent(DIRECTORY, idleEvent('ses_remote_loud'), REMOTE_SERVER_ID)
+
+    expect(send).toHaveBeenCalledTimes(1)
+    const payload = send.mock.calls[0]![1]
+    expect(payload.data?.serverId).toBe(REMOTE_SERVER_ID)
+  })
+
+  it('still pushes a permission prompt for a quiet schedule run', async () => {
+    const db = new Database(':memory:')
+    const service = createService(db)
+    const job = createScheduledJob(db, false)
+    linkRunSession(db, job, 'ses_quiet')
+    const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
+
+    await service.handleSSEEvent(DIRECTORY, permissionAskedEvent('ses_quiet'))
+
+    expect(send).toHaveBeenCalledTimes(1)
+    const payload = send.mock.calls[0]![1]
+    expect(payload.data?.url).toBe('/repos/1/sessions/ses_quiet')
+  })
+})
+
 describe('NotificationService goal outcomes', () => {
   beforeEach(() => {
     sseAggregator.shutdown()
@@ -227,39 +377,36 @@ describe('NotificationService goal outcomes', () => {
     vi.restoreAllMocks()
   })
 
-  const completedGoal: SessionGoal = {
-    id: 1,
-    sessionId: 'ses_goal',
-    serverId: 'local',
-    directory: DIRECTORY,
+  const completedGoal: GoalState = {
+    id: 'goal_1',
     objective: 'Ship the feature',
-    status: 'completed',
-    stopReason: null,
-    turnState: 'running',
-    continuationCount: 1,
-    maxContinuations: 5,
-    tokenBudget: null,
-    tokensUsed: 0,
-    consecutiveBlocked: 0,
-    lastVerdict: 'done',
-    lastReason: 'Objective achieved',
-    createdAt: 1,
-    updatedAt: 2,
-    finishedAt: 3,
+    status: 'complete',
+    reason: 'Objective achieved',
+    rounds: 1,
+    maxRounds: 5,
+    boot: 'boot-1',
+    updatedAt: 3,
+  }
+
+  const goalOutcome: SessionGoalOutcome = {
+    serverId: 'local',
+    sessionId: 'ses_goal',
+    directory: DIRECTORY,
+    goal: completedGoal,
   }
 
   it('notifies a goal outcome when the preference is unset', async () => {
     const service = createService()
     const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
 
-    await service.notifyGoalOutcome(completedGoal)
+    await service.notifyGoalOutcome(goalOutcome)
 
     expect(send).toHaveBeenCalledTimes(1)
-    const payload = send.mock.calls[0]?.[1] as PushNotificationPayload
+    const payload = send.mock.calls[0]![1]
     expect(payload.title).toBe('Goal completed')
     expect(payload.body).toContain('Ship the feature')
     expect(payload.body).toContain('Objective achieved')
-    expect(payload.tag).toBe('session-goal-1')
+    expect(payload.tag).toBe('session-goal-goal_1')
     expect(payload.data?.eventType).toBe('session.goal.outcome')
     expect(payload.data?.sessionId).toBe('ses_goal')
     expect(payload.data?.url).toBe('/repos/1/sessions/ses_goal')
@@ -272,55 +419,36 @@ describe('NotificationService goal outcomes', () => {
     const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
 
     await service.notifyGoalOutcome({
-      ...completedGoal,
-      sessionId: 'ses_remote',
       serverId: 'srv_kitchen',
+      sessionId: 'ses_remote',
       directory: '/home/me/app',
+      goal: completedGoal,
     })
 
     expect(send).toHaveBeenCalledTimes(1)
-    const payload = send.mock.calls[0]?.[1] as PushNotificationPayload
+    const payload = send.mock.calls[0]![1]
     expect(payload.body).toContain('Kitchen')
     expect(payload.data?.serverId).toBe('srv_kitchen')
     expect(payload.data?.serverName).toBe('Kitchen')
     expect(payload.data?.url).toBe('/servers/srv_kitchen/sessions/ses_remote')
   })
 
-  it('reports the stop reason instead of a stale verdict reason', async () => {
+  it('titles a paused goal from its reason', async () => {
     const service = createService()
     const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
 
     await service.notifyGoalOutcome({
-      ...completedGoal,
-      id: 2,
-      status: 'stopped',
-      stopReason: 'token_budget',
-      lastVerdict: 'continue',
-      lastReason: 'Keep working on the tests',
+      ...goalOutcome,
+      goal: {
+        ...completedGoal,
+        status: 'paused',
+        reason: 'The server restarted while the goal was active',
+      },
     })
 
-    const payload = send.mock.calls[0]?.[1] as PushNotificationPayload
-    expect(payload.title).toBe('Goal stopped')
-    expect(payload.body).toContain('Token budget reached')
-    expect(payload.body).not.toContain('Keep working on the tests')
-  })
-
-  it('states the pause cause when a paused goal has no verdict reason', async () => {
-    const service = createService()
-    const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
-
-    await service.notifyGoalOutcome({
-      ...completedGoal,
-      id: 3,
-      status: 'paused',
-      stopReason: 'audit_failed',
-      lastVerdict: null,
-      lastReason: null,
-    })
-
-    const payload = send.mock.calls[0]?.[1] as PushNotificationPayload
+    const payload = send.mock.calls[0]![1]
     expect(payload.title).toBe('Goal paused')
-    expect(payload.body).toContain('Audit failed')
+    expect(payload.body).toContain('The server restarted while the goal was active')
   })
 
   it('keeps the reason visible for a long objective within the body limit', async () => {
@@ -328,17 +456,32 @@ describe('NotificationService goal outcomes', () => {
     const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
 
     await service.notifyGoalOutcome({
-      ...completedGoal,
-      id: 4,
-      objective: 'Ship the entire feature '.repeat(20),
-      status: 'stopped',
-      stopReason: 'continuation_limit',
+      ...goalOutcome,
+      goal: {
+        ...completedGoal,
+        objective: 'Ship the entire feature '.repeat(20),
+        reason: 'Objective achieved',
+      },
     })
 
-    const payload = send.mock.calls[0]?.[1] as PushNotificationPayload
+    const payload = send.mock.calls[0]![1]
     expect(payload.body.length).toBeLessThanOrEqual(140)
-    expect(payload.body).toContain('Continuation limit reached')
+    expect(payload.body).toContain('Objective achieved')
     expect(payload.body).toContain('…')
+  })
+
+  it('omits the reason when the goal has none', async () => {
+    const service = createService()
+    const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
+
+    await service.notifyGoalOutcome({
+      ...goalOutcome,
+      goal: { ...completedGoal, reason: undefined },
+    })
+
+    const payload = send.mock.calls[0]![1]
+    expect(payload.body).toContain('Ship the feature')
+    expect(payload.body).not.toContain(' — ')
   })
 
   it('respects a disabled goalOutcome preference', async () => {
@@ -355,49 +498,7 @@ describe('NotificationService goal outcomes', () => {
     )
     const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
 
-    await service.notifyGoalOutcome(completedGoal)
-
-    expect(send).not.toHaveBeenCalled()
-  })
-
-  it('does not notify when the goal stopped because its turn failed', async () => {
-    const service = createService()
-    const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
-
-    await service.notifyGoalOutcome({
-      ...completedGoal,
-      id: 11,
-      status: 'stopped',
-      stopReason: 'turn_error',
-    })
-
-    expect(send).not.toHaveBeenCalled()
-  })
-
-  it('does not notify when the user cancelled the goal', async () => {
-    const service = createService()
-    const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
-
-    await service.notifyGoalOutcome({
-      ...completedGoal,
-      id: 12,
-      status: 'stopped',
-      stopReason: 'cancelled',
-    })
-
-    expect(send).not.toHaveBeenCalled()
-  })
-
-  it('does not notify when the user paused the goal', async () => {
-    const service = createService()
-    const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
-
-    await service.notifyGoalOutcome({
-      ...completedGoal,
-      id: 13,
-      status: 'paused',
-      stopReason: 'user_paused',
-    })
+    await service.notifyGoalOutcome(goalOutcome)
 
     expect(send).not.toHaveBeenCalled()
   })
@@ -407,27 +508,20 @@ describe('NotificationService goal outcomes', () => {
     const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
     vi.spyOn(sseAggregator, 'isSessionBeingViewed').mockReturnValue(true)
 
-    await service.notifyGoalOutcome(completedGoal)
+    await service.notifyGoalOutcome(goalOutcome)
 
     expect(send).not.toHaveBeenCalled()
   })
 
-  it('notifies the remaining goal outcomes', async () => {
+  it('notifies a complete goal whose rounds reached the maximum', async () => {
     const service = createService()
     const send = vi.spyOn(service, 'sendToUser').mockResolvedValue(sendResult)
-    const outcomes: Array<Pick<SessionGoal, 'status' | 'stopReason'>> = [
-      { status: 'blocked', stopReason: null },
-      { status: 'stopped', stopReason: 'continuation_limit' },
-      { status: 'stopped', stopReason: 'token_budget' },
-      { status: 'stopped', stopReason: 'interrupted' },
-      { status: 'paused', stopReason: 'audit_failed' },
-      { status: 'stopped', stopReason: 'session_deleted' },
-    ]
 
-    for (const [index, outcome] of outcomes.entries()) {
-      await service.notifyGoalOutcome({ ...completedGoal, id: 100 + index, ...outcome })
-    }
+    await service.notifyGoalOutcome({
+      ...goalOutcome,
+      goal: { ...completedGoal, rounds: 5, maxRounds: 5 },
+    })
 
-    expect(send).toHaveBeenCalledTimes(outcomes.length)
+    expect(send).toHaveBeenCalledTimes(1)
   })
 })

@@ -1,17 +1,16 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { AlertTriangle, CheckCircle2, Loader2, ScanLine, XCircle } from 'lucide-react'
 import {
-  OPENCODE_SERVER_LINK_VERSION,
   OPENCODE_SERVER_USERNAME,
-  parseOpenCodeServerLink,
-  readOpenCodeServerLinkVersion,
+  parseOpenCodeConnectLink,
+  type OpenCodeConnectPairing,
   type OpenCodeServer,
-  type OpenCodeServerLink,
   type OpenCodeServerTestResult,
 } from '@opencode-manager/shared/schemas'
+import { isSameOpenCodeMajor } from '@opencode-manager/shared/opencode'
 import { haveSameUrlOrigin, isPublicPlainHttpUrl, parseHttpUrl } from '@opencode-manager/shared/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -31,6 +30,7 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { QrCodeScanner } from './QrCodeScanner'
 import { msg, t } from '@/i18n/translate'
+import { tr } from '@/i18n/rich'
 
 export interface OpenCodeServerFormValues {
   name: string
@@ -39,7 +39,7 @@ export interface OpenCodeServerFormValues {
   password: string
   enabled: boolean
   clearPassword: boolean
-  pairing: OpenCodeServerLink['pairing'] | null
+  pairing: OpenCodeConnectPairing | null
 }
 
 interface OpenCodeServerDialogProps {
@@ -92,6 +92,14 @@ function buildDefaultValues(server?: OpenCodeServer | null): ServerFormValues {
   }
 }
 
+export function OpenCodeVersionBadge({ result }: { result: OpenCodeServerTestResult }) {
+  if (result.versionSupported) return <Badge variant="secondary">{t('Supported')}</Badge>
+  if (result.version && isSameOpenCodeMajor(result.version)) {
+    return <Badge variant="outline">{t('Different version: some features may not work')}</Badge>
+  }
+  return <Badge variant="destructive">{t('Unsupported version')}</Badge>
+}
+
 function TestResultSummary({ result }: { result: OpenCodeServerTestResult }) {
   if (!result.ok) {
     return (
@@ -108,11 +116,7 @@ function TestResultSummary({ result }: { result: OpenCodeServerTestResult }) {
     <div role="status" className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2 text-sm">
       <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
       <span>{t('Connected — OpenCode {version}', { version: result.version ?? t('unknown version') })}</span>
-      {result.versionSupported ? (
-        <Badge variant="secondary">{t('Supported')}</Badge>
-      ) : (
-        <Badge variant="destructive">{t('Unsupported version')}</Badge>
-      )}
+      <OpenCodeVersionBadge result={result} />
     </div>
   )
 }
@@ -122,7 +126,7 @@ export function OpenCodeServerDialog({ open, onOpenChange, server, onSubmit, onT
     resolver: zodResolver(serverFormSchema),
     defaultValues: buildDefaultValues(server),
   })
-  const [pairingLink, setPairingLink] = useState<OpenCodeServerLink | null>(null)
+  const [pairingLink, setPairingLink] = useState<ReturnType<typeof parseOpenCodeConnectLink>>(null)
   const [linkInput, setLinkInput] = useState('')
   const [linkError, setLinkError] = useState<string | null>(null)
   const [isScannerOpen, setIsScannerOpen] = useState(false)
@@ -130,6 +134,12 @@ export function OpenCodeServerDialog({ open, onOpenChange, server, onSubmit, onT
   const [testResult, setTestResult] = useState<OpenCodeServerTestResult | null>(null)
   const [testError, setTestError] = useState<string | null>(null)
   const [isTesting, setIsTesting] = useState(false)
+  const prePairingValues = useRef<{
+    name: string
+    baseUrl: string
+    password: string
+    clearPassword: boolean
+  } | null>(null)
 
   useEffect(() => {
     if (!open) return
@@ -140,6 +150,7 @@ export function OpenCodeServerDialog({ open, onOpenChange, server, onSubmit, onT
     setClearPassword(false)
     setTestResult(null)
     setTestError(null)
+    prePairingValues.current = null
   }, [open, server, form])
 
   const baseUrlValue = form.watch('baseUrl')
@@ -152,16 +163,10 @@ export function OpenCodeServerDialog({ open, onOpenChange, server, onSubmit, onT
   const isSubmitting = form.formState.isSubmitting
 
   const applyPairingLink = (text: string) => {
-    const link = parseOpenCodeServerLink(text)
+    const link = parseOpenCodeConnectLink(text)
     if (!link) {
-      const version = readOpenCodeServerLinkVersion(text)
       setLinkError(
-        version !== null && version !== OPENCODE_SERVER_LINK_VERSION
-          ? t(
-              'This pairing link uses link version {version}, but this Manager expects version {expected}. Update the Manager or the ocm CLI and generate a new QR code.',
-              { version, expected: OPENCODE_SERVER_LINK_VERSION },
-            )
-          : t('That is not a valid OpenCode pairing link.'),
+        t('That is not a valid OpenCode pairing link. Run `opencode pair --remote` on the server and paste the link it prints.'),
       )
       return
     }
@@ -170,14 +175,34 @@ export function OpenCodeServerDialog({ open, onOpenChange, server, onSubmit, onT
     setLinkError(null)
     setTestResult(null)
     setTestError(null)
-    form.setValue('name', link.name, { shouldValidate: true })
+    if (pairingLink === null) {
+      prePairingValues.current = {
+        name: form.getValues('name'),
+        baseUrl: form.getValues('baseUrl'),
+        password: form.getValues('password'),
+        clearPassword,
+      }
+    }
+    if (!isEditing || form.getValues('name').trim().length === 0) {
+      form.setValue('name', link.name, { shouldValidate: true })
+    }
     form.setValue('baseUrl', link.baseUrl, { shouldValidate: true })
+    form.setValue('password', '')
+    setClearPassword(false)
   }
 
   const clearPairing = () => {
     setPairingLink(null)
     setLinkInput('')
     setLinkError(null)
+    const snapshot = prePairingValues.current
+    if (snapshot) {
+      form.setValue('name', snapshot.name, { shouldValidate: true })
+      form.setValue('baseUrl', snapshot.baseUrl, { shouldValidate: true })
+      form.setValue('password', snapshot.password)
+      setClearPassword(snapshot.clearPassword)
+      prePairingValues.current = null
+    }
   }
 
   const collectValues = (): OpenCodeServerFormValues => ({
@@ -225,61 +250,67 @@ export function OpenCodeServerDialog({ open, onOpenChange, server, onSubmit, onT
         <div className="flex-1 overflow-y-auto p-4 sm:p-6">
           <Form {...form}>
             <div className="space-y-4">
-              {!isEditing && (
-                <section className="space-y-3 rounded-lg border border-border p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-medium">{t('Pair from QR code')}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {t('Scan the code shown by the server, or paste its pairing link.')}
-                      </p>
-                    </div>
-                    <Button type="button" variant="outline" size="sm" onClick={() => setIsScannerOpen(true)}>
-                      <ScanLine className="mr-2 h-4 w-4" />
-                      {t('Scan QR')}
-                    </Button>
+              <section className="space-y-3 rounded-lg border border-border p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-medium">{isEditing ? t('Re-pair from QR code') : t('Pair from QR code')}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {tr('Run {remote} on the server (or {local} on the same network), then scan its QR code or paste the link.', {
+                        remote: <code>opencode pair --remote</code>,
+                        local: <code>opencode pair</code>,
+                      })}
+                    </p>
                   </div>
+                  <Button type="button" variant="outline" size="sm" onClick={() => setIsScannerOpen(true)}>
+                    <ScanLine className="mr-2 h-4 w-4" />
+                    {t('Scan QR')}
+                  </Button>
+                </div>
 
-                  <div className="space-y-2">
-                    <Label htmlFor="pairing-link">{t('Pairing link')}</Label>
-                    <Textarea
-                      id="pairing-link"
-                      value={linkInput}
-                      onChange={(event) => {
-                        setLinkInput(event.target.value)
-                        setLinkError(null)
-                      }}
-                      placeholder={`ocm://link?v=${OPENCODE_SERVER_LINK_VERSION}&kind=opencode&...`}
-                      rows={2}
-                      className="font-mono"
-                    />
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => applyPairingLink(linkInput)}
-                        disabled={!linkInput.trim()}
-                      >
-                        {t('Use link')}
-                      </Button>
-                      {pairingLink && (
-                        <>
-                          <Badge variant="secondary">{t('Pairing with {name}', { name: pairingLink.name })}</Badge>
-                          <Button type="button" variant="ghost" size="sm" onClick={clearPairing}>
-                            {t('Clear')}
-                          </Button>
-                        </>
-                      )}
-                    </div>
-                    {linkError && (
-                      <p role="alert" className="text-sm text-destructive">
-                        {linkError}
-                      </p>
+                <div className="space-y-2">
+                  <Label htmlFor="pairing-link">{t('Pairing link')}</Label>
+                  <Textarea
+                    id="pairing-link"
+                    value={linkInput}
+                    onChange={(event) => {
+                      setLinkInput(event.target.value)
+                      setLinkError(null)
+                    }}
+                    placeholder="https://…/auth/connect/…"
+                    rows={2}
+                    className="font-mono"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => applyPairingLink(linkInput)}
+                      disabled={!linkInput.trim()}
+                    >
+                      {t('Use link')}
+                    </Button>
+                    {pairingLink && (
+                      <>
+                        <Badge variant="secondary">{t('Pairing with {name}', { name: pairingLink.name })}</Badge>
+                        <Button type="button" variant="ghost" size="sm" onClick={clearPairing}>
+                          {t('Clear')}
+                        </Button>
+                      </>
                     )}
                   </div>
-                </section>
-              )}
+                  {linkError && (
+                    <p role="alert" className="text-sm text-destructive">
+                      {linkError}
+                    </p>
+                  )}
+                  {pairingLink && (
+                    <p className="text-xs text-muted-foreground">
+                      {t('OpenCode pairing links keep this Manager signed in automatically while the server stays reachable.')}
+                    </p>
+                  )}
+                </div>
+              </section>
 
               <FormField
                 control={form.control}

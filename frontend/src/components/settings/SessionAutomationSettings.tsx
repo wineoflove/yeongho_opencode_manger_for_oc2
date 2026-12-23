@@ -1,16 +1,16 @@
 import { useCallback } from 'react'
 import { useSettings } from '@/hooks/useSettings'
 import { useAutosavedSetting } from '@/hooks/useAutosavedSetting'
-import { Label } from '@/components/ui/label'
-import { Input } from '@/components/ui/input'
 import { ModelCombobox } from '@/components/model/ModelCombobox'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
   DEFAULT_SESSION_DEFAULTS,
   GOAL_MAX_CONTINUATIONS_MAX,
   GOAL_MAX_CONTINUATIONS_MIN,
+  SessionPermissionModeSchema,
   type SessionDefaults,
-  type SessionPermissionMode,
 } from '@opencode-manager/shared/schemas'
 import { t } from '@/i18n/translate'
 
@@ -26,6 +26,11 @@ interface GoalCommitted {
   goalTokenBudget: number | undefined
 }
 
+interface TokenBudgetInput {
+  valid: boolean
+  value: number | undefined
+}
+
 function maxContinuationsFromInput(value: string): number | null {
   const parsed = Number(value)
   if (!Number.isInteger(parsed)) return null
@@ -33,7 +38,7 @@ function maxContinuationsFromInput(value: string): number | null {
   return parsed
 }
 
-function tokenBudgetFromInput(value: string): { valid: boolean; value: number | undefined } {
+function tokenBudgetFromInput(value: string): TokenBudgetInput {
   const trimmed = value.trim()
   if (trimmed === '') return { valid: true, value: undefined }
   const parsed = Number(trimmed)
@@ -112,7 +117,10 @@ export function SessionAutomationSettings() {
         </div>
         <Select
           value={permissionMode}
-          onValueChange={(value) => updateSessionDefaults({ permissionMode: value as SessionPermissionMode })}
+          onValueChange={(value) => {
+            const parsedMode = SessionPermissionModeSchema.safeParse(value)
+            if (parsedMode.success) updateSessionDefaults({ permissionMode: parsedMode.data })
+          }}
         >
           <SelectTrigger id="sessionPermissionMode" className="w-full shrink-0 sm:w-40">
             <SelectValue placeholder={t('Select a mode')} />

@@ -12,79 +12,143 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { ModelCombobox } from '@/components/model/ModelCombobox'
 import { configModelRef, formatOpenCodeModelRef } from '@opencode-manager/shared/opencode'
 import { msg, t } from '@/i18n/translate'
+import { readJsonNumber } from '@/components/jsonValue'
+import type { OpenCodeAgentConfig, OpenCodePermissionRule } from '@opencode-manager/shared/opencode'
+import type { OpenCodeAgentPatch } from '@/api/types/settings'
+
+const MANAGED_PERMISSION_ACTIONS = ['edit', 'shell', 'webfetch'] as const
+
+type ManagedPermissionAction = typeof MANAGED_PERMISSION_ACTIONS[number]
+
+type PermissionEffect = OpenCodePermissionRule['effect'] | 'inherit'
+
+const isManagedWildcardRule = (
+  rule: OpenCodePermissionRule,
+): rule is OpenCodePermissionRule & { action: ManagedPermissionAction } =>
+  rule.resource === '*' && MANAGED_PERMISSION_ACTIONS.some((action) => action === rule.action)
+
+const lastMatchingRule = (
+  permissions: OpenCodePermissionRule[] | undefined,
+  matches: (rule: OpenCodePermissionRule) => boolean,
+): OpenCodePermissionRule | undefined => {
+  let match: OpenCodePermissionRule | undefined
+  for (const rule of permissions ?? []) {
+    if (matches(rule)) {
+      match = rule
+    }
+  }
+  return match
+}
+
+const permissionEffect = (
+  permissions: OpenCodePermissionRule[] | undefined,
+  action: ManagedPermissionAction,
+): PermissionEffect => {
+  const rule = lastMatchingRule(permissions, (entry) => entry.action === action && entry.resource === '*')
+  return rule?.effect ?? 'inherit'
+}
+
+const withManagedPermissionEffects = (
+  permissions: OpenCodePermissionRule[] | undefined,
+  effects: Record<ManagedPermissionAction, PermissionEffect>,
+): OpenCodePermissionRule[] => {
+  const updated = (permissions ?? []).flatMap((rule) => {
+    if (!isManagedWildcardRule(rule)) return [rule]
+    const effect = effects[rule.action]
+    return effect === 'inherit' ? [] : [{ ...rule, effect }]
+  })
+  const actionsWithWildcard = new Set(updated.filter(isManagedWildcardRule).map((rule) => rule.action))
+  const fallbacks = MANAGED_PERMISSION_ACTIONS.flatMap((action) => {
+    const effect = effects[action]
+    return effect === 'inherit' || actionsWithWildcard.has(action) ? [] : [{ action, resource: '*', effect }]
+  })
+  const fallbackIndex = updated.reduce(
+    (index, rule, currentIndex) => (rule.action === '*' && rule.resource === '*' ? currentIndex + 1 : index),
+    0,
+  )
+  return [...updated.slice(0, fallbackIndex), ...fallbacks, ...updated.slice(fallbackIndex)]
+}
+
+const optionalNumber = (value: string): number | undefined => {
+  const parsed = parseFloat(value)
+  return Number.isNaN(parsed) ? undefined : parsed
+}
+
+const requestBodyNumber = (agent: OpenCodeAgentConfig | undefined, key: string): number | undefined =>
+  readJsonNumber(agent?.request?.body?.[key])
+
+const withSamplingValues = (
+  previous: OpenCodeAgentConfig | undefined,
+  values: Record<'temperature' | 'top_p', number | undefined>,
+): Pick<OpenCodeAgentPatch, 'request'> => {
+  const previousBody = previous?.request?.body ?? {}
+  const body: NonNullable<NonNullable<OpenCodeAgentConfig['request']>['body']> = { ...previousBody }
+  for (const [key, value] of Object.entries(values)) {
+    if (value !== undefined) {
+      body[key] = value
+    } else if (key in previousBody) {
+      body[key] = null
+    }
+  }
+  const request = { ...previous?.request, body }
+  const bodyHasValues = Object.values(body).some((value) => value !== null && value !== undefined)
+  const requestHasOtherFields = Object.entries(request).some(
+    ([key, value]) => key !== 'body' && value !== undefined && value !== null,
+  )
+  if (bodyHasValues || requestHasOtherFields) return { request }
+  return previous?.request ? { request: null } : {}
+}
 
 const agentFormSchema = z.object({
   name: z.string().min(1, msg('Agent name is required')).regex(/^[a-z0-9-]+$/, msg('Must be lowercase letters, numbers, and hyphens only')),
   description: z.string().optional(),
   prompt: z.string().min(1, msg('Prompt is required')),
   mode: z.enum(['subagent', 'primary', 'all']),
-  temperature: z.number().min(0).max(2),
-  topP: z.number().min(0).max(1),
+  temperature: z.number().min(0).max(2).optional(),
+  topP: z.number().min(0).max(1).optional(),
   model: z.string().optional(),
-  write: z.boolean(),
-  edit: z.boolean(),
-  bash: z.boolean(),
-  webfetch: z.boolean(),
-  editPermission: z.enum(['ask', 'allow', 'deny']),
-  bashPermission: z.enum(['ask', 'allow', 'deny']),
-  webfetchPermission: z.enum(['ask', 'allow', 'deny']),
-  disable: z.boolean()
+  editPermission: z.enum(['inherit', 'ask', 'allow', 'deny']),
+  shellPermission: z.enum(['inherit', 'ask', 'allow', 'deny']),
+  webfetchPermission: z.enum(['inherit', 'ask', 'allow', 'deny']),
+  disable: z.boolean(),
 })
 
 type AgentFormValues = z.infer<typeof agentFormSchema>
 
-interface Agent<TModel = string> {
-  prompt?: string
-  description?: string
-  mode?: 'subagent' | 'primary' | 'all'
-  temperature?: number
-  topP?: number
-  top_p?: number
-  model?: TModel
-  tools?: Record<string, boolean>
-  permission?: {
-    edit?: 'ask' | 'allow' | 'deny'
-    bash?: 'ask' | 'allow' | 'deny' | Record<string, 'ask' | 'allow' | 'deny'>
-    webfetch?: 'ask' | 'allow' | 'deny'
-  }
-  disable?: boolean
-  [key: string]: unknown
-}
-
-type StoredAgent = Agent<string | { providerID: string; model: string; variant?: string }>
+const formPermissionEffects = (values: AgentFormValues) => ({
+  edit: values.editPermission,
+  shell: values.shellPermission,
+  webfetch: values.webfetchPermission,
+})
 
 interface AgentDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  onSubmit: (name: string, agent: Agent) => void
-  editingAgent?: { name: string; agent: StoredAgent } | null
+  onSubmit: (name: string, agent: OpenCodeAgentPatch) => void
+  editingAgent?: { name: string; agent: OpenCodeAgentConfig } | null
 }
 
 export function AgentDialog({ open, onOpenChange, onSubmit, editingAgent }: AgentDialogProps) {
-  const getDefaultValues = (agent?: { name: string; agent: StoredAgent } | null): AgentFormValues => {
+  const getDefaultValues = (agent?: { name: string; agent: OpenCodeAgentConfig } | null): AgentFormValues => {
     const modelRef = configModelRef(agent?.agent.model)
     return {
       name: agent?.name || '',
       description: agent?.agent.description || '',
-      prompt: agent?.agent.prompt || '',
+      prompt: agent?.agent.system || '',
       mode: agent?.agent.mode || 'subagent',
-      temperature: agent?.agent.temperature ?? 0.7,
-      topP: agent?.agent.topP ?? agent?.agent.top_p ?? 1,
+      temperature: requestBodyNumber(agent?.agent, 'temperature'),
+      topP: requestBodyNumber(agent?.agent, 'top_p'),
       model: modelRef ? formatOpenCodeModelRef(modelRef) : '',
-      write: agent?.agent.tools?.write ?? true,
-      edit: agent?.agent.tools?.edit ?? true,
-      bash: agent?.agent.tools?.bash ?? true,
-      webfetch: agent?.agent.tools?.webfetch ?? true,
-      editPermission: agent?.agent.permission?.edit ?? 'allow',
-      bashPermission: typeof agent?.agent.permission?.bash === 'string' ? agent.agent.permission.bash : 'allow',
-      webfetchPermission: agent?.agent.permission?.webfetch ?? 'allow',
-      disable: agent?.agent.disable ?? false
+      editPermission: permissionEffect(agent?.agent.permissions, 'edit'),
+      shellPermission: permissionEffect(agent?.agent.permissions, 'shell'),
+      webfetchPermission: permissionEffect(agent?.agent.permissions, 'webfetch'),
+      disable: agent?.agent.disabled ?? false,
     }
   }
 
   const form = useForm<AgentFormValues>({
     resolver: zodResolver(agentFormSchema),
-    defaultValues: getDefaultValues(editingAgent)
+    defaultValues: getDefaultValues(editingAgent),
   })
 
   useEffect(() => {
@@ -94,28 +158,17 @@ export function AgentDialog({ open, onOpenChange, onSubmit, editingAgent }: Agen
   }, [open, editingAgent, form])
 
   const handleSubmit = (values: AgentFormValues) => {
-    const agent: Agent = {
-      prompt: values.prompt,
-      description: values.description || undefined,
+    const previous = editingAgent?.agent
+    const permissions = withManagedPermissionEffects(previous?.permissions, formPermissionEffects(values))
+    const agent: OpenCodeAgentPatch = {
+      ...previous,
+      system: values.prompt,
+      description: values.description || null,
       mode: values.mode,
-      temperature: values.temperature,
-      topP: values.topP,
-      disable: values.disable,
-      tools: {
-        write: values.write,
-        edit: values.edit,
-        bash: values.bash,
-        webfetch: values.webfetch
-      },
-      permission: {
-        edit: values.editPermission,
-        bash: values.bashPermission,
-        webfetch: values.webfetchPermission
-      }
-    }
-
-    if (values.model?.trim()) {
-      agent.model = values.model.trim()
+      model: values.model?.trim() || null,
+      disabled: values.disable,
+      ...(permissions.length > 0 ? { permissions } : previous?.permissions ? { permissions: null } : {}),
+      ...withSamplingValues(previous, { temperature: values.temperature, top_p: values.topP }),
     }
 
     onSubmit(values.name, agent)
@@ -235,7 +288,9 @@ export function AgentDialog({ open, onOpenChange, onSubmit, editingAgent }: Agen
                           min="0"
                           max="2"
                           step="0.1"
-                          onChange={(e) => field.onChange(parseFloat(e.target.value))}
+                          placeholder="Default"
+                          value={field.value ?? ''}
+                          onChange={(e) => field.onChange(optionalNumber(e.target.value))}
                         />
                       </FormControl>
                       <FormMessage />
@@ -256,7 +311,9 @@ export function AgentDialog({ open, onOpenChange, onSubmit, editingAgent }: Agen
                           min="0"
                           max="1"
                           step="0.1"
-                          onChange={(e) => field.onChange(parseFloat(e.target.value))}
+                          placeholder="Default"
+                          value={field.value ?? ''}
+                          onChange={(e) => field.onChange(optionalNumber(e.target.value))}
                         />
                       </FormControl>
                       <FormMessage />
@@ -289,75 +346,6 @@ export function AgentDialog({ open, onOpenChange, onSubmit, editingAgent }: Agen
               />
 
               <div className="space-y-2">
-                <div className="text-sm font-medium">{t('Tools Configuration')}</div>
-                <div className="grid grid-cols-2 gap-2 text-sm">
-                  <FormField
-                    control={form.control}
-                    name="write"
-                    render={({ field }) => (
-                      <FormItem className="flex flex-row items-center space-x-2 space-y-0">
-                        <FormControl>
-                          <Switch
-                            checked={field.value}
-                            onCheckedChange={field.onChange}
-                          />
-                        </FormControl>
-                        <FormLabel className="font-normal">{t('Write')}</FormLabel>
-                      </FormItem>
-                    )}
-                  />
-
-                  <FormField
-                    control={form.control}
-                    name="edit"
-                    render={({ field }) => (
-                      <FormItem className="flex flex-row items-center space-x-2 space-y-0">
-                        <FormControl>
-                          <Switch
-                            checked={field.value}
-                            onCheckedChange={field.onChange}
-                          />
-                        </FormControl>
-                        <FormLabel className="font-normal">{t('Edit')}</FormLabel>
-                      </FormItem>
-                    )}
-                  />
-
-                  <FormField
-                    control={form.control}
-                    name="bash"
-                    render={({ field }) => (
-                      <FormItem className="flex flex-row items-center space-x-2 space-y-0">
-                        <FormControl>
-                          <Switch
-                            checked={field.value}
-                            onCheckedChange={field.onChange}
-                          />
-                        </FormControl>
-                        <FormLabel className="font-normal">Bash</FormLabel>
-                      </FormItem>
-                    )}
-                  />
-
-                  <FormField
-                    control={form.control}
-                    name="webfetch"
-                    render={({ field }) => (
-                      <FormItem className="flex flex-row items-center space-x-2 space-y-0">
-                        <FormControl>
-                          <Switch
-                            checked={field.value}
-                            onCheckedChange={field.onChange}
-                          />
-                        </FormControl>
-                        <FormLabel className="font-normal">{t('Web Fetch')}</FormLabel>
-                      </FormItem>
-                    )}
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-2">
                 <div className="text-sm font-medium">{t('Permissions')}</div>
                 <div className="grid grid-cols-3 gap-2 text-sm">
                   <FormField
@@ -373,6 +361,7 @@ export function AgentDialog({ open, onOpenChange, onSubmit, editingAgent }: Agen
                             </SelectTrigger>
                           </FormControl>
                           <SelectContent>
+                            <SelectItem value="inherit">{t('Default')}</SelectItem>
                             <SelectItem value="ask">{t('Ask')}</SelectItem>
                             <SelectItem value="allow">{t('Allow')}</SelectItem>
                             <SelectItem value="deny">{t('Deny')}</SelectItem>
@@ -385,10 +374,10 @@ export function AgentDialog({ open, onOpenChange, onSubmit, editingAgent }: Agen
 
                   <FormField
                     control={form.control}
-                    name="bashPermission"
+                    name="shellPermission"
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel className="text-xs">Bash</FormLabel>
+                        <FormLabel className="text-xs">Shell</FormLabel>
                         <Select onValueChange={field.onChange} defaultValue={field.value}>
                           <FormControl>
                             <SelectTrigger>
@@ -396,6 +385,7 @@ export function AgentDialog({ open, onOpenChange, onSubmit, editingAgent }: Agen
                             </SelectTrigger>
                           </FormControl>
                           <SelectContent>
+                            <SelectItem value="inherit">{t('Default')}</SelectItem>
                             <SelectItem value="ask">{t('Ask')}</SelectItem>
                             <SelectItem value="allow">{t('Allow')}</SelectItem>
                             <SelectItem value="deny">{t('Deny')}</SelectItem>
@@ -419,6 +409,7 @@ export function AgentDialog({ open, onOpenChange, onSubmit, editingAgent }: Agen
                             </SelectTrigger>
                           </FormControl>
                           <SelectContent>
+                            <SelectItem value="inherit">{t('Default')}</SelectItem>
                             <SelectItem value="ask">{t('Ask')}</SelectItem>
                             <SelectItem value="allow">{t('Allow')}</SelectItem>
                             <SelectItem value="deny">{t('Deny')}</SelectItem>

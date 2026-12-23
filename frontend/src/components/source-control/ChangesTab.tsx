@@ -16,7 +16,7 @@ interface ChangesTabProps {
   onClearFileSelection?: () => void
   selectedFile?: { path: string; staged: boolean }
   isMobile: boolean
-  onError?: (error: unknown) => void
+  onError?: (cause: unknown) => void
 }
 
 export function ChangesTab({
@@ -185,7 +185,7 @@ export function ChangesTab({
               )}
               {stagedFiles.length > 0 ? t('Commit ({count} staged)', { count: stagedFiles.length }) : t('Commit')}
             </Button>
-            <p className="text-[10px] text-muted-foreground text-center">
+            <p className="text-2xs text-muted-foreground text-center">
               {t('{shortcut}+Enter to commit', {
                 shortcut: navigator.platform.includes('Mac') ? '⌘' : 'Ctrl',
               })}

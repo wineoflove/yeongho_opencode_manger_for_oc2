@@ -3,15 +3,14 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { useReducer, useEffect } from 'react'
 import { VOICE_MODE_INSTRUCTION_KEY, VOICE_NO_SPEECH_TIMEOUT_MS } from '@opencode-manager/shared/opencode'
 import type { SessionMessageAssistant } from '@opencode-manager/shared/opencode'
-import type { TTSEndReason } from '@/contexts/tts-context'
+import type { SpeakMessageOptions, TTSContextValue } from '@/contexts/tts-context'
 import type { SttEndOfSpeechReason } from '@/lib/webSpeechRecognizer'
+import type { StartRecordingOptions } from '@/hooks/useSTT'
+import { useVoiceConversationStore } from '@/stores/voiceConversationStore'
 import { useVoiceConversation } from './useVoiceConversation'
-import type { UseVoiceConversationInput } from './useVoiceConversation'
+import type { UseVoiceConversationInput, VoiceConversationCollaborators } from './useVoiceConversation'
 
-interface MockStartOptions {
-  endpointing?: { pauseMs: number; noSpeechTimeoutMs: number }
-  onEndOfSpeech?: (reason: SttEndOfSpeechReason, finalText: string) => void
-}
+type ListSequence = () => Promise<string[]>
 
 interface MockSttValues {
   isRecording: boolean
@@ -28,34 +27,30 @@ interface MockSttValues {
   state: 'idle' | 'listening' | 'processing' | 'error'
 }
 
-const harness = vi.hoisted(() => ({
-  useStt: vi.fn(),
-  useTts: vi.fn(),
-  putSessionInstruction: vi.fn(),
-  removeSessionInstruction: vi.fn(),
-  listSessionInstructionKeys: vi.fn(),
-  startRecording: vi.fn(),
-  stopRecording: vi.fn(),
-  abortRecording: vi.fn(),
-  speakMessage: vi.fn(),
-  ttsStop: vi.fn(),
-  ttsUnlock: vi.fn(),
-  ttsPause: vi.fn(),
-  ttsResume: vi.fn(),
-  sendTurn: vi.fn(),
-  interrupt: vi.fn(),
-  onEditInTextBox: vi.fn(),
-}))
+const harness = {
+  putSessionInstruction: vi.fn<(sessionID: string, key: string, value: string, serverId?: string) => Promise<void>>(),
+  removeSessionInstruction: vi.fn<(sessionID: string, key: string, serverId?: string) => Promise<void>>(),
+  listSessionInstructionKeys: vi.fn<ListSequence>(),
+  startRecording: vi.fn<(options?: StartRecordingOptions) => Promise<boolean>>(),
+  stopRecording: vi.fn<() => void>(),
+  abortRecording: vi.fn<() => void>(),
+  speakMessage: vi.fn<TTSContextValue['speakMessage']>(),
+  ttsStop: vi.fn<() => void>(),
+  ttsUnlock: vi.fn<() => void>(),
+  ttsPause: vi.fn<() => void>(),
+  ttsResume: vi.fn<() => void>(),
+  sendTurn: vi.fn<(text: string, options: { busy: boolean }) => Promise<void>>(),
+  interrupt: vi.fn<() => Promise<void>>(),
+  onEditInTextBox: vi.fn<(text: string) => void>(),
+}
 
-vi.mock('@/hooks/useSTT', () => ({ useSTT: harness.useStt }))
-
-vi.mock('@/hooks/useTTS', () => ({ useTTS: harness.useTts }))
-
-vi.mock('@/api/opencode', () => ({
+const collaborators: Partial<VoiceConversationCollaborators> = {
+  useStt: useMockStt,
+  useTts: () => ttsValue,
   putSessionInstruction: harness.putSessionInstruction,
   removeSessionInstruction: harness.removeSessionInstruction,
   listSessionInstructionKeys: harness.listSessionInstructionKeys,
-}))
+}
 
 const sttListeners = new Set<() => void>()
 
@@ -74,12 +69,21 @@ const sttValue: MockSttValues = {
   state: 'idle',
 }
 
-const ttsValue = {
+const ttsValue: TTSContextValue = {
   isEnabled: true,
   isPlaying: false,
   isPaused: false,
-  error: null as string | null,
+  isLoading: false,
+  isIdle: true,
+  state: 'idle',
+  error: null,
+  currentText: null,
+  originalText: null,
+  activeMessageId: null,
+  speak: vi.fn<TTSContextValue['speak']>(),
+  speakWithConfig: vi.fn<TTSContextValue['speakWithConfig']>(),
   speakMessage: harness.speakMessage,
+  queueMessage: vi.fn<TTSContextValue['queueMessage']>(),
   stop: harness.ttsStop,
   unlock: harness.ttsUnlock,
   pause: harness.ttsPause,
@@ -98,6 +102,8 @@ function useMockStt() {
     startRecording: harness.startRecording,
     stopRecording: harness.stopRecording,
     abortRecording: harness.abortRecording,
+    reset: vi.fn<() => void>(),
+    clear: vi.fn<() => void>(),
   }
 }
 
@@ -108,9 +114,9 @@ function updateStt(patch: Partial<MockSttValues>) {
   })
 }
 
-function lastStartOptions(): MockStartOptions {
+function lastStartOptions(): StartRecordingOptions {
   const calls = harness.startRecording.mock.calls
-  return (calls[calls.length - 1]?.[0] ?? {}) as MockStartOptions
+  return calls[calls.length - 1]?.[0] ?? {}
 }
 
 async function endOfSpeech(reason: SttEndOfSpeechReason, finalText: string) {
@@ -120,10 +126,8 @@ async function endOfSpeech(reason: SttEndOfSpeechReason, finalText: string) {
   })
 }
 
-function speechEndHandler(callIndex = 0): (reason: TTSEndReason, error?: string) => void {
-  const options = harness.speakMessage.mock.calls[callIndex]?.[2] as
-    | { onEnd?: (reason: TTSEndReason, error?: string) => void }
-    | undefined
+function speechEndHandler(callIndex = 0): NonNullable<SpeakMessageOptions['onEnd']> {
+  const options = harness.speakMessage.mock.calls[callIndex]?.[2]
   if (!options?.onEnd) throw new Error('speakMessage was not called with an onEnd handler')
   return options.onEnd
 }
@@ -180,9 +184,8 @@ describe('useVoiceConversation', () => {
       isPaused: false,
       error: null,
     })
+    useVoiceConversationStore.setState({ readRepliesAloud: true })
     sttListeners.clear()
-    harness.useStt.mockImplementation(useMockStt)
-    harness.useTts.mockImplementation(() => ttsValue)
     harness.putSessionInstruction.mockResolvedValue(undefined)
     harness.removeSessionInstruction.mockResolvedValue(undefined)
     harness.listSessionInstructionKeys.mockResolvedValue([])
@@ -196,7 +199,7 @@ describe('useVoiceConversation', () => {
   })
 
   it('starts listening and opens capture with the pause budget when idle', async () => {
-    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props), {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
       initialProps: createProps(),
     })
 
@@ -217,7 +220,7 @@ describe('useVoiceConversation', () => {
   })
 
   it('sends a finished utterance and works on the reply', async () => {
-    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props), {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
       initialProps: createProps(),
     })
 
@@ -233,7 +236,7 @@ describe('useVoiceConversation', () => {
 
   it('reads a completed reply and listens again once it ends', async () => {
     const { result, rerender } = renderHook(
-      (props: UseVoiceConversationInput) => useVoiceConversation(props),
+      (props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators),
       { initialProps: createProps() },
     )
 
@@ -259,7 +262,7 @@ describe('useVoiceConversation', () => {
   it('marks replies as heard without speaking when text-to-speech is disabled', async () => {
     ttsValue.isEnabled = false
     const { result, rerender } = renderHook(
-      (props: UseVoiceConversationInput) => useVoiceConversation(props),
+      (props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators),
       { initialProps: createProps() },
     )
 
@@ -276,7 +279,7 @@ describe('useVoiceConversation', () => {
   })
 
   it('records a message while the agent works and sends it as busy', async () => {
-    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props), {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
       initialProps: createProps({ status: 'busy' }),
     })
 
@@ -299,7 +302,7 @@ describe('useVoiceConversation', () => {
   it('pauses and resumes a reading that is held mid-reply', async () => {
     ttsValue.isPlaying = true
     const { result, rerender } = renderHook(
-      (props: UseVoiceConversationInput) => useVoiceConversation(props),
+      (props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators),
       { initialProps: createProps() },
     )
 
@@ -326,8 +329,23 @@ describe('useVoiceConversation', () => {
     expect(result.current.hasHeldReading).toBe(false)
   })
 
+  it('skips voice instruction sync until the session exists', async () => {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
+      initialProps: createProps({ sessionID: 'new-session:local', sessionExists: false }),
+    })
+
+    act(() => result.current.start())
+    await waitFor(() => expect(result.current.phase).toBe('listening'))
+
+    act(() => result.current.exit())
+
+    expect(harness.listSessionInstructionKeys).not.toHaveBeenCalled()
+    expect(harness.putSessionInstruction).not.toHaveBeenCalled()
+    expect(harness.removeSessionInstruction).not.toHaveBeenCalled()
+  })
+
   it('removes the session instruction on exit', async () => {
-    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props), {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
       initialProps: createProps(),
     })
 
@@ -348,7 +366,7 @@ describe('useVoiceConversation', () => {
   })
 
   it('hands the live transcript to the composer when editing in the text box', async () => {
-    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props), {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
       initialProps: createProps(),
     })
 
@@ -367,7 +385,7 @@ describe('useVoiceConversation', () => {
   })
 
   it('ignores speech-to-text placeholders in the live transcript', async () => {
-    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props), {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
       initialProps: createProps(),
     })
 
@@ -382,7 +400,7 @@ describe('useVoiceConversation', () => {
 
   it('keeps an external-provider dictation open past the no-speech timeout', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props), {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
       initialProps: createProps(),
     })
 
@@ -402,7 +420,7 @@ describe('useVoiceConversation', () => {
 
   it('keeps an external-provider capture running when the session starts a turn', async () => {
     const { result, rerender } = renderHook(
-      (props: UseVoiceConversationInput) => useVoiceConversation(props),
+      (props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators),
       { initialProps: createProps() },
     )
 
@@ -419,7 +437,7 @@ describe('useVoiceConversation', () => {
 
   it('pauses when the browser provider captures no speech for the timeout', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props), {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
       initialProps: createProps(),
     })
 
@@ -438,7 +456,7 @@ describe('useVoiceConversation', () => {
   })
 
   it('pauses without a message when the turn produces no speech', async () => {
-    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props), {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
       initialProps: createProps(),
     })
 
@@ -455,42 +473,94 @@ describe('useVoiceConversation', () => {
     expect(result.current.orbLabel).toBe('Resume voice conversation')
   })
 
-  it('pauses with an error when capture cannot start', async () => {
-    harness.startRecording.mockResolvedValue(false)
-    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props), {
+  it('keeps listening and restarts capture when a tap captures nothing', async () => {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
       initialProps: createProps(),
     })
 
     act(() => result.current.start())
+    await waitFor(() => expect(result.current.phase).toBe('listening'))
+    expect(harness.startRecording).toHaveBeenCalledTimes(1)
 
-    await waitFor(() => expect(result.current.phase).toBe('paused'))
-    expect(result.current.label).toBe('Speech recognition failed')
-    expect(result.current.hint).toBe('Allow microphone access, then tap to retry')
+    act(() => result.current.tapOrb())
+
+    await waitFor(() => expect(harness.startRecording).toHaveBeenCalledTimes(2))
+    expect(result.current.phase).toBe('listening')
+    expect(result.current.label).toBe('Listening')
+    expect(result.current.notice).toBe("Didn't hear anything, still listening")
+    expect(harness.sendTurn).not.toHaveBeenCalled()
   })
 
-  it('shows the specific microphone failure and how to fix it', async () => {
-    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props), {
+  it('clears the empty-tap notice once speech arrives', async () => {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
       initialProps: createProps(),
     })
 
     act(() => result.current.start())
     await waitFor(() => expect(result.current.phase).toBe('listening'))
 
-    updateStt({
-      isError: true,
-      error: 'Microphone access denied. Please allow microphone permissions.',
+    act(() => result.current.tapOrb())
+    await waitFor(() =>
+      expect(result.current.notice).toBe("Didn't hear anything, still listening"),
+    )
+
+    updateStt({ interimTranscript: 'hello' })
+
+    await waitFor(() => expect(result.current.notice).toBeNull())
+  })
+
+  it('keeps working with a notice when a queue tap captures nothing', async () => {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
+      initialProps: createProps({ status: 'busy' }),
     })
 
+    act(() => result.current.start())
+    await waitFor(() => expect(result.current.phase).toBe('working'))
+
+    act(() => result.current.tapOrb())
+    await waitFor(() => expect(result.current.phase).toBe('recording'))
+
+    act(() => result.current.tapOrb())
+
+    await waitFor(() => expect(result.current.phase).toBe('working'))
+    expect(result.current.notice).toBe("Didn't hear anything")
+    expect(harness.sendTurn).not.toHaveBeenCalled()
+  })
+
+  it('pauses with a microphone label and the reason when capture cannot start', async () => {
+    harness.startRecording.mockResolvedValue(false)
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
+      initialProps: createProps(),
+    })
+
+    act(() => result.current.start())
+
     await waitFor(() => expect(result.current.phase).toBe('paused'))
-    expect(result.current.label).toBe(
+    expect(result.current.label).toBe('Microphone problem')
+    expect(result.current.notice).toBe('Speech recognition failed')
+    expect(result.current.hint).toBe('Allow microphone access, then tap to retry')
+  })
+
+  it('shows the specific microphone failure in the notice and how to fix it', async () => {
+    harness.startRecording.mockResolvedValue(false)
+    updateStt({ error: 'Microphone access denied. Please allow microphone permissions.' })
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
+      initialProps: createProps(),
+    })
+
+    act(() => result.current.start())
+
+    await waitFor(() => expect(result.current.phase).toBe('paused'))
+    expect(result.current.label).toBe('Microphone problem')
+    expect(result.current.notice).toBe(
       'Microphone access denied. Please allow microphone permissions.',
     )
     expect(result.current.hint).toBe('Allow microphone access, then tap to retry')
   })
 
-  it('keeps a plain retry for a failure that retrying can clear', async () => {
+  it('keeps the failed text and resends it from the orb', async () => {
     harness.sendTurn.mockRejectedValueOnce(new Error('network down'))
-    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props), {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
       initialProps: createProps(),
     })
 
@@ -499,12 +569,58 @@ describe('useVoiceConversation', () => {
     await endOfSpeech('pause', 'hello there')
 
     await waitFor(() => expect(result.current.phase).toBe('paused'))
-    expect(result.current.label).toBe('network down')
-    expect(result.current.hint).toBe('Tap to retry')
+    expect(result.current.label).toBe("Couldn't send your message")
+    expect(result.current.notice).toBe("Couldn't send: network down")
+    expect(result.current.hint).toBe('Tap to resend')
+    expect(result.current.orbLabel).toBe('Resend message')
+    expect(result.current.canEditInTextBox).toBe(true)
+
+    act(() => result.current.tapOrb())
+
+    await waitFor(() => expect(result.current.phase).toBe('working'))
+    expect(harness.sendTurn).toHaveBeenCalledTimes(2)
+    expect(harness.sendTurn).toHaveBeenLastCalledWith('hello there', { busy: false })
+    expect(result.current.notice).toBeNull()
+    expect(result.current.canEditInTextBox).toBe(false)
+  })
+
+  it('resends the failed text from the resume control', async () => {
+    harness.sendTurn.mockRejectedValueOnce(new Error('network down'))
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
+      initialProps: createProps(),
+    })
+
+    act(() => result.current.start())
+    await waitFor(() => expect(result.current.phase).toBe('listening'))
+    await endOfSpeech('pause', 'hello there')
+    await waitFor(() => expect(result.current.phase).toBe('paused'))
+
+    act(() => result.current.resume())
+
+    await waitFor(() => expect(harness.sendTurn).toHaveBeenCalledTimes(2))
+    expect(harness.sendTurn).toHaveBeenLastCalledWith('hello there', { busy: false })
+    await waitFor(() => expect(result.current.phase).toBe('working'))
+  })
+
+  it('moves the failed text into the composer instead of resuming', async () => {
+    harness.sendTurn.mockRejectedValueOnce(new Error('network down'))
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
+      initialProps: createProps(),
+    })
+
+    act(() => result.current.start())
+    await waitFor(() => expect(result.current.phase).toBe('listening'))
+    await endOfSpeech('pause', 'hello there')
+    await waitFor(() => expect(result.current.phase).toBe('paused'))
+
+    act(() => result.current.editInTextBox())
+
+    expect(harness.onEditInTextBox).toHaveBeenCalledWith('hello there')
+    expect(result.current.phase).toBe('off')
   })
 
   it('reports that the microphone is starting until capture begins', async () => {
-    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props), {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
       initialProps: createProps(),
     })
 
@@ -522,23 +638,121 @@ describe('useVoiceConversation', () => {
     expect(result.current.hint).toBe('Tap to send')
   })
 
-  it('pauses when speech recognition reports an error while listening', async () => {
-    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props), {
+  it('keeps listening and restarts capture when a transcription fails', async () => {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
+      initialProps: createProps(),
+    })
+
+    act(() => result.current.start())
+    await waitFor(() => expect(result.current.phase).toBe('listening'))
+    expect(harness.startRecording).toHaveBeenCalledTimes(1)
+
+    updateStt({ isRecording: true })
+    updateStt({ isError: true, error: 'STT API returned invalid response' })
+
+    await waitFor(() => expect(harness.startRecording).toHaveBeenCalledTimes(2))
+    expect(harness.abortRecording).toHaveBeenCalledTimes(1)
+    expect(result.current.phase).toBe('listening')
+    expect(result.current.label).toBe('Listening')
+    expect(result.current.notice).toBe(
+      "Couldn't transcribe that: STT API returned invalid response. Still listening",
+    )
+    expect(harness.sendTurn).not.toHaveBeenCalled()
+  })
+
+  it('pauses after three transcription failures in a row', async () => {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
       initialProps: createProps(),
     })
 
     act(() => result.current.start())
     await waitFor(() => expect(result.current.phase).toBe('listening'))
 
-    updateStt({ isError: true, error: 'Microphone access denied' })
+    updateStt({ isError: true, error: 'STT API returned invalid response' })
+    await waitFor(() => expect(harness.startRecording).toHaveBeenCalledTimes(2))
+    updateStt({ isError: false, error: null })
+
+    updateStt({ isError: true, error: 'STT API returned invalid response' })
+    await waitFor(() => expect(harness.startRecording).toHaveBeenCalledTimes(3))
+    updateStt({ isError: false, error: null })
+
+    updateStt({ isError: true, error: 'STT API returned invalid response' })
 
     await waitFor(() => expect(result.current.phase).toBe('paused'))
-    expect(result.current.label).toBe('Microphone access denied')
+    expect(result.current.label).toBe("Transcription isn't working")
+    expect(result.current.hint).toBe('Tap to try again')
+    expect(result.current.notice).toBe('STT API returned invalid response')
+    expect(harness.startRecording).toHaveBeenCalledTimes(3)
+  })
+
+  it('resets the transcription failure streak after a sent message', async () => {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
+      initialProps: createProps({ status: 'busy' }),
+    })
+
+    act(() => result.current.start())
+    await waitFor(() => expect(result.current.phase).toBe('working'))
+
+    act(() => result.current.tapOrb())
+    await waitFor(() => expect(result.current.phase).toBe('recording'))
+    updateStt({ isError: true, error: 'first failure' })
+    await waitFor(() => expect(result.current.phase).toBe('working'))
+    updateStt({ isError: false, error: null })
+
+    act(() => result.current.tapOrb())
+    await waitFor(() => expect(result.current.phase).toBe('recording'))
+    updateStt({ isError: true, error: 'second failure' })
+    await waitFor(() => expect(result.current.phase).toBe('working'))
+    updateStt({ isError: false, error: null })
+
+    act(() => result.current.tapOrb())
+    await waitFor(() => expect(result.current.phase).toBe('recording'))
+    await endOfSpeech('pause', 'hello there')
+    await waitFor(() =>
+      expect(harness.sendTurn).toHaveBeenCalledWith('hello there', { busy: true }),
+    )
+
+    for (const error of ['third failure', 'fourth failure']) {
+      act(() => result.current.tapOrb())
+      await waitFor(() => expect(result.current.phase).toBe('recording'))
+      updateStt({ isError: true, error })
+      await waitFor(() => expect(result.current.phase).toBe('working'))
+      updateStt({ isError: false, error: null })
+    }
+
+    expect(result.current.phase).toBe('working')
+    expect(harness.sendTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it('restarts capture once when a transcription fails while a turn is finishing', async () => {
+    const { result } = renderHook((props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators), {
+      initialProps: createProps(),
+    })
+
+    act(() => result.current.start())
+    await waitFor(() => expect(result.current.phase).toBe('listening'))
+    expect(harness.startRecording).toHaveBeenCalledTimes(1)
+
+    updateStt({ isRecording: true })
+    act(() => result.current.tapOrb())
+    updateStt({ isError: true, error: 'STT API returned invalid response' })
+
+    expect(harness.startRecording).toHaveBeenCalledTimes(1)
+
+    updateStt({ isRecording: false, isProcessing: false, isError: true })
+
+    await waitFor(() => expect(harness.startRecording).toHaveBeenCalledTimes(2))
+    expect(result.current.phase).toBe('listening')
+    expect(result.current.notice).toBe(
+      "Couldn't transcribe that: STT API returned invalid response. Still listening",
+    )
+    expect(harness.sendTurn).not.toHaveBeenCalled()
+    expect(harness.startRecording).toHaveBeenCalledTimes(2)
   })
 
   it('pauses instead of finishing the turn when reading the reply fails', async () => {
     const { result, rerender } = renderHook(
-      (props: UseVoiceConversationInput) => useVoiceConversation(props),
+      (props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators),
       { initialProps: createProps() },
     )
 
@@ -553,7 +767,8 @@ describe('useVoiceConversation', () => {
     act(() => speechEndHandler(0)('error', 'Audio playback was blocked by the browser'))
 
     expect(result.current.phase).toBe('paused')
-    expect(result.current.label).toBe(
+    expect(result.current.label).toBe("Couldn't read the reply")
+    expect(result.current.notice).toBe(
       'Reading the reply failed: Audio playback was blocked by the browser',
     )
     expect(result.current.hint).toBe('Tap to retry')
@@ -562,7 +777,7 @@ describe('useVoiceConversation', () => {
 
   it('keeps the failure label plain when the player reports no detail', async () => {
     const { result, rerender } = renderHook(
-      (props: UseVoiceConversationInput) => useVoiceConversation(props),
+      (props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators),
       { initialProps: createProps() },
     )
 
@@ -577,12 +792,79 @@ describe('useVoiceConversation', () => {
     act(() => speechEndHandler(0)('error'))
 
     expect(result.current.phase).toBe('paused')
-    expect(result.current.label).toBe('Reading the reply failed')
+    expect(result.current.label).toBe("Couldn't read the reply")
+    expect(result.current.notice).toBe('Reading the reply failed')
+  })
+
+  it('marks replies as heard without speaking when read-back is turned off', async () => {
+    useVoiceConversationStore.setState({ readRepliesAloud: false })
+    const { result, rerender } = renderHook(
+      (props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators),
+      { initialProps: createProps() },
+    )
+
+    act(() => result.current.start())
+    await waitFor(() => expect(result.current.phase).toBe('listening'))
+    await endOfSpeech('pause', 'hello there')
+    await waitFor(() => expect(result.current.phase).toBe('working'))
+
+    rerender(createProps({ messages: [assistantMessage('msg_1', 'Done')] }))
+
+    await waitFor(() => expect(result.current.phase).toBe('listening'))
+    expect(harness.speakMessage).not.toHaveBeenCalled()
+    expect(result.current.readRepliesAloud).toBe(false)
+    expect(harness.startRecording).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops reading and listens again when read-back is turned off mid-reply', async () => {
+    const { result, rerender } = renderHook(
+      (props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators),
+      { initialProps: createProps() },
+    )
+
+    act(() => result.current.start())
+    await waitFor(() => expect(result.current.phase).toBe('listening'))
+    await endOfSpeech('pause', 'hello there')
+    await waitFor(() => expect(result.current.phase).toBe('working'))
+
+    rerender(createProps({ messages: [assistantMessage('msg_1', 'Done')] }))
+    await waitFor(() => expect(result.current.phase).toBe('speaking'))
+
+    act(() => result.current.toggleReadRepliesAloud())
+
+    expect(harness.ttsStop).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(result.current.phase).toBe('listening'))
+    expect(result.current.readRepliesAloud).toBe(false)
+    expect(harness.startRecording).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps waiting for a busy agent when read-back is turned off mid-reply', async () => {
+    const { result, rerender } = renderHook(
+      (props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators),
+      { initialProps: createProps() },
+    )
+
+    act(() => result.current.start())
+    await waitFor(() => expect(result.current.phase).toBe('listening'))
+    await endOfSpeech('pause', 'hello there')
+    await waitFor(() => expect(result.current.phase).toBe('working'))
+
+    rerender(createProps({ status: 'busy', messages: [assistantMessage('msg_1', 'Working on it')] }))
+    await waitFor(() => expect(result.current.phase).toBe('speaking'))
+
+    act(() => result.current.toggleReadRepliesAloud())
+
+    expect(harness.ttsStop).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(result.current.phase).toBe('working'))
+
+    rerender(createProps({ status: 'idle', messages: [assistantMessage('msg_1', 'Working on it'), assistantMessage('msg_2', 'Done')] }))
+    await waitFor(() => expect(result.current.phase).toBe('listening'))
+    expect(harness.speakMessage).toHaveBeenCalledTimes(1)
   })
 
   it('marks a reply with nothing to read as heard and listens again', async () => {
     const { result, rerender } = renderHook(
-      (props: UseVoiceConversationInput) => useVoiceConversation(props),
+      (props: UseVoiceConversationInput) => useVoiceConversation(props, collaborators),
       { initialProps: createProps() },
     )
 

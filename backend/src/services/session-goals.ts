@@ -58,7 +58,6 @@ export interface SessionGoalServiceOptions {
   quietMs?: number
   onOutcome?: (goal: SessionGoal) => void
   resolveSessionLock?: (sessionId: string, serverId: string) => Promise<SessionLockReason | null>
-  /** Lock resolution that throws when the session's ancestry cannot be verified. */
   resolveSessionLockStrict?: (sessionId: string, serverId: string) => Promise<SessionLockReason | null>
 }
 
@@ -80,7 +79,7 @@ function goalKey(serverId: string, sessionId: string): string {
 }
 
 function isServerRegistry(source: SessionServerSource): source is SessionServerRegistry {
-  return typeof (source as SessionServerRegistry).getClient === 'function'
+  return 'getClient' in source
 }
 
 function toServerRegistry(source: SessionServerSource): SessionServerRegistry {
@@ -244,11 +243,6 @@ export class SessionGoalService {
     return this.insertGoal(input, serverId, 'waiting')
   }
 
-  /**
-   * Starts a goal requested by the agent from inside its own running turn. The turn that called the
-   * tool is already executing, so the goal starts as running and is audited when that turn ends.
-   * Eligibility fails closed: a session whose ancestry cannot be verified is refused.
-   */
   async startFromRunningTurn(input: StartSessionGoalRequest): Promise<SessionGoal> {
     const serverId = input.serverId ?? LOCAL_OPENCODE_SERVER_ID
     let lock: SessionLockReason | null

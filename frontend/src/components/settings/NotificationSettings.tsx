@@ -231,7 +231,7 @@ function PushNotificationSettings() {
                         {t("Goal outcomes")}
                       </Label>
                       <p className="text-sm text-muted-foreground">
-                        {t("When a session goal completes, blocks or stops")}
+                        {t("When a session goal completes or pauses on its own")}
                       </p>
                     </div>
                     <Switch

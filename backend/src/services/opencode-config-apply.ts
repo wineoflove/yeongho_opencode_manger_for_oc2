@@ -7,9 +7,15 @@ import {
   restoreOpenCodeConfigSnapshot,
   serializeOpenCodeConfigSnapshot,
   updateOpenCodeConfigFile,
+  type OpenCodeConfigContent,
+  type OpenCodeConfigSnapshot,
   type OpenCodeConfigUpdateMode,
   withOpenCodeConfigLock,
 } from './opencode-config-file'
+import { z } from 'zod'
+import { JsonObjectSchema, parseJsonObject, type JsonObject } from '@opencode-manager/shared/utils'
+import { readManagedOpenCodeConfig } from './opencode-config-effective'
+import { patchNamesOpenCodeConfigEntities, restoreOpenCodeConfigReferences } from './opencode-config-references'
 import { opencodeServerManager } from './opencode-single-server'
 import { reloadOpenCodeConfig } from './opencode-restart'
 import type { OpenCodeClient } from './opencode/client'
@@ -23,18 +29,19 @@ export type ApplyOpenCodeConfigResult =
   | { status: 'reloaded'; config: OpenCodeConfigFile }
   | { status: 'restart_pending'; config: OpenCodeConfigFile }
 
-export interface ApplyOpenCodeConfigInput {
-  content: Record<string, unknown> | string
+export interface ApplyOpenCodeConfigOptions {
+  content: OpenCodeConfigContent | string
   source?: OpenCodeConfigSourceName
   expectedRevision?: string
   mode?: OpenCodeConfigUpdateMode
   settingsService: SettingsService
   openCodeClient: OpenCodeClient
   beforeWrite?: () => Promise<void>
+  manager?: Pick<typeof opencodeServerManager, 'markRestartPending'>
 }
 
 export async function captureLastKnownGoodOpenCodeConfig(
-  settingsService: SettingsService,
+  settingsService: Pick<SettingsService, 'saveLastKnownGoodConfig'>,
 ): Promise<OpenCodeConfigFile | null> {
   const previous = await readOpenCodeConfigFile()
   if (previous?.isValid) {
@@ -44,7 +51,8 @@ export async function captureLastKnownGoodOpenCodeConfig(
 }
 
 export async function restoreLastKnownGoodOpenCodeConfig(
-  settingsService: SettingsService,
+  settingsService: Pick<SettingsService, 'getLastKnownGoodConfig'>,
+  manager: Pick<typeof opencodeServerManager, 'clearStartupError'> = opencodeServerManager,
 ): Promise<OpenCodeConfigFile | null> {
   const lastGood = settingsService.getLastKnownGoodConfig()
   if (!lastGood) {
@@ -52,7 +60,7 @@ export async function restoreLastKnownGoodOpenCodeConfig(
   }
 
   const config = await withOpenCodeConfigLock(() => restoreOpenCodeConfigSnapshot(lastGood))
-  opencodeServerManager.clearStartupError()
+  manager.clearStartupError()
   return config
 }
 
@@ -66,10 +74,14 @@ export async function seedOpenCodeConfigFile(): Promise<OpenCodeConfigFile> {
   })
 }
 
-export function toOpenCodeConfigApplyResponse(result: ApplyOpenCodeConfigResult): {
+export interface OpenCodeConfigApplyResponse {
   status: 200
-  body: Record<string, unknown>
-} {
+  body: OpenCodeConfigFile & { restartRequired?: boolean }
+}
+
+export function toOpenCodeConfigApplyResponse(
+  result: ApplyOpenCodeConfigResult,
+): OpenCodeConfigApplyResponse {
   return {
     status: 200,
     body: result.status === 'restart_pending' ? { ...result.config, restartRequired: true } : { ...result.config },
@@ -78,20 +90,23 @@ export function toOpenCodeConfigApplyResponse(result: ApplyOpenCodeConfigResult)
 
 export async function reloadOpenCodeOrMarkRestartPending(
   openCodeClient: OpenCodeClient,
+  manager: Pick<typeof opencodeServerManager, 'markRestartPending'> = opencodeServerManager,
 ): Promise<OpenCodeReloadOutcome> {
   try {
     await reloadOpenCodeConfig(openCodeClient)
     return 'reloaded'
   } catch (error) {
     logger.warn('OpenCode configuration reload failed, marking a server restart as pending:', error)
-    opencodeServerManager.markRestartPending()
+    manager.markRestartPending()
     return 'restart_pending'
   }
 }
 
-function listChangedTopLevelKeys(previous: Record<string, unknown>, next: Record<string, unknown>): string[] {
-  const keys = new Set([...Object.keys(previous), ...Object.keys(next)])
-  return [...keys].filter((key) => !isDeepStrictEqual(previous[key], next[key]))
+function listChangedTopLevelKeys(previous: JsonObject, next: JsonObject): string[] {
+  const previousContainer = parseJsonObject(previous) ?? {}
+  const nextContainer = parseJsonObject(next) ?? {}
+  const keys = new Set([...Object.keys(previousContainer), ...Object.keys(nextContainer)])
+  return [...keys].filter((key) => !isDeepStrictEqual(previousContainer[key], nextContainer[key]))
 }
 
 function requiresOpenCodeReload(previous: OpenCodeConfigFile | null, next: OpenCodeConfigFile): boolean {
@@ -101,21 +116,32 @@ function requiresOpenCodeReload(previous: OpenCodeConfigFile | null, next: OpenC
   return listChangedTopLevelKeys(previous?.content ?? {}, next.content).length > 0
 }
 
-export async function applyOpenCodeConfigUpdate(input: ApplyOpenCodeConfigInput): Promise<ApplyOpenCodeConfigResult> {
+async function keepOpenCodeConfigReferences(
+  patch: JsonObject,
+  snapshot: OpenCodeConfigSnapshot,
+  openCodeClient: OpenCodeClient,
+): Promise<JsonObject> {
+  const patchContainer = parseJsonObject(patch) ?? {}
+  if (!patchNamesOpenCodeConfigEntities(patchContainer)) return patchContainer
+  const resolved = await readManagedOpenCodeConfig(openCodeClient.api, snapshot.sources)
+  return restoreOpenCodeConfigReferences(patchContainer, resolved, snapshot.content)
+}
+
+export async function applyOpenCodeConfigUpdate(
+  input: ApplyOpenCodeConfigOptions,
+): Promise<ApplyOpenCodeConfigResult> {
   const { reloadRequired, config } = await withOpenCodeConfigLock(async () => {
     const { content, source, expectedRevision, mode, settingsService } = input
 
     const snapshot = await readOpenCodeConfigSnapshot()
     const previous = await readOpenCodeConfigFile(snapshot)
+    const savedContent = mode === 'merge' && !z.string().safeParse(content).success
+      ? await keepOpenCodeConfigReferences(JsonObjectSchema.parse(content), snapshot, input.openCodeClient)
+      : content
 
     await input.beforeWrite?.()
 
-    const next = await updateOpenCodeConfigFile(content, {
-      source,
-      expectedRevision,
-      snapshot,
-      mode,
-    })
+    const next = await updateOpenCodeConfigFile(savedContent, { source, expectedRevision, snapshot, mode })
 
     if (previous?.isValid) {
       const snapshot = serializeOpenCodeConfigSnapshot(previous)
@@ -137,8 +163,5 @@ export async function applyOpenCodeConfigUpdate(input: ApplyOpenCodeConfigInput)
     return { status: 'applied', config }
   }
 
-  return {
-    status: await reloadOpenCodeOrMarkRestartPending(input.openCodeClient),
-    config,
-  }
+  return { status: await reloadOpenCodeOrMarkRestartPending(input.openCodeClient, input.manager), config }
 }

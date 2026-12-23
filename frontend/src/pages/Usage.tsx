@@ -5,6 +5,8 @@ import { formatRelativeTime } from "@/i18n/format";
 import { t } from "@/i18n/translate";
 import { Button } from "@/components/ui/button";
 import { AccountUsageCard } from "@/components/usage/AccountUsageCard";
+import { DrawerTriggerButton } from "@/components/navigation/DrawerTriggerButton";
+import { useMobile } from "@/hooks/useMobile";
 import { useAccountUsage } from "@/hooks/useAccountUsage";
 import { cn } from "@/lib/utils";
 
@@ -59,9 +61,9 @@ function UsageContent({ data }: { readonly data: AccountUsageResponse }) {
   );
 }
 
-/** Per-account subscription usage of the CLIProxy-managed Claude and OpenAI accounts. */
 export function Usage() {
   const query = useAccountUsage();
+  const isMobile = useMobile();
   const unconfigured =
     query.error instanceof FetchError &&
     query.error.code === "CLAUDE_PROXY_UNCONFIGURED";
@@ -69,7 +71,10 @@ export function Usage() {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-6">
-        <h1 className="text-lg font-semibold">{t("Usage")}</h1>
+        <div className="flex min-w-0 items-center gap-2">
+          {isMobile && <DrawerTriggerButton className="shrink-0" />}
+          <h1 className="text-lg font-semibold">{t("Usage")}</h1>
+        </div>
         <Button
           variant="outline"
           className="min-h-11 shrink-0 gap-2"

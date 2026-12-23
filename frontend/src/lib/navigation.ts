@@ -56,7 +56,23 @@ function decodePathSegment(segment: string): string | null {
   }
 }
 
-export function parseServerSessionRoute(pathname: string): { serverId: string; sessionId: string } | null {
+export interface ServerSessionRoute {
+  serverId: string
+  sessionId: string
+}
+
+export interface ActivePickerSession {
+  sessionId?: string
+  serverId?: string
+}
+
+export interface RepoRoute {
+  repoId: number | null
+  section: string | null
+  sessionId: string | null
+}
+
+export function parseServerSessionRoute(pathname: string): ServerSessionRoute | null {
   const match = /^\/servers\/([^/]+)\/sessions\/([^/]+)$/.exec(pathname);
   if (!match) return null;
   const serverId = decodePathSegment(match[1]);
@@ -65,13 +81,7 @@ export function parseServerSessionRoute(pathname: string): { serverId: string; s
   return { serverId, sessionId };
 }
 
-/**
- * Reads the session route in view, whether it belongs to the local server or a linked one.
- *
- * @param pathname Pathname of the location to read.
- * @returns The routed session and its server; both are omitted when the location is not a session route.
- */
-export function parseActivePickerSession(pathname: string): { sessionId?: string; serverId?: string } {
+export function parseActivePickerSession(pathname: string): ActivePickerSession {
   const repoRoute = parseRepoRoute(pathname);
   if (repoRoute.sessionId) {
     return { sessionId: repoRoute.sessionId, serverId: LOCAL_OPENCODE_SERVER_ID };
@@ -81,12 +91,7 @@ export function parseActivePickerSession(pathname: string): { sessionId?: string
   return { sessionId: serverSessionRoute.sessionId, serverId: serverSessionRoute.serverId };
 }
 
-export function isSessionDetailRoute(pathname: string): boolean {
-  const normalizedPathname = pathname.replace(/\/+$/, '');
-  return /^\/repos\/[^/]+\/sessions\/[^/]+$/.test(normalizedPathname) || parseServerSessionRoute(normalizedPathname) !== null;
-}
-
-export function parseRepoRoute(pathname: string): { repoId: number | null; section: string | null; sessionId: string | null } {
+export function parseRepoRoute(pathname: string): RepoRoute {
   const match = /^\/repos\/(\d+)(?:\/([^/]+)(?:\/([^/]+))?)?/.exec(pathname);
   if (!match) {
     return { repoId: null, section: null, sessionId: null };
@@ -131,59 +136,4 @@ export function getPathWithReturnTo(path: string, returnTo: string): string {
 export function getReturnToPath(search: string, fallback: string): string {
   const returnTo = new URLSearchParams(search).get('returnTo');
   return returnTo && isSafeInternalPath(returnTo) ? returnTo : fallback;
-}
-
-export function getSwipeBackTarget(pathname: string, search = ''): string | null {
-  const serverProject = parseServerProjectRoute(pathname, search);
-  if (serverProject) {
-    return '/';
-  }
-
-  const serverSession = parseServerSessionRoute(pathname);
-  if (serverSession) {
-    return '/';
-  }
-
-  if (/^\/servers\/[^/]+$/.test(pathname)) {
-    return '/';
-  }
-
-  const sessionDetailRegex = /^\/repos\/([^/]+)\/sessions\/[^/]+$/;
-  const match = pathname.match(sessionDetailRegex);
-
-  if (match) {
-    const repoId = match[1];
-    const params = new URLSearchParams(search);
-    const isAssistant = params.get('assistant') === '1';
-    const tab = params.get('repoTab') ?? undefined;
-    return getSessionListPath(repoId, isAssistant, tab);
-  }
-
-  if (isAssistantPath(pathname)) {
-    return '/';
-  }
-
-  if (/^\/repos\/[^/]+$/.test(pathname)) {
-    return '/';
-  }
-
-  if (/^\/repos\/[^/]+\/schedules$/.test(pathname)) {
-    const returnTo = getReturnToPath(search, '');
-    if (returnTo) return returnTo;
-    const repoId = pathname.split('/')[2];
-    if (repoId === '0') {
-      return getAssistantPath();
-    }
-    return `/repos/${repoId}`;
-  }
-
-  if (pathname === '/schedules') {
-    return '/';
-  }
-
-  if (pathname === '/' || pathname === '/login' || pathname === '/setup' || pathname === '/register') {
-    return null;
-  }
-
-  return null;
 }

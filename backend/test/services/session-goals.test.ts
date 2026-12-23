@@ -5,6 +5,8 @@ import { allMigrations } from '../../src/db/migrations'
 import { getSessionGoalById, listOpenSessionGoals, transitionSessionGoal } from '../../src/db/session-goals'
 import { SessionGoalService, type SessionGoalServiceOptions } from '../../src/services/session-goals'
 import { SettingsService } from '../../src/services/settings'
+import { maintenanceAdmission } from '../../src/services/maintenance-admission'
+import { modelInfo, pluginInfo, stubLoadedModelCatalog } from '../helpers/stub-opencode-client'
 import type { SSEEvent } from '../../src/services/sse-aggregator'
 import {
   createFakeSessionGoalClient,
@@ -14,8 +16,6 @@ import {
 } from '../helpers/fake-session-goal-client'
 
 const DIRECTORY = '/abs/repo'
-
-import { maintenanceAdmission } from '../../src/services/maintenance-admission'
 
 function createTestDb(): Database {
   const db = new Database(':memory:')
@@ -37,9 +37,10 @@ function executionStarted(sessionID: string): SSEEvent {
     id: `evt_started_${sessionID}`,
     created: 0,
     type: 'session.execution.started',
+    durable: { aggregateID: sessionID, seq: 1, version: 1 },
     location: { directory: DIRECTORY },
     data: { sessionID },
-  } as unknown as SSEEvent
+  }
 }
 
 function executionSucceeded(sessionID: string): SSEEvent {
@@ -47,9 +48,10 @@ function executionSucceeded(sessionID: string): SSEEvent {
     id: `evt_succeeded_${sessionID}`,
     created: 0,
     type: 'session.execution.succeeded',
+    durable: { aggregateID: sessionID, seq: 1, version: 1 },
     location: { directory: DIRECTORY },
     data: { sessionID },
-  } as unknown as SSEEvent
+  }
 }
 
 function sessionIdle(sessionID: string): SSEEvent {
@@ -59,7 +61,7 @@ function sessionIdle(sessionID: string): SSEEvent {
     type: 'session.idle',
     location: { directory: DIRECTORY },
     data: { sessionID },
-  } as unknown as SSEEvent
+  }
 }
 
 function sessionStatusIdle(sessionID: string): SSEEvent {
@@ -69,7 +71,7 @@ function sessionStatusIdle(sessionID: string): SSEEvent {
     type: 'session.status',
     location: { directory: DIRECTORY },
     data: { sessionID, status: { type: 'idle' } },
-  } as unknown as SSEEvent
+  }
 }
 
 function executionFailed(sessionID: string): SSEEvent {
@@ -77,9 +79,10 @@ function executionFailed(sessionID: string): SSEEvent {
     id: `evt_failed_${sessionID}`,
     created: 0,
     type: 'session.execution.failed',
+    durable: { aggregateID: sessionID, seq: 1, version: 1 },
     location: { directory: DIRECTORY },
-    data: { sessionID, error: { type: 'unknown', message: 'boom' } },
-  } as unknown as SSEEvent
+    data: { sessionID, error: { type: 'provider', message: 'boom' } },
+  }
 }
 
 function executionInterrupted(sessionID: string): SSEEvent {
@@ -87,9 +90,10 @@ function executionInterrupted(sessionID: string): SSEEvent {
     id: `evt_interrupted_${sessionID}`,
     created: 0,
     type: 'session.execution.interrupted',
+    durable: { aggregateID: sessionID, seq: 1, version: 1 },
     location: { directory: DIRECTORY },
     data: { sessionID, reason: 'user' },
-  } as unknown as SSEEvent
+  }
 }
 
 function sessionDeleted(sessionID: string): SSEEvent {
@@ -97,9 +101,10 @@ function sessionDeleted(sessionID: string): SSEEvent {
     id: `evt_deleted_${sessionID}`,
     created: 0,
     type: 'session.deleted',
+    durable: { aggregateID: sessionID, seq: 1, version: 2 },
     location: { directory: DIRECTORY },
     data: { sessionID },
-  } as unknown as SSEEvent
+  }
 }
 
 describe('SessionGoalService', () => {
@@ -341,13 +346,13 @@ describe('SessionGoalService', () => {
     expect(cancelled.stopReason).toBe('cancelled')
     expect(cancelled.finishedAt).not.toBeNull()
 
-    expect(() => service.cancel(started.id)).toThrowError(expect.objectContaining({ status: 409 }) as Error)
+    await expect(Promise.resolve().then(() => service.cancel(started.id))).rejects.toMatchObject({ status: 409 })
   })
 
   it('rejects pausing a missing goal with 404', async () => {
     const service = createService(db)
 
-    expect(() => service.pause(999)).toThrowError(expect.objectContaining({ status: 404 }) as Error)
+    await expect(Promise.resolve().then(() => service.pause(999))).rejects.toMatchObject({ status: 404 })
   })
 
   it('emits exactly one outcome when pausing an active goal', async () => {
@@ -415,7 +420,7 @@ describe('SessionGoalService', () => {
     service.pause(started.id)
     outcomes.length = 0
 
-    expect(() => service.pause(started.id)).toThrowError(expect.objectContaining({ status: 409 }) as Error)
+    await expect(Promise.resolve().then(() => service.pause(started.id))).rejects.toMatchObject({ status: 409 })
 
     expect(outcomes).toEqual([])
   })
@@ -433,7 +438,7 @@ describe('SessionGoalService', () => {
     service.cancel(started.id)
     outcomes.length = 0
 
-    expect(() => service.cancel(started.id)).toThrowError(expect.objectContaining({ status: 409 }) as Error)
+    await expect(Promise.resolve().then(() => service.cancel(started.id))).rejects.toMatchObject({ status: 409 })
 
     expect(outcomes).toEqual([])
   })
@@ -971,13 +976,10 @@ describe('SessionGoalService audit loop', () => {
   it('resolves a global model instead of retrying an unavailable auditor model', async () => {
     const settings = new SettingsService(db)
     settings.updateSettings({ sessionDefaults: { permissionMode: 'ask', goalAuditorModel: 'provider/missing' } })
-    const globalModel = { providerID: 'provider', id: 'available', enabled: true }
+    const globalModel = modelInfo({ providerID: 'provider', id: 'available', modelID: 'available' })
     Object.assign(fake.client.api, {
-      config: { get: async () => [] },
-      model: {
-        list: async () => ({ data: [globalModel] }),
-        default: async () => ({ data: globalModel }),
-      },
+      ...stubLoadedModelCatalog([globalModel]),
+      plugin: { list: async () => ({ location: { directory: DIRECTORY }, data: [pluginInfo()] }) },
     })
     const tracked = new SessionGoalService(db, fake.client, settings, { quietMs: 0 })
     fake.setMessages('ses_1', [fakeAssistantMessage('Done.')])
@@ -1667,7 +1669,7 @@ describe('SessionGoalService remote servers', () => {
       const fake = createFakeSessionGoalClient({})
       const service = new SessionGoalService(db, fake.client, new SettingsService(db), {
         resolveSessionLock: async () => null,
-        ...(resolver ? { resolveSessionLockStrict: resolver } : {}),
+        resolveSessionLockStrict: resolver,
       })
 
       await expect(

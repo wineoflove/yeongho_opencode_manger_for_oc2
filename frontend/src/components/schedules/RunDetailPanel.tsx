@@ -13,7 +13,7 @@ import { getServerSessionPath, getSessionPath } from '@/lib/navigation'
 import { getRepoDisplayName } from '@/lib/utils'
 import { showToast } from '@/lib/toast'
 import { useMarkScheduleRunViewed } from '@/hooks/useSchedules'
-import { Loader2 } from 'lucide-react'
+import { ExternalLink, Loader2, Square } from 'lucide-react'
 import type { ScheduleRun } from '@opencode-manager/shared/types'
 import { t } from '@/i18n/translate'
 import { RunOutcomeSummary } from './RunOutcomeSummary'
@@ -106,23 +106,23 @@ export function RunDetailPanel({ repoId, serverId, activeRun, selectedRunLoading
       <RunOutcomeSummary run={activeRun} />
       <Tabs key={`${activeRun.id}-${String(activeRun.responseText ? 'response' : activeRun.errorText ? 'error' : 'log')}`} defaultValue={activeRun.responseText ? 'response' : activeRun.errorText ? 'error' : 'log'} className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <div className="flex flex-shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3">
-          <TabsList className="h-auto gap-0 rounded-none border-0 bg-transparent p-0">
-            <TabsTrigger value="log" className="rounded-none border-b-2 border-transparent px-3 py-2 text-xs data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none">{t('Log')}</TabsTrigger>
-            <TabsTrigger value="response" disabled={!activeRun.responseText} className="rounded-none border-b-2 border-transparent px-3 py-2 text-xs data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none">{t('Assistant Output')}</TabsTrigger>
-            <TabsTrigger value="error" disabled={!activeRun.errorText} className="rounded-none border-b-2 border-transparent px-3 py-2 text-xs data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none">{activeRun.status === 'cancelled' ? t('Details') : t('Error')}</TabsTrigger>
+          <TabsList className="h-auto min-w-0 shrink gap-0 overflow-x-auto rounded-none border-0 bg-transparent p-0">
+            <TabsTrigger value="log" className="rounded-none border-b-2 border-transparent px-2.5 py-2 text-xs data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none sm:px-3">{t('Log')}</TabsTrigger>
+            <TabsTrigger value="response" disabled={!activeRun.responseText} className="rounded-none border-b-2 border-transparent px-2.5 py-2 text-xs data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none sm:px-3">{t('Assistant Output')}</TabsTrigger>
+            <TabsTrigger value="error" disabled={!activeRun.errorText} className="rounded-none border-b-2 border-transparent px-2.5 py-2 text-xs data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none sm:px-3">{activeRun.status === 'cancelled' ? t('Details') : t('Error')}</TabsTrigger>
           </TabsList>
-          <div className="flex items-center gap-2 py-1">
+          <div className="flex shrink-0 items-center gap-1.5 py-1">
             {activeRun.responseText && <TTSButton messageId={`schedule-run-${activeRun.id}`} content={activeRun.responseText} />}
             {(sessionId || opensNewRepoSession) && (
-              <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => { void handleOpenSession() }} disabled={openingSession || (opensNewRepoSession && !repo)}>
-                {openingSession ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : null}
-                {t('Open session')}
+              <Button variant="outline" size="sm" className="h-7 w-7 px-0 text-xs sm:w-auto sm:px-2.5" aria-label={t('Open session')} title={t('Open session')} onClick={() => { void handleOpenSession() }} disabled={openingSession || (opensNewRepoSession && !repo)}>
+                {openingSession ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />}
+                <span className="hidden sm:inline">{t('Open session')}</span>
               </Button>
             )}
             {activeRun.status === 'running' && (
-              <Button variant="outline" size="sm" className="h-7 text-xs" onClick={onCancelRun} disabled={cancelRunPending}>
-                {cancelRunPending ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : null}
-                {t('Cancel run')}
+              <Button variant="outline" size="sm" className="h-7 w-7 px-0 text-xs sm:w-auto sm:px-2.5" aria-label={t('Cancel run')} title={t('Cancel run')} onClick={onCancelRun} disabled={cancelRunPending}>
+                {cancelRunPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Square className="h-3.5 w-3.5" aria-hidden="true" />}
+                <span className="hidden sm:inline">{t('Cancel run')}</span>
               </Button>
             )}
           </div>

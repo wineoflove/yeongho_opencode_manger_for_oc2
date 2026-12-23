@@ -1,8 +1,11 @@
+import { z } from 'zod'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { GitBranch, Layers, Plus } from 'lucide-react'
 import type { RepoSibling } from '@/api/repos'
 import type { WorktreeTabValue } from '@/hooks/useWorktreeTab'
 import { t } from '@/i18n/translate'
+
+const worktreeTabValueSchema = z.enum(['repo', 'workspaces'])
 
 interface WorktreeTabsProps {
   workspaces: RepoSibling[]
@@ -26,7 +29,10 @@ export function WorktreeTabs({
 
   return (
     <div className="flex-shrink-0">
-      <Tabs value={value} onValueChange={(next) => onValueChange(next as WorktreeTabValue)} className="min-w-0">
+      <Tabs value={value} onValueChange={(next) => {
+        const parsed = worktreeTabValueSchema.safeParse(next)
+        if (parsed.success) onValueChange(parsed.data)
+      }} className="min-w-0">
         <TabsList className="flex h-auto w-full items-end justify-start gap-1 rounded-none border-b border-border bg-transparent p-0 px-4 pt-2">
           <TabsTrigger value="repo" className={tabClassName}>
             <GitBranch className="h-3 w-3 shrink-0" />
@@ -36,7 +42,7 @@ export function WorktreeTabs({
             <TabsTrigger value="workspaces" className={tabClassName}>
               <Layers className="h-3 w-3 shrink-0 text-primary" />
               <span className={`min-w-0 truncate ${activeLabelClassName}`}>{t('Worktrees')}</span>
-              <span className="shrink-0 rounded-full border border-border bg-card px-1.5 text-[11px] leading-4 text-muted-foreground">
+              <span className="shrink-0 rounded-full border border-border bg-card px-1.5 text-2xs leading-4 text-muted-foreground">
                 {workspaces.length}
               </span>
             </TabsTrigger>

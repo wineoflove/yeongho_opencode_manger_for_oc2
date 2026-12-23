@@ -24,7 +24,6 @@ interface DirectOAuthProvidersProps {
   readonly showClaudeAgentConnection: boolean
 }
 
-/** OAuth-capable providers with their saved accounts, the OAuth sign-in dialogs and the Claude Agent connection. */
 export function DirectOAuthProviders({
   providers,
   catalog,
@@ -33,7 +32,7 @@ export function DirectOAuthProviders({
   onRemoveAll,
   showClaudeAgentConnection,
 }: DirectOAuthProvidersProps) {
-  const { authenticationId, hasCredentials, supportsMethod, methods } = catalog
+  const { authenticationId, hasCredentials, hasKeyCredentials, supportsMethod, methods, quotaProviderIds } = catalog
   const [selectedProvider, setSelectedProvider] = useState<string | null>(null)
   const [oauthDialogOpen, setOauthDialogOpen] = useState(false)
   const [oauthCallbackDialogOpen, setOauthCallbackDialogOpen] = useState(false)
@@ -118,7 +117,16 @@ export function DirectOAuthProviders({
                     {hasKey ? t('Add account') : t('Connect')}
                   </Button>
                   {supportsMethod(provider.id, 'key') && (
-                    <Button size="sm" variant="outline" onClick={() => onAddApiKey(provider)}>
+                    <Button
+                      size="sm"
+                      variant={hasKeyCredentials(provider.id) ? 'outline' : 'secondary'}
+                      onClick={() => onAddApiKey(provider)}
+                      aria-label={
+                        hasKeyCredentials(provider.id)
+                          ? t('Add another API key for {provider}', { provider: provider.name || provider.id })
+                          : t('Add API key')
+                      }
+                    >
                       <Key className="h-4 w-4 mr-1" />
                       {t('Add API key')}
                     </Button>
@@ -131,11 +139,16 @@ export function DirectOAuthProviders({
                 </div>
                 {hasKey && (
                   <div className="w-full min-w-0">
-                    <ProviderAccounts integrationId={authenticationId(provider.id)} providerId={provider.id} />
+                    <ProviderAccounts
+                      integrationId={authenticationId(provider.id)}
+                      providerId={quotaProviderIds(provider.id)[0] ?? provider.id}
+                    />
                   </div>
                 )}
                 <div className="w-full min-w-0">
-                  <ProviderRateLimits providerId={provider.id} />
+                  {quotaProviderIds(provider.id).map((providerId) => (
+                    <ProviderRateLimits key={providerId} providerId={providerId} />
+                  ))}
                 </div>
               </div>
             )

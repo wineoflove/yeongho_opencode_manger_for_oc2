@@ -1,9 +1,9 @@
 import { useRef, useEffect, useMemo, memo } from 'react'
 import { unwrapSandboxExecCommand } from '@opencode-manager/shared/utils'
 import { toolContentText, type SessionMessageAssistantTool } from '@opencode-manager/shared/opencode'
-import { useSettings } from '@/hooks/useSettings'
+import { useSettingPreference } from '@/hooks/useSettings'
 import { useChildLifecycleForSession } from '@/stores/sessionStatusStore'
-import { useToolCallPermission } from '@/contexts/EventContext'
+import { useToolCallPermission } from '@/contexts/event-context'
 import { useChildSessionReconciliation } from '@/hooks/useOpenCode'
 import { useShell } from '@/hooks/useSessionShells'
 import { useMobile } from '@/hooks/useMobile'
@@ -13,6 +13,8 @@ import { ExternalLink, Loader2, Shield } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
+import { JsonObjectSchema, type JsonObject } from '@opencode-manager/shared/utils'
+import { readJsonNumber, readJsonString } from '@/components/jsonValue'
 import { BackgroundTaskStatusIcon } from '@/components/session/BackgroundTaskStatusIcon'
 import {
   backgroundChildSessionID,
@@ -60,9 +62,14 @@ interface ToolCallPartProps {
   onOpenWalkthrough?: (source?: WalkthroughSource) => void
 }
 
-function toolInput(part: SessionMessageAssistantTool): Record<string, unknown> | undefined {
+function toolInput(part: SessionMessageAssistantTool): JsonObject | undefined {
   if (part.state.status === 'streaming') return undefined
   return part.state.input
+}
+
+function partMetadata(part: SessionMessageAssistantTool): JsonObject {
+  const parsed = JsonObjectSchema.safeParse(toolMetadata(part))
+  return parsed.success ? parsed.data : {}
 }
 
 function toolOutputText(part: SessionMessageAssistantTool): string {
@@ -98,7 +105,7 @@ export const ToolCallPart = memo(function ToolCallPart({
   onChildSessionClick,
   onOpenWalkthrough,
 }: ToolCallPartProps) {
-  const { preferences } = useSettings()
+  const expandToolCalls = useSettingPreference('expandToolCalls', false)
   const isMobile = useMobile()
   const isSubagent = part.name === 'subagent'
   const subagentSessionId = isSubagent ? subagentSessionID(part) : undefined
@@ -124,27 +131,26 @@ export const ToolCallPart = memo(function ToolCallPart({
   const outputRef = useRef<HTMLDivElement>(null)
   const userOpenedDetailsRef = useRef(false)
   const input = toolInput(part)
+  const metadata = partMetadata(part)
   const openWalkthrough = readOpenWalkthroughCall(part)
-  const rawCommand = part.name === 'shell' && typeof input?.command === 'string' ? input.command : undefined
+  const rawCommand = part.name === 'shell' ? readJsonString(input?.command) : undefined
   const displayCommand = useMemo(
     () => (rawCommand === undefined ? undefined : unwrapSandboxExecCommand(rawCommand)),
     [rawCommand],
   )
   const isSandboxedCommand =
     part.state.status === 'completed' &&
-    (toolMetadata(part).sandbox === true || (rawCommand !== undefined && displayCommand !== rawCommand))
-  const sandboxProvider = (() => {
-    const provider = toolMetadata(part).sandboxProvider
-    return typeof provider === 'string' ? provider : undefined
-  })()
+    (metadata.sandbox === true ||
+      (rawCommand !== undefined && displayCommand !== rawCommand))
+  const sandboxProvider = readJsonString(metadata.sandboxProvider)
   const sandboxProviderLabel = sandboxProvider !== undefined && sandboxProvider !== 'ocm' ? sandboxProvider : undefined
   const foregroundShellExit =
     part.name === 'shell' && !isBackgroundShell && part.state.status === 'completed'
-      ? toolMetadata(part).exit
+      ? readJsonNumber(metadata.exit)
       : undefined
   const failedShellExit =
-    typeof foregroundShellExit === 'number' && foregroundShellExit !== 0 ? foregroundShellExit : undefined
-  const [detailsOpen, setDetailsOpen] = useToolDetailsState(preferences?.expandToolCalls ?? false)
+    foregroundShellExit !== undefined && foregroundShellExit !== 0 ? foregroundShellExit : undefined
+  const [detailsOpen, setDetailsOpen] = useToolDetailsState(expandToolCalls)
 
   useEffect(() => {
     if (part.name !== 'shell' || !detailsOpen || !userOpenedDetailsRef.current) return
@@ -214,13 +220,13 @@ export const ToolCallPart = memo(function ToolCallPart({
         return displayCommand || null
       case 'glob':
       case 'grep':
-        return (input.pattern as string) || null
+        return readJsonString(input.pattern) || null
       case 'subagent':
-        return (input.description as string) || null
+        return readJsonString(input.description) || null
       case 'webfetch':
-        return (input.url as string) || null
+        return readJsonString(input.url) || null
       case 'websearch':
-        return (input.query as string) || null
+        return readJsonString(input.query) || null
       default:
         return null
     }
@@ -231,13 +237,14 @@ export const ToolCallPart = memo(function ToolCallPart({
   const isBackgroundSubagent = backgroundSubagent !== undefined
   const isBackgroundSubagentRunning = isBackgroundSubagent && isRunningLifecycle(subagentStatus)
   const isBackgrounded = isBackgroundShell ? isBackgroundShellRunning : isBackgroundSubagentRunning
+  const isChildChecking = isBackgroundSubagent && subagentStatus === 'unknown'
   const backgroundIndicator = isBackgrounded ? (
     <Badge
       variant="outline"
       className="shrink-0 border-warning/40 bg-warning/10 text-warning"
-      title={t('Continues running in the background; the session is notified when it finishes')}
+      title={isChildChecking ? lifecycleLabel(subagentStatus) : t('Continues running in the background; the session is notified when it finishes')}
     >
-      {t('background')}
+      {isChildChecking ? lifecycleLabel(subagentStatus) : t('background')}
     </Badge>
   ) : null
   const sandboxIndicator = isSandboxedCommand ? (
@@ -297,7 +304,7 @@ export const ToolCallPart = memo(function ToolCallPart({
         {isCompleted && <span className="text-success text-sm font-medium">✓</span>}
         {isError && <span className="text-destructive text-sm font-medium">✗</span>}
         <span className="font-medium text-foreground truncate">{description}</span>
-        <span className="text-[11px] font-medium text-highlight shrink-0">{t('sub-agent')}</span>
+        <span className="text-2xs font-medium text-highlight shrink-0">{t('sub-agent')}</span>
         {backgroundIndicator}
         {subagentSessionId && <ExternalLink className="w-3 h-3 shrink-0 text-primary" />}
       </div>
@@ -305,19 +312,25 @@ export const ToolCallPart = memo(function ToolCallPart({
 
     if (subagentSessionId) {
       return (
-        <button
-          onClick={() => onChildSessionClick?.(subagentSessionId)}
-          className="my-1 flex w-full min-w-0 items-center gap-2 py-0.5 text-left text-xs text-muted-foreground hover:text-foreground transition-colors"
-          title={t('View subagent session')}
-        >
-          {content}
-        </button>
+        <div className="my-1">
+          <button
+            onClick={() => onChildSessionClick?.(subagentSessionId)}
+            className="flex w-full min-w-0 items-center gap-2 py-0.5 text-left text-xs text-muted-foreground hover:text-foreground transition-colors"
+            title={t('View subagent session')}
+          >
+            {content}
+          </button>
+          <ToolContentFiles part={part} className={TRANSCRIPT_DETAIL_CLASS} />
+        </div>
       )
     }
 
     return (
-      <div className="my-1 flex w-full min-w-0 items-center gap-2 py-0.5 text-left text-xs text-muted-foreground">
-        {content}
+      <div className="my-1">
+        <div className="flex w-full min-w-0 items-center gap-2 py-0.5 text-left text-xs text-muted-foreground">
+          {content}
+        </div>
+        <ToolContentFiles part={part} className={TRANSCRIPT_DETAIL_CLASS} />
       </div>
     )
   }

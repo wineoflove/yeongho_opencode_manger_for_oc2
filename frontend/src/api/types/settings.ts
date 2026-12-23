@@ -15,8 +15,7 @@ import {
   type OpenCodeConfigSourceFile,
   type OpenCodeConfigSourceName,
   type UpdateOpenCodeConfigRequest,
-  type ModelConfig,
-  type ProviderConfig,
+  type UpdateOpenCodeConfigPatchRequest,
   type SandboxPreferences,
   type SkillFileInfo,
   type CreateSkillRequest,
@@ -26,10 +25,17 @@ import {
   type InstallSkillResponse,
   type SettingsResponse as SharedSettingsResponse,
 } from '@opencode-manager/shared'
-import type { NotificationPreferences } from '@opencode-manager/shared/types'
+import type {
+  OpenCodeAgentConfig,
+  OpenCodeManagedConfigSections,
+  OpenCodeCommandConfig,
+  OpenCodeProviderConfig,
+  OpenCodeProviderModelConfig,
+} from '@opencode-manager/shared/opencode'
+import type { NotificationPreferences, Repo } from '@opencode-manager/shared/types'
 import { saveFile } from '@/lib/download'
 
-export type { TTSConfig, STTConfig, OpenCodeConfigFile, OpenCodeConfigSourceFile, OpenCodeConfigSourceName, UpdateOpenCodeConfigRequest, ModelConfig, ProviderConfig, SandboxPreferences, NotificationPreferences, SkillFileInfo, CreateSkillRequest, UpdateSkillRequest, SkillScope, InstallSkillFromGithubRequest, InstallSkillResponse }
+export type { TTSConfig, STTConfig, OpenCodeConfigFile, OpenCodeConfigSourceFile, OpenCodeConfigSourceName, UpdateOpenCodeConfigRequest, UpdateOpenCodeConfigPatchRequest, SandboxPreferences, NotificationPreferences, SkillFileInfo, CreateSkillRequest, UpdateSkillRequest, SkillScope, InstallSkillFromGithubRequest, InstallSkillResponse }
 export type { UserPreferences, UpdateSettingsRequest, CustomCommand, GitCredential, GitIdentity, GitIdentityProfile, KeyboardShortcutAction } from '@opencode-manager/shared'
 export { DEFAULT_TTS_CONFIG, DEFAULT_STT_CONFIG, DEFAULT_KEYBOARD_SHORTCUTS, DEFAULT_USER_PREFERENCES, DEFAULT_LEADER_KEY, DEFAULT_DIRECT_SHORTCUTS, BLOCKED_SERVER_ENV_KEYS, DEFAULT_ACTIVITY_WINDOW_MINUTES, ACTIVITY_WINDOW_MINUTE_OPTIONS }
 export { isOpenCodeConfigSourceName } from '@opencode-manager/shared'
@@ -76,7 +82,7 @@ export interface SyncOpenCodeImportResponse extends OpenCodeImportStatus {
   configImported: boolean
   stateImported: boolean
   relinkedRepos?: {
-    repos: Array<Record<string, unknown>>
+    repos: Repo[]
     relinkedCount: number
     existingCount: number
     nonRepoPathCount: number
@@ -89,4 +95,26 @@ export interface OpenCodeDirectoryFileInfo {
   kind: 'agents' | 'commands'
   name: string
   relativePath: string
+}
+
+export interface ManagedOpenCodeConfig {
+  info: OpenCodeManagedConfigSections
+}
+
+export type OpenCodeAgentPatch = {
+  [K in keyof OpenCodeAgentConfig]?: OpenCodeAgentConfig[K] | null
+}
+
+export type OpenCodeCommandPatch = {
+  [K in keyof OpenCodeCommandConfig]?: OpenCodeCommandConfig[K] | null
+}
+
+export type OpenCodeProviderModelPatch = {
+  [K in keyof OpenCodeProviderModelConfig]?: OpenCodeProviderModelConfig[K] | null
+}
+
+export type OpenCodeProviderPatch = {
+  [K in keyof OpenCodeProviderConfig]?: K extends 'models'
+    ? Record<string, OpenCodeProviderModelPatch | null> | null
+    : OpenCodeProviderConfig[K] | null
 }

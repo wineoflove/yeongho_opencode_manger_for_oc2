@@ -19,12 +19,11 @@ import {
 import { cn } from '@/lib/utils'
 import { t } from '@/i18n/translate'
 
-const LOCAL_SERVER_LABEL = 'OC Manager'
+export const LOCAL_SERVER_LABEL = 'OC Manager'
 
 type LinkedServersVariant = 'sidebar' | 'rail' | 'header'
 
 interface LinkedServersNavProps {
-  /** `sidebar` renders the full-width trigger row, `rail` the collapsed icon button, `header` a compact page-header trigger. */
   variant?: LinkedServersVariant
 }
 
@@ -43,13 +42,13 @@ function ServerConnectionDot({ connected }: { connected: boolean }) {
   )
 }
 
-function LocalActivityIndicator() {
+export function LocalActivityIndicator() {
   const activity = useLocalActivityState()
 
   return <ActivityStateIndicator state={activity} />
 }
 
-function ServerActivityIndicator({ serverId }: { serverId: string }) {
+export function ServerActivityIndicator({ serverId }: { serverId: string }) {
   const activity = useServerActivityState(serverId)
 
   return <ActivityStateIndicator state={activity} />
@@ -84,7 +83,7 @@ function ServerAttentionDot({ server }: { server: OpenCodeServer }) {
   return <AttentionDot activity={activity} label={server.name} />
 }
 
-function OtherServersAttention({
+export function OtherServersAttention({
   servers,
   selectedServerId,
 }: {
@@ -188,11 +187,6 @@ function LinkedServersMenuContent({
   )
 }
 
-/**
- * The server switcher. The trigger names the selected server and opens a menu that changes which
- * server's projects and sessions the sidebar lists; selecting never navigates. Hidden when no
- * linked server is enabled.
- */
 export function LinkedServersNav({ variant = 'sidebar' }: LinkedServersNavProps) {
   const { servers, isLoading } = useOpenCodeServers()
   const { statusById } = useOpenCodeServerStatuses()

@@ -1,4 +1,5 @@
 import { useEffect, useState, memo, useCallback, useRef } from 'react'
+import { z } from 'zod'
 import { createPortal } from 'react-dom'
 import { FileBrowser, type FileBrowserHandle } from './FileBrowser'
 import { getRepoRelativeDisplayPath } from './display-path'
@@ -11,6 +12,7 @@ import { GPU_ACCELERATED_STYLE, MODAL_TRANSITION_MS } from '@/lib/utils'
 import { useSwipeBack } from '@/hooks/useMobile'
 import { downloadDirectoryAsZip } from '@/api/files'
 import { downloadRepo } from '@/api/repos'
+import { isLocalOpenCodeServer } from '@/contexts/opencode-server-context'
 import type { FileInfo } from '@/types/files'
 import {
   DropdownMenu,
@@ -19,6 +21,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { t } from '@/i18n/translate'
+
+const editModeChangeSchema = z.object({ isEditing: z.boolean() })
 
 interface FileBrowserSheetProps {
   isOpen: boolean
@@ -29,10 +33,12 @@ interface FileBrowserSheetProps {
   initialSelectedFile?: string
   allowNavigateAboveBase?: boolean
   onFileSelect?: (file: FileInfo) => void
+  serverId?: string
 }
 
-export const FileBrowserSheet = memo(function FileBrowserSheet({ isOpen, onClose, basePath = '', repoName, repoId, initialSelectedFile, allowNavigateAboveBase = false, onFileSelect }: FileBrowserSheetProps) {
+export const FileBrowserSheet = memo(function FileBrowserSheet({ isOpen, onClose, basePath = '', repoName, repoId, initialSelectedFile, allowNavigateAboveBase = false, onFileSelect, serverId }: FileBrowserSheetProps) {
   const normalizedBasePath = basePath || '.'
+  const isRemote = serverId !== undefined && !isLocalOpenCodeServer(serverId)
   const [isEditing, setIsEditing] = useState(false)
   const [displayPath, setDisplayPath] = useState<string>('/')
   const [shouldRender, setShouldRender] = useState(false)
@@ -99,19 +105,21 @@ export const FileBrowserSheet = memo(function FileBrowserSheet({ isOpen, onClose
       }
     }
 
-    const handleEditModeChange = (event: CustomEvent<{ isEditing: boolean }>) => {
-      setIsEditing(event.detail.isEditing)
+    const handleEditModeChange = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return
+      const parsedEditMode = editModeChangeSchema.safeParse(event.detail)
+      if (parsedEditMode.success) setIsEditing(parsedEditMode.data.isEditing)
     }
 
     if (isOpen) {
       document.addEventListener('keydown', handleEscape)
-      document.addEventListener('editModeChange', handleEditModeChange as EventListener)
+      document.addEventListener('editModeChange', handleEditModeChange)
       document.body.style.overflow = 'hidden'
     }
 
     return () => {
       document.removeEventListener('keydown', handleEscape)
-      document.removeEventListener('editModeChange', handleEditModeChange as EventListener)
+      document.removeEventListener('editModeChange', handleEditModeChange)
       document.body.style.overflow = 'unset'
     }
   }, [isOpen, onClose, isPreviewOpen])
@@ -121,6 +129,7 @@ export const FileBrowserSheet = memo(function FileBrowserSheet({ isOpen, onClose
   return createPortal(
     <div
       ref={containerRef}
+      data-testid="file-browser-sheet"
       className="fixed inset-0 z-50"
       style={{
         opacity: isOpen ? 1 : 0,
@@ -140,7 +149,7 @@ export const FileBrowserSheet = memo(function FileBrowserSheet({ isOpen, onClose
               <PathDisplay path={displayPath} maxSegments={4} className="truncate" />
             </div>
             <div className="flex items-center gap-2">
-              {repoId != null && !isEditing && (
+              {!isRemote && repoId != null && !isEditing && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button
@@ -167,6 +176,7 @@ export const FileBrowserSheet = memo(function FileBrowserSheet({ isOpen, onClose
                 <Button
                   variant="ghost"
                   size="icon"
+                  aria-label="Close file browser"
                   onClick={onClose}
                   className="text-muted-foreground hover:text-foreground hover:bg-muted transition-all duration-200"
                 >
@@ -187,21 +197,24 @@ export const FileBrowserSheet = memo(function FileBrowserSheet({ isOpen, onClose
             onDirectoryLoad={handleDirectoryLoad}
             onPreviewStateChange={setIsPreviewOpen}
             allowNavigateAboveBase={allowNavigateAboveBase}
+            serverId={serverId}
           />
         </FullscreenSheetContent>
       </FullscreenSheet>
 
-      <DownloadDialog
-        open={downloadDialog !== null}
-        onOpenChange={(open) => !open && setDownloadDialog(null)}
-        onDownload={downloadDialog?.type === 'directory' ? handleDownloadDirectory : handleDownloadRepo}
-        title={downloadDialog?.type === 'directory' ? t('Download Current Directory') : t('Download Repository')}
-        description={downloadDialog?.type === 'directory'
-          ? t('This will create a ZIP archive of the current directory and all its contents.')
-          : t('This will create a ZIP archive of the entire repository.')}
-        itemName={downloadDialog?.type === 'directory' ? currentPath.split('/').pop() || t('Directory') : repoName || t('Repository')}
-        targetPath={downloadDialog?.type === 'directory' ? currentPath : basePath}
-      />
+      {!isRemote && (
+        <DownloadDialog
+          open={downloadDialog !== null}
+          onOpenChange={(open) => !open && setDownloadDialog(null)}
+          onDownload={downloadDialog?.type === 'directory' ? handleDownloadDirectory : handleDownloadRepo}
+          title={downloadDialog?.type === 'directory' ? t('Download Current Directory') : t('Download Repository')}
+          description={downloadDialog?.type === 'directory'
+            ? t('This will create a ZIP archive of the current directory and all its contents.')
+            : t('This will create a ZIP archive of the entire repository.')}
+          itemName={downloadDialog?.type === 'directory' ? currentPath.split('/').pop() || t('Directory') : repoName || t('Repository')}
+          targetPath={downloadDialog?.type === 'directory' ? currentPath : basePath}
+        />
+      )}
     </div>,
     document.body,
   )

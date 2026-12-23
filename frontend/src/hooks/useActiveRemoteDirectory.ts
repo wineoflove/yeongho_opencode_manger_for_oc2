@@ -3,20 +3,21 @@ import { useLocation } from 'react-router-dom'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { LOCAL_OPENCODE_SERVER_ID } from '@opencode-manager/shared/schemas'
 import type { SessionInfo } from '@opencode-manager/shared/opencode'
-import { findRemoteProjectForDirectory } from '@/api/opencode'
+import {
+  findRemoteProjectForDirectory,
+  findRemoteProjectForSession,
+  isRemoteProjectRoot,
+} from '@/api/opencode'
 import { sessionQueryOptions } from '@/hooks/useOpenCode'
 import { useRemoteProjects } from '@/hooks/useRemoteProjects'
 import { parseActivePickerSession, parseServerProjectRoute } from '@/lib/navigation'
 
 export interface ActiveRemoteDirectory {
   directory: string | null
+  projectId: string | null
   isPending: boolean
 }
 
-/**
- * Reads the session cached on any directory variant of the shared session key for one server, so a
- * page that already loaded the session does not make the picker wait for it again.
- */
 function findCachedSession(
   queryClient: QueryClient,
   sessionID: string,
@@ -29,16 +30,6 @@ function findCachedSession(
   return entries.find(([key]) => key[4] === scopedServerId)?.[1]
 }
 
-/**
- * Resolves the linked server directory currently in view: the project route's directory when one
- * matches the server, otherwise the canonical project directory that owns the session route's
- * directory, falling back to that directory when no project owns it.
- *
- * @param serverId Linked server whose active directory is resolved.
- * @param options.enabled Whether the lookups may run; omit for routes that always resolve them.
- * @returns The active directory and whether a session route's directory is still resolving; the
- * local server resolves neither.
- */
 export function useActiveRemoteDirectory(
   serverId: string,
   { enabled = true }: { enabled?: boolean } = {},
@@ -63,14 +54,20 @@ export function useActiveRemoteDirectory(
   const { projects } = useRemoteProjects(serverId, { enabled: enabled && isRemote })
 
   if (projectRoute?.serverId === serverId) {
-    return { directory: projectRoute.directory, isPending: false }
+    const routeProject = findRemoteProjectForDirectory(projects, projectRoute.directory)
+    const isRoot = routeProject ? isRemoteProjectRoot(routeProject, projectRoute.directory) : false
+    return {
+      directory: isRoot && routeProject ? routeProject.canonical : projectRoute.directory,
+      projectId: isRoot && routeProject ? routeProject.id : null,
+      isPending: false,
+    }
   }
 
-  const sessionDirectory = sessionQuery.data?.location.directory
+  const session = sessionQuery.data
+  const sessionProject = session ? findRemoteProjectForSession(projects, session) : undefined
   return {
-    directory: sessionDirectory
-      ? findRemoteProjectForDirectory(projects, sessionDirectory)?.canonical ?? sessionDirectory
-      : null,
+    directory: sessionProject?.canonical ?? session?.location.directory ?? null,
+    projectId: sessionProject?.id ?? (session?.projectID || null),
     isPending: Boolean(sessionID) && enabled && sessionQuery.isPending,
   }
 }

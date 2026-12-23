@@ -79,15 +79,6 @@ async function requestOlderPage(
   )
 }
 
-/**
- * Loads older history when the transcript is scrolled near its top and keeps the reader's place once that
- * page is prepended. The anchor belongs to one request in one scope (server, session and revert boundary)
- * and one scroll container, and follows the reader's scrolling until the page is written. The first commit
- * after the write decides it: the reader's place is restored only when that commit renders the page's
- * `olderPageCommit`. The anchor is dropped when the request fails, changes nothing or is superseded, when the
- * transcript head changes before the response, when the scope or container changes, or when no commit
- * follows the write within two frames.
- */
 export function useOlderHistoryLoader({
   containerRef,
   scopeKey,

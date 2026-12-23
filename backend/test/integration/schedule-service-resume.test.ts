@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { Database } from 'bun:sqlite'
 import { DatabaseSync } from 'node:sqlite'
@@ -13,7 +13,6 @@ import { beginScheduleSubmission } from '../../src/db/schedule-submissions'
 import { createScheduleJob, createScheduleRun, getScheduleRunById } from '../../src/db/schedules'
 import { buildCreateSchedulePersistenceInput } from '../../src/services/schedule-config'
 import { FetchOpenCodeClient } from '../../src/services/opencode/client'
-import * as upstream from '../../src/services/opencode/upstream'
 import { ScheduleService } from '../../src/services/schedules'
 import { ScheduleWorktreeManager } from '../../src/services/schedule-worktree'
 import { GitAuthService } from '../../src/services/git-auth'
@@ -140,6 +139,7 @@ describe.skipIf(binary === null)('scheduled session restart continuity', () => {
           buildCreateSchedulePersistenceInput({
             name: 'Restart verification',
             enabled: false,
+            showInInbox: true,
             scheduleMode: 'interval',
             intervalMinutes: 60,
             prompt: 'Return the verification result',
@@ -217,9 +217,7 @@ describe.skipIf(binary === null)('scheduled session restart continuity', () => {
             message_id: submissionID,
           })
         }
-        vi.spyOn(upstream, 'getOpenCodeUpstreamBaseUrl').mockReturnValue(server.baseUrl)
-        sseAggregator.setPasswordResolver(() => password)
-        sseAggregator.setPendingActionsFetcher({ api: client.api })
+        sseAggregator.setOpenCodeClient(client)
         service = new ScheduleService(db, client, new ScheduleWorktreeManager(new GitAuthService(), db))
         sseAggregator.setScheduledSessionsResolver(() => service?.getActiveRunSessions() ?? [])
         const connected = Promise.withResolvers<void>()
@@ -292,10 +290,8 @@ describe.skipIf(binary === null)('scheduled session restart continuity', () => {
         } finally {
           unsubscribe?.()
           sseAggregator.shutdown()
-          sseAggregator.setPendingActionsFetcher(null)
-          sseAggregator.setPasswordResolver(null)
+          sseAggregator.setOpenCodeClient(null)
           sseAggregator.setScheduledSessionsResolver(() => [])
-          vi.restoreAllMocks()
           for (const response of responses) response.destroy()
           llm.closeAllConnections()
           await new Promise<void>((resolve, reject) => llm.close((error) => (error ? reject(error) : resolve())))

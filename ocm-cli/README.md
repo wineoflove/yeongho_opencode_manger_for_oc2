@@ -10,10 +10,13 @@ to the local working tree.
 
 | ocm | OpenCode Manager | Local OpenCode |
 |---|---|---|
+| 0.7.x | >= 0.19.0 | >= 2.6.6, < 3 |
+| 0.6.x | >= 0.19.0 | >= 2.2.5, < 3 |
+| 0.5.x | >= 0.19.0 | >= 2.2.0, < 3 |
 | 0.4.x | >= 0.19.0 | >= 2.0.15, < 3 |
 | 0.3.x | >= 0.19.0 | >= 2.0.15, < 3 |
 
-ocm 0.4.x and 0.3.x attach through the repo-scoped Manager proxy
+ocm 0.7.x, 0.6.x, 0.5.x, 0.4.x and 0.3.x attach through the repo-scoped Manager proxy
 (`/api/opencode-proxy/repos/:repoId`), load the plugin from the OpenCode 2
 `cli.json` `plugins` list, and move sessions with OpenCode 2 session
 export/import. Older Managers lack that route; `ocm` then fails with
@@ -23,12 +26,26 @@ Use ocm 0.2.x with OpenCode Manager < 0.19.0 and OpenCode 1.x, installed pinned
 `@opencode-manager/ocm-cli@0.2`. ocm is published together with each OpenCode Manager
 release.
 
+From ocm 0.7.0, the TUI plugin is built against `@opencode/plugin` 2.6.6 and OpenTUI 0.8.4 and declares an `@opencode/theme` peer of `>=2.6.6`, so it requires a local OpenCode >= 2.6.6. Stay on ocm 0.6.x with OpenCode 2.2.5 to 2.2.x.
+
+From ocm 0.6.0, the TUI plugin is built against `@opencode/plugin` 2.2.5 and
+OpenTUI 0.8 and declares an `@opencode/theme` peer of `>=2.2.5`, so it requires
+a local OpenCode >= 2.2.5. Stay on ocm 0.5.x with an older 2.2.x. ocm 0.5.0 itself
+is built against `@opencode/plugin` 2.2.1 and OpenTUI 0.7 and requires a local
+OpenCode >= 2.2.0: OpenCode 2.2.0 refuses plugins built for OpenTUI 0.6, and
+older OpenCode builds may refuse the 0.7 peers. Stay on ocm 0.4.x with a local
+OpenCode older than 2.2.0.
+
+ocm 0.5.0 removes `/ocm-goal`; session goals use OpenCode's built-in `/goal`
+command, and OpenCode Manager no longer serves `/api/internal/session-goals`.
+Running `/ocm-goal` from ocm 0.4.x against such a Manager reports that the
+Manager is too old for ocm goals; the Manager is not too old. Upgrade ocm to
+0.5.0 and use `/goal` instead.
+
 Attachment works with OpenCode Manager >= 0.19.0. The sync worktree targeting of
 `ocm push` / `ocm pull` and `/ocm-move` worktree moves need ocm 0.4.0+ and
-OpenCode Manager 1.0.0+; an older CLI is told to upgrade, and an older Manager is
-reported as needing an upgrade (push and pull fall back to the main checkout
-instead). `ocm link` needs ocm 0.4.1+ and OpenCode Manager 1.1.0+ to pair the
-linked server.
+OpenCode Manager 1.0.0+; an older Manager is reported as needing an upgrade
+(push and pull fall back to the main checkout instead).
 
 ## Install
 
@@ -98,8 +115,6 @@ ocm use <repoId|name>
 ocm push [repoId] [--force] [--create] [--yes] [--full]
 ocm pull [repoId] [--force] [--full]
 ocm install [--dir <path>] [--force] [--no-link]
-ocm link [--url <url>] [--password <pw>] [--username <name>] [--name <name>]
-         [--pair-host <host>] [--pair-port <port>] [--ttl <seconds>] [--no-qr]
 ocm logout
 ocm --version
 ocm --help
@@ -158,57 +173,12 @@ repos matching the current project (the command fails clearly otherwise), and
 any ambiguity message lists each match with its id, kind (repo or worktree),
 branch, and path. The default attach reports the same details.
 
-## Link a raw OpenCode server
+## Pair an OpenCode server
 
-Run `ocm link` on a machine that hosts a bare `opencode serve` to pair it with
-OpenCode Manager without copying the password by hand:
-
-```bash
-ocm link
-```
-
-It prints a terminal QR code and an `ocm://link` URL. Scanning or pasting that
-into the Manager adds the server with its name, base URL, username, and
-password.
-
-It auto-detects the OpenCode background service (`opencode serve --service`).
-The service registration in `$XDG_STATE_HOME/opencode/service.json` (default
-`~/.local/state/opencode/service.json`) is read first, then the `opencode
-service` config in `$XDG_CONFIG_HOME/opencode/service.json` (default
-`~/.config/opencode/service.json`), which provides the hostname (default
-`127.0.0.1`) and port (default `49374`, or `45278` on Windows). A wildcard host
-such as `0.0.0.0` is replaced with this machine's LAN IPv4 address, and the
-service password is used when none is passed. A service bound to loopback
-produces a warning because a remote Manager cannot reach it; run `opencode
-service set hostname 0.0.0.0` to expose it.
-
-An explicit `--url` or `$OPENCODE_SERVER_URL` skips service detection, so the
-detected service password is not reused; pass `--password` or set
-`$OPENCODE_SERVER_PASSWORD` in that case.
-
-| Flag | Default |
-|---|---|
-| `--url <url>` | `$OPENCODE_SERVER_URL`, else the detected OpenCode service URL, else `http://<first non-internal IPv4>:4096`; an explicit value skips service detection |
-| `--password <pw>` | `$OPENCODE_SERVER_PASSWORD`, else the detected OpenCode service password; an explicit URL needs one of the first two |
-| `--username <name>` | `$OPENCODE_SERVER_USERNAME`, else `opencode` |
-| `--name <name>` | the machine hostname |
-| `--pair-host <host>` | the host of `--url` |
-| `--pair-port <port>` | `0` (ephemeral) |
-| `--ttl <seconds>` | `300` |
-| `--no-qr` | off; print only the link |
-
-Before showing the code it calls `GET <url>/api/info` with Basic auth and warns
-when the server is unreachable; a `401` stops the command. The command then
-listens on `0.0.0.0` for one `POST /redeem`. The pairing code never crosses the
-network: the Manager sends a random nonce and an HMAC-SHA256 proof of the code,
-and the listener answers with the credentials encrypted with AES-256-GCM under a
-key derived from the code and the nonce (HKDF-SHA256). It then prints `Linked`
-and exits. A malformed request returns `400`, a wrong proof returns `401`, and
-the third failure ends the command; the TTL ends it with `Pairing code expired`.
-Links use version `v=2`; the Manager rejects older links with a message to
-update. The pairing listener and the OpenCode server itself still use plain HTTP
-unless you put them behind TLS, so use HTTPS or a private network for the
-server traffic.
+Run `opencode pair --remote` on the server (or `opencode pair` on the same
+network), then scan its QR code or paste the printed link in Manager → Settings
+→ Servers → Add server. Pairing links sign the Manager in for 30 days and are
+renewed automatically while the server stays reachable.
 
 ## OpenCode TUI plugin
 
@@ -259,25 +229,9 @@ reattaches; switching to a repo also remembers it as the last repo. The current
 session stays where it is (use `/ocm-move` to push your local state and bring a
 local session along).
 
-The plugin also registers two Manager-backed commands, both of which need an
-attached Manager repo through `ocm`:
+The plugin also registers one Manager-backed command, which needs an attached
+Manager repo through `ocm`:
 
-- `/ocm-goal [objective]` starts a Manager-driven goal on the current top-level
-  session and sends the objective as the next message (queued if the session
-  is busy). With no objective, a dialog asks for it, plus optional max turns
-  (1-200) and token budget (a positive whole number); blank uses the Manager
-  defaults. `tab` moves between fields and `ctrl+s` starts the goal. The
-  objective is sent as plain text with the session's current agent and model:
-  the plugin cannot read the composer's selection, so send a message first if
-  you switched agent or model, and `@file` mentions are not attached. If the
-  objective cannot be sent, the goal is cancelled. Scheduled runs and subagent
-  sessions are rejected by the Manager. While a goal is open, a one-line status
-  above the composer shows `<status> · Turn n/max`, token usage when the goal
-  has a token budget, and the first line of the objective. The TUI keeps
-  following the goal after you leave the session, and a toast reports the
-  outcome with an option to open the session. Running `/ocm-goal` while a goal
-  is open shows its live status with `p` to pause or resume and `x` (twice) to
-  cancel.
 - `/ocm-multirun [prompt]` opens a launch dialog: prompt, name (defaults to the
   prompt's first line), a filterable model checklist (up to 5, `enter`
   toggles), isolated workspaces or the shared repo directory, and, for isolated
@@ -294,17 +248,18 @@ attached Manager repo through `ocm`:
   optional instructions; `ctrl+s` fuses and `ctrl+b` goes back. A fusion always
   runs in a new isolated workspace.
 
-Both commands need an OpenCode Manager release that exposes
-`/api/internal/session-goals` and `/api/internal/multi-runs`. An older Manager
-rejects these routes with `401 Unauthorized` even for a valid token, or with a
-non-JSON `404`; on a `401` the TUI checks the token against another Manager
-route and then reports that the Manager must be upgraded instead of asking you
-to log in again.
+Session goals use OpenCode's built-in `/goal` command instead.
+
+`/ocm-multirun` needs an OpenCode Manager release that exposes
+`/api/internal/multi-runs`. An older Manager rejects this route with
+`401 Unauthorized` even for a valid token, or with a non-JSON `404`; on a `401`
+the TUI checks the token against another Manager route and then reports that the
+Manager must be upgraded instead of asking you to log in again.
 
 The attached `opencode` process carries `OCM_REMOTE_MANAGER_URL`,
 `OCM_REMOTE_REPO_NAME`, and `OCM_REMOTE_REPO_ID`. They drive the indicator and
-tell `/ocm`, `/ocm-goal`, and `/ocm-multirun` which Manager and repo they act
-on; `/ocm-multirun` requires `OCM_REMOTE_REPO_ID`. These commands authenticate
+tell `/ocm` and `/ocm-multirun` which Manager and repo they act on;
+`/ocm-multirun` requires `OCM_REMOTE_REPO_ID`. These commands authenticate
 with the stored token (or `OCM_TOKEN`) for that Manager URL, not with
 `OPENCODE_PASSWORD`.
 
@@ -323,7 +278,7 @@ global installs); the plugin surface is TUI-only.
 ## Requirements
 
 - macOS or Linux (Windows is unsupported)
-- OpenCode >= 2.0.15 (same major, 2.x) available on `PATH`
+- OpenCode >= 2.6.6 (same major, 2.x) available on `PATH` for the TUI plugin
 - Node available on `PATH` (runs the `ocm` binary)
 - OpenCode Manager >= 0.19.0
 - `git` and `tar` (with gzip support, i.e. the `-z` flag) available on `PATH`

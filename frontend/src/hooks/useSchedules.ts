@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { CreateScheduleJobRequest, ScheduleRunWorktreesMode, UpdateScheduleJobRequest } from '@opencode-manager/shared/types'
+import type { CreateScheduleJobRequest, ScheduleRunStatus, ScheduleRunWorktreesMode, UpdateScheduleJobRequest } from '@opencode-manager/shared/types'
 import {
   cancelRepoScheduleRun,
   cancelServerScheduleRun,
@@ -30,7 +30,7 @@ import {
   updateServerSchedule,
 } from '@/api/schedules'
 import { showToast } from '@/lib/toast'
-import type { ListAllRunsParams, ScheduleJobWithRepo, ScheduleRunWithContext } from '@/api/schedules'
+import type { ListAllRunsParams } from '@/api/schedules'
 import { t, tn } from '@/i18n/translate'
 
 export const UNREAD_SCHEDULE_RUNS_QUERY_KEY = ['schedule-runs-unread'] as const
@@ -57,7 +57,7 @@ export function useAllSchedules() {
     queryKey: ['all-schedules'],
     queryFn: async () => {
       const response = await listAllSchedules()
-      return response.jobs as ScheduleJobWithRepo[]
+      return response.jobs
     },
     refetchInterval: 10000,
   })
@@ -68,7 +68,7 @@ export function useAllScheduleRuns(params: ListAllRunsParams, enabled: boolean =
     queryKey: ['all-schedule-runs', params],
     queryFn: async () => {
       const response = await listAllScheduleRuns(params)
-      return response.runs as ScheduleRunWithContext[]
+      return response.runs
     },
     enabled,
     refetchInterval: 5000,
@@ -97,7 +97,7 @@ export function useMarkScheduleRunViewed() {
   })
 }
 
-export function useMarkAllScheduleRunsViewed() {
+export function useMarkAllScheduleRunsViewed(options?: { silent?: boolean }) {
   const queryClient = useQueryClient()
 
   return useMutation({
@@ -106,7 +106,7 @@ export function useMarkAllScheduleRunsViewed() {
       queryClient.invalidateQueries({ queryKey: UNREAD_SCHEDULE_RUNS_QUERY_KEY })
       queryClient.invalidateQueries({ queryKey: ['all-schedules'] })
       queryClient.invalidateQueries({ queryKey: ['all-schedule-runs'] })
-      showToast.success(t('All reports marked as read'))
+      if (!options?.silent) showToast.success(t('All reports marked as read'))
     },
   })
 }
@@ -160,7 +160,7 @@ export function useCreateRepoSchedule() {
       queryClient.invalidateQueries({ queryKey: ['all-schedules'] })
       showToast.success(t('Schedule created'))
     },
-    onError: (error: unknown) => {
+    onError: (error: Error) => {
       showToast.error(t('Failed to create schedule: {error}', { error: error instanceof Error ? error.message : String(error) }))
     },
   })
@@ -180,7 +180,7 @@ export function useUpdateRepoSchedule() {
       queryClient.invalidateQueries({ queryKey: ['all-schedules'] })
       showToast.success(t('Schedule updated'))
     },
-    onError: (error: unknown) => {
+    onError: (error: Error) => {
       showToast.error(t('Failed to update schedule: {error}', { error: error instanceof Error ? error.message : String(error) }))
     },
   })
@@ -198,7 +198,7 @@ export function useDeleteRepoSchedule() {
       queryClient.invalidateQueries({ queryKey: ['all-schedules'] })
       showToast.success(t('Schedule deleted'))
     },
-    onError: (error: unknown) => {
+    onError: (error: Error) => {
       showToast.error(t('Failed to delete schedule: {error}', { error: error instanceof Error ? error.message : String(error) }))
     },
   })
@@ -220,7 +220,7 @@ export function useRunRepoSchedule() {
       queryClient.invalidateQueries({ queryKey: ['all-schedules'] })
       showToast.success(run.status === 'running' ? t('Schedule started') : t('Schedule run completed'))
     },
-    onError: (error: unknown) => {
+    onError: (error: Error) => {
       showToast.error(t('Failed to run schedule: {error}', { error: error instanceof Error ? error.message : String(error) }))
     },
   })
@@ -261,7 +261,7 @@ export function useClearRepoScheduleRuns() {
       queryClient.invalidateQueries({ queryKey: ['schedule-worktrees', variables.repoId, variables.jobId] })
       showToast.success(result.cleared > 0 ? tn('Cleared {count} run', 'Cleared {count} runs', result.cleared) : t('No runs to clear'))
     },
-    onError: (error: unknown) => {
+    onError: (error: Error) => {
       showToast.error(t('Failed to clear run history: {error}', { error: error instanceof Error ? error.message : String(error) }))
     },
   })
@@ -280,7 +280,7 @@ export function useDeleteRepoScheduleRun() {
       queryClient.invalidateQueries({ queryKey: ['schedule-worktrees', variables.repoId, variables.jobId] })
       showToast.success(t('Run deleted'))
     },
-    onError: (error: unknown) => {
+    onError: (error: Error) => {
       showToast.error(t('Failed to delete run: {error}', { error: error instanceof Error ? error.message : String(error) }))
     },
   })
@@ -312,7 +312,7 @@ export function useRemoveScheduleWorktrees() {
       queryClient.invalidateQueries({ queryKey: ['repo', 'siblings'] })
       showToast.success(tn('Removed {count} worktree', 'Removed {count} worktrees', result.removed))
     },
-    onError: (error: unknown) => {
+    onError: (error: Error) => {
       showToast.error(t('Failed to remove worktree: {reason}', { reason: error instanceof Error ? error.message : String(error) }))
     },
   })
@@ -345,7 +345,7 @@ export function useServerScheduleRun(serverId: string | undefined, jobId: number
   })
 }
 
-export function useScheduleRunDetail(run: { repoId: number | null; serverId?: string; jobId: number; id: number } | null) {
+export function useScheduleRunDetail(run: { repoId: number | null; serverId?: string; jobId: number; id: number; status?: ScheduleRunStatus } | null) {
   const serverId = run && run.repoId === null ? run.serverId : undefined
   return useQuery({
     queryKey: ['schedule-run-detail', run?.repoId ?? null, serverId ?? null, run?.jobId ?? null, run?.id ?? null],
@@ -358,7 +358,11 @@ export function useScheduleRunDetail(run: { repoId: number | null; serverId?: st
       return (await getRepoScheduleRun(run.repoId, run.jobId, run.id)).run
     },
     enabled: run !== null && (run.repoId !== null || Boolean(run.serverId)),
-    refetchInterval: run !== null ? 5000 : false,
+    refetchInterval: (query) => {
+      if (run === null) return false
+      const status = query.state.data?.status ?? run.status
+      return status !== 'completed' && status !== 'failed' && status !== 'cancelled' ? 5000 : false
+    },
   })
 }
 
@@ -371,7 +375,7 @@ export function useCreateServerSchedule(serverId: string) {
       queryClient.invalidateQueries({ queryKey: ['all-schedules'] })
       showToast.success(t('Schedule created'))
     },
-    onError: (error: unknown) => {
+    onError: (error: Error) => {
       showToast.error(t('Failed to create schedule: {error}', { error: error instanceof Error ? error.message : String(error) }))
     },
   })
@@ -388,7 +392,7 @@ export function useUpdateServerSchedule(serverId: string) {
       queryClient.invalidateQueries({ queryKey: ['all-schedules'] })
       showToast.success(t('Schedule updated'))
     },
-    onError: (error: unknown) => {
+    onError: (error: Error) => {
       showToast.error(t('Failed to update schedule: {error}', { error: error instanceof Error ? error.message : String(error) }))
     },
   })
@@ -403,7 +407,7 @@ export function useDeleteServerSchedule(serverId: string) {
       queryClient.invalidateQueries({ queryKey: ['all-schedules'] })
       showToast.success(t('Schedule deleted'))
     },
-    onError: (error: unknown) => {
+    onError: (error: Error) => {
       showToast.error(t('Failed to delete schedule: {error}', { error: error instanceof Error ? error.message : String(error) }))
     },
   })
@@ -420,7 +424,7 @@ export function useRunServerSchedule(serverId: string) {
       queryClient.invalidateQueries({ queryKey: ['all-schedules'] })
       showToast.success(run.status === 'running' ? t('Schedule started') : t('Schedule run completed'))
     },
-    onError: (error: unknown) => {
+    onError: (error: Error) => {
       showToast.error(t('Failed to run schedule: {error}', { error: error instanceof Error ? error.message : String(error) }))
     },
   })
@@ -438,7 +442,7 @@ export function useCancelServerScheduleRun(serverId: string) {
       queryClient.invalidateQueries({ queryKey: ['all-schedules'] })
       showToast.success(t('Schedule run cancelled'))
     },
-    onError: (error: unknown) => {
+    onError: (error: Error) => {
       showToast.error(t('Failed to cancel schedule run: {error}', { error: error instanceof Error ? error.message : String(error) }))
     },
   })
@@ -454,7 +458,7 @@ export function useClearServerScheduleRuns(serverId: string) {
       queryClient.invalidateQueries({ queryKey: ['all-schedule-runs'] })
       showToast.success(result.cleared > 0 ? tn('Cleared {count} run', 'Cleared {count} runs', result.cleared) : t('No runs to clear'))
     },
-    onError: (error: unknown) => {
+    onError: (error: Error) => {
       showToast.error(t('Failed to clear run history: {error}', { error: error instanceof Error ? error.message : String(error) }))
     },
   })
@@ -470,7 +474,7 @@ export function useDeleteServerScheduleRun(serverId: string) {
       queryClient.invalidateQueries({ queryKey: ['all-schedule-runs'] })
       showToast.success(t('Run deleted'))
     },
-    onError: (error: unknown) => {
+    onError: (error: Error) => {
       showToast.error(t('Failed to delete run: {error}', { error: error instanceof Error ? error.message : String(error) }))
     },
   })
@@ -490,7 +494,7 @@ export function useUpdateScheduleTarget() {
       invalidateScheduleQueries(queryClient)
       showToast.success(t('Schedule updated'))
     },
-    onError: (error: unknown) => {
+    onError: (error: Error) => {
       showToast.error(t('Failed to update schedule: {error}', { error: error instanceof Error ? error.message : String(error) }))
     },
   })
@@ -511,7 +515,7 @@ export function useDeleteScheduleTarget() {
       invalidateScheduleQueries(queryClient)
       showToast.success(t('Schedule deleted'))
     },
-    onError: (error: unknown) => {
+    onError: (error: Error) => {
       showToast.error(t('Failed to delete schedule: {error}', { error: error instanceof Error ? error.message : String(error) }))
     },
   })
@@ -531,7 +535,7 @@ export function useRunScheduleTarget() {
       invalidateScheduleQueries(queryClient)
       showToast.success(run.status === 'running' ? t('Schedule started') : t('Schedule run completed'))
     },
-    onError: (error: unknown) => {
+    onError: (error: Error) => {
       showToast.error(t('Failed to run schedule: {error}', { error: error instanceof Error ? error.message : String(error) }))
     },
   })

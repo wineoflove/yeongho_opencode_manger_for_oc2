@@ -11,10 +11,6 @@ type ProviderView = 'loading' | 'native' | 'proxy' | 'unavailable'
 
 const layoutClassName = '@container w-full max-w-7xl space-y-8'
 
-/**
- * Layout for the current CLIProxy ownership. A background re-check keeps the last confirmed layout;
- * only the first check, before any answer, shows the loading state.
- */
 function providerView({ ownership, status }: ClaudeProxyState): ProviderView {
   if (ownership !== 'checking') return ownership
   if (!status.data) return 'loading'

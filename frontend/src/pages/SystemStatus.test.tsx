@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useSearchParams } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SystemStatus } from './SystemStatus'
 import { fetchSystemStatus } from '@/api/system'
@@ -13,6 +13,11 @@ vi.mock('@/contexts/EventContext', () => ({
   useQuestions: () => ({ pendingCount: 0 }),
 }))
 
+function DrawerStateProbe() {
+  const [params] = useSearchParams()
+  return <output aria-label="Mobile navigation state">{params.get('mobileTab') ?? 'closed'}</output>
+}
+
 describe('SystemStatus', () => {
   beforeEach(() => vi.mocked(fetchSystemStatus).mockReset().mockResolvedValue(systemStatusFixture))
 
@@ -21,6 +26,7 @@ describe('SystemStatus', () => {
       <QueryClientProvider client={new QueryClient()}>
         <MemoryRouter initialEntries={['/system']}>
           <SystemStatus />
+          <DrawerStateProbe />
         </MemoryRouter>
       </QueryClientProvider>,
     )
@@ -31,6 +37,8 @@ describe('SystemStatus', () => {
     expect(screen.getByText('Disk usage').nextElementSibling).toHaveTextContent('68%')
     expect(screen.getByText('Read-only. OCM does not stop or restart processes.')).toBeInTheDocument()
     expect(screen.getByText(/Collected .* · darwin/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Open sessions' }))
+    expect(screen.getByRole('status', { name: 'Mobile navigation state' })).toHaveTextContent('drawer')
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     expect(fetchSystemStatus).toHaveBeenCalledTimes(2)
   })

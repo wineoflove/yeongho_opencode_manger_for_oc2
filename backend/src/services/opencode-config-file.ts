@@ -1,10 +1,8 @@
 import { createHash } from 'crypto'
 import { promises as fs } from 'fs'
-import { readFile, readdir, rename, rm, stat } from 'fs/promises'
 import path from 'path'
 import { isDeepStrictEqual } from 'node:util'
-import { applyEdits, modify, type JSONPath } from 'jsonc-parser'
-import type { ZodIssue } from 'zod'
+import { applyEdits, findNodeAtLocation, modify, parseTree, type Edit, type JSONPath } from 'jsonc-parser'
 import { getConfigPath, getOpenCodeConfigHome, getOpenCodeHealthWatchPath } from '@opencode-manager/shared/config/env'
 import {
   DEFAULT_OPENCODE_CONFIG_SOURCE_NAME,
@@ -13,8 +11,18 @@ import {
   isOpenCodeConfigSourceName,
   selectPreferredOpenCodeConfigSourceName,
 } from '@opencode-manager/shared'
-import { OpenCodeConfigSchema } from '@opencode-manager/shared/schemas'
-import { parseJsonc } from '@opencode-manager/shared/utils'
+import { validateOpenCodeConfig } from '@opencode-manager/shared/opencode/config-validation'
+import {
+  JsonObjectSchema,
+  JsonValueSchema,
+  parseJsonc,
+  parseJsonObject,
+  parseJsonString,
+  type JsonContainer,
+  type JsonObject,
+  type JsonValue,
+} from '@opencode-manager/shared/utils'
+import { z } from 'zod'
 import type {
   OpenCodeConfigFile,
   OpenCodeConfigSourceFile,
@@ -24,6 +32,7 @@ import type {
 import { logger } from '../utils/logger'
 import { withFileLock } from '../utils/atomic-json'
 import { existingFileMode, writeFileAtomic } from '../utils/fs-safe'
+import { getErrorCode } from './error-code'
 import { restoreEnforcementSections, type EnforcementRemovedSections } from './opencode/enforcement-config'
 import { ensureDirectoryExists } from './file-operations'
 
@@ -46,6 +55,8 @@ const OPENCODE_CONFIG_SNAPSHOT_ARTIFACT_PREFIX = 'opencode-config-broken'
 const OPENCODE_CONFIG_LEGACY_BACKUP_SUFFIX = '.ocm-sandbox-backup'
 
 export type OpenCodeConfigUpdateMode = 'replace' | 'merge'
+
+export type OpenCodeConfigContent = JsonContainer
 
 export interface UpdateOpenCodeConfigOptions {
   source?: OpenCodeConfigSourceName
@@ -107,15 +118,25 @@ export class OpenCodeConfigRedactedValueError extends Error {
   }
 }
 
+export class OpenCodeConfigValidationError extends Error {
+  readonly issues: OpenCodeConfigValidationIssue[]
+
+  constructor(issues: OpenCodeConfigValidationIssue[]) {
+    super('OpenCode config is invalid')
+    this.name = 'OpenCodeConfigValidationError'
+    this.issues = issues
+  }
+}
+
 interface OpenCodeConfigParseResult {
-  content: Record<string, unknown>
+  content: JsonObject
   isValid: boolean
   validationIssues?: OpenCodeConfigValidationIssue[]
 }
 
 export interface OpenCodeConfigSnapshot {
   sources: OpenCodeConfigSourceFile[]
-  content: Record<string, unknown>
+  content: JsonObject
   revision: string
   updatedAt: number
   path: string
@@ -139,10 +160,30 @@ interface AppliedOpenCodeConfigSourceFileState {
   previousMode: number | undefined
 }
 
-interface OpenCodeConfigPathOperation {
+export interface OpenCodeConfigPathOperation {
   path: JSONPath
-  value: unknown
+  value: JsonValue | undefined
 }
+
+export interface OpenCodeConfigV1EntityPath {
+  v2Path: string[]
+  v1Path: string[]
+  named: boolean
+  reservedNames?: readonly string[]
+}
+
+interface OpenCodeConfigV1EntityRemoval {
+  path: JSONPath
+  container?: JSONPath
+}
+
+export const V1_ENTITY_PATHS: readonly OpenCodeConfigV1EntityPath[] = [
+  { v2Path: ['agents'], v1Path: ['agent'], named: true },
+  { v2Path: ['commands'], v1Path: ['command'], named: true },
+  { v2Path: ['providers'], v1Path: ['provider'], named: true },
+  { v2Path: ['mcp', 'servers'], v1Path: ['mcp'], named: true, reservedNames: ['servers', 'timeout'] },
+  { v2Path: ['permissions'], v1Path: ['permission'], named: false },
+]
 
 interface OpenCodeConfigSnapshotEnvelopeSource {
   name: OpenCodeConfigRestorableSourceName
@@ -170,47 +211,70 @@ function assertOpenCodeConfigSourceName(value: string): OpenCodeConfigSourceName
   return value
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function hasOwn(object: Record<string, unknown>, key: string): boolean {
+function hasOwn(object: JsonObject, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(object, key)
 }
 
-function hasOpenCodeConfigPath(content: Record<string, unknown>, jsonPath: JSONPath): boolean {
-  let current: unknown = content
-  for (const segment of jsonPath) {
-    if (typeof segment === 'number') {
-      if (!Array.isArray(current) || segment < 0 || segment >= current.length) return false
-      current = current[segment]
-      continue
-    }
-    if (!isPlainObject(current) || !hasOwn(current, segment)) return false
-    current = current[segment]
-  }
-  return true
+interface ReadOpenCodeConfigPathOptions {
+  nullAncestorCountsAsFound?: boolean
 }
 
-function defineOwnConfigValue(target: Record<string, unknown>, key: string, value: unknown): void {
+interface OpenCodeConfigPathRead {
+  found: boolean
+  value: JsonValue | undefined
+}
+
+const numericPathSegmentSchema = z.number()
+
+function readOpenCodeConfigPath(
+  content: JsonObject,
+  jsonPath: JSONPath,
+  options: ReadOpenCodeConfigPathOptions = {},
+): OpenCodeConfigPathRead {
+  let current: JsonValue | undefined = content
+  for (const segment of jsonPath) {
+    if (options.nullAncestorCountsAsFound && current === null) return { found: true, value: null }
+    const index = numericPathSegmentSchema.safeParse(segment)
+    if (index.success) {
+      if (!Array.isArray(current) || index.data < 0 || index.data >= current.length) {
+        return { found: false, value: undefined }
+      }
+      current = current[index.data]
+      continue
+    }
+    const key = String(segment)
+    const container = parseJsonObject(current)
+    if (container === null || !hasOwn(container, key)) return { found: false, value: undefined }
+    current = container[key]
+  }
+  return { found: true, value: current }
+}
+
+function hasOpenCodeConfigPath(content: JsonObject, jsonPath: JSONPath): boolean {
+  return readOpenCodeConfigPath(content, jsonPath).found
+}
+
+function defineOwnConfigValue(target: JsonObject, key: string, value: JsonValue | undefined): void {
   Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
 }
 
-function stripNullOpenCodeConfigValues(value: unknown): unknown {
-  if (!isPlainObject(value)) return value
-  const output: Record<string, unknown> = {}
-  for (const key of Object.keys(value)) {
-    const entry = value[key]
+function stripNullOpenCodeConfigValues(value: JsonValue | undefined): JsonValue | undefined {
+  const source = parseJsonObject(value)
+  if (source === null) return value
+  const output: JsonObject = {}
+  for (const key of Object.keys(source)) {
+    const entry = source[key]
     if (entry === null) continue
     defineOwnConfigValue(output, key, stripNullOpenCodeConfigValues(entry))
   }
   return output
 }
 
-function collectOpenCodeConfigRedactedPaths(value: unknown, basePath: string[] = []): string[] {
+function collectOpenCodeConfigRedactedPaths(value: JsonValue | undefined, basePath: string[] = []): string[] {
   const paths: string[] = []
-  if (typeof value === 'string') {
-    if (value === OPENCODE_CONFIG_REDACTED_VALUE) paths.push(basePath.join('.'))
+  const text = parseJsonString(value)
+  if (text !== null) {
+    if (text === OPENCODE_CONFIG_REDACTED_VALUE) paths.push(basePath.join('.'))
     return paths
   }
   if (Array.isArray(value)) {
@@ -219,15 +283,16 @@ function collectOpenCodeConfigRedactedPaths(value: unknown, basePath: string[] =
     })
     return paths
   }
-  if (isPlainObject(value)) {
-    for (const key of Object.keys(value)) {
-      paths.push(...collectOpenCodeConfigRedactedPaths(value[key], [...basePath, key]))
+  const container = parseJsonObject(value)
+  if (container !== null) {
+    for (const key of Object.keys(container)) {
+      paths.push(...collectOpenCodeConfigRedactedPaths(container[key], [...basePath, key]))
     }
   }
   return paths
 }
 
-function assertNoOpenCodeConfigRedactedValues(value: unknown): void {
+function assertNoOpenCodeConfigRedactedValues(value: JsonValue | undefined): void {
   const paths = collectOpenCodeConfigRedactedPaths(value)
   if (paths.length > 0) {
     throw new OpenCodeConfigRedactedValueError(paths)
@@ -238,25 +303,28 @@ interface MergeOpenCodeConfigValuesOptions {
   deleteNullValues?: boolean
 }
 
-function mergeOpenCodeConfigValues(
-  target: Record<string, unknown>,
-  source: Record<string, unknown>,
+export function mergeOpenCodeConfigValues(
+  target: JsonObject,
+  source: JsonValue | undefined,
   options: MergeOpenCodeConfigValuesOptions = {},
-): Record<string, unknown> {
-  const output: Record<string, unknown> = {}
+): JsonObject {
+  const sourceContainer = parseJsonObject(source) ?? {}
+  const output: JsonObject = {}
   for (const key of Object.keys(target)) {
     defineOwnConfigValue(output, key, target[key])
   }
-  for (const key of Object.keys(source)) {
-    const sourceValue = source[key]
+  for (const key of Object.keys(sourceContainer)) {
+    const sourceValue = sourceContainer[key]
     if (options.deleteNullValues && sourceValue === null) {
       delete output[key]
       continue
     }
     const targetValue = hasOwn(output, key) ? output[key] : undefined
-    let nextValue: unknown
-    if (isPlainObject(targetValue) && isPlainObject(sourceValue)) {
-      nextValue = mergeOpenCodeConfigValues(targetValue, sourceValue, options)
+    const targetContainer = parseJsonObject(targetValue)
+    const sourceValueContainer = parseJsonObject(sourceValue)
+    let nextValue: JsonValue | undefined
+    if (targetContainer !== null && sourceValueContainer !== null) {
+      nextValue = mergeOpenCodeConfigValues(targetContainer, sourceValueContainer, options)
     } else if (options.deleteNullValues) {
       nextValue = stripNullOpenCodeConfigValues(sourceValue)
     } else {
@@ -271,17 +339,15 @@ export function withOpenCodeConfigLock<T>(fn: () => Promise<T>): Promise<T> {
   return withFileLock(getOpenCodeConfigDirectory(), fn)
 }
 
-export function toOpenCodeConfigValidationIssues(issues: ZodIssue[]): OpenCodeConfigValidationIssue[] {
-  return issues.map((issue) => ({
-    path: issue.path.length > 0 ? issue.path.join('.') : 'root',
-    message: issue.message,
-  }))
+function assertValidOpenCodeConfig(value: JsonValue | undefined): void {
+  const result = validateOpenCodeConfig(value)
+  if (!result.success) throw new OpenCodeConfigValidationError(result.issues)
 }
 
 export function parseOpenCodeConfigContent(rawContent: string): OpenCodeConfigParseResult {
-  let parsed: unknown
+  let parsed: JsonValue | undefined
   try {
-    parsed = parseJsonc(rawContent)
+    parsed = JsonValueSchema.optional().parse(parseJsonc(rawContent))
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Invalid JSONC'
     logger.error(`Failed to parse OpenCode config: ${message}`)
@@ -292,9 +358,9 @@ export function parseOpenCodeConfigContent(rawContent: string): OpenCodeConfigPa
     }
   }
 
-  const content = isPlainObject(parsed) ? parsed : {}
+  const content = parseJsonObject(parsed) ?? {}
 
-  const validated = OpenCodeConfigSchema.safeParse(parsed)
+  const validated = validateOpenCodeConfig(parsed)
   if (validated.success) {
     return {
       content,
@@ -302,7 +368,7 @@ export function parseOpenCodeConfigContent(rawContent: string): OpenCodeConfigPa
     }
   }
 
-  const validationIssues = toOpenCodeConfigValidationIssues(validated.error.issues)
+  const validationIssues = validated.issues
   logger.error(`Failed to validate OpenCode config: ${validationIssues.map((issue) => `${issue.path}: ${issue.message}`).join('; ')}`)
 
   return {
@@ -317,15 +383,15 @@ async function readOpenCodeConfigSourceFile(name: OpenCodeConfigSourceName): Pro
 
   let updatedAt: number
   try {
-    const stats = await stat(sourcePath)
+    const stats = await fs.stat(sourcePath)
     if (!stats.isFile()) return null
     updatedAt = stats.mtimeMs
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    if (getErrorCode(error) === 'ENOENT') return null
     throw error
   }
 
-  const rawContent = await readFile(sourcePath, 'utf8')
+  const rawContent = await fs.readFile(sourcePath, 'utf8')
 
   return {
     name,
@@ -334,6 +400,10 @@ async function readOpenCodeConfigSourceFile(name: OpenCodeConfigSourceName): Pro
     ...parseOpenCodeConfigContent(rawContent),
     updatedAt,
   }
+}
+
+function openCodeConfigSourceContent(source: OpenCodeConfigSourceFile): JsonObject {
+  return parseJsonObject(source.content) ?? {}
 }
 
 function selectWritableSource(sources: OpenCodeConfigSourceFile[]): OpenCodeConfigSourceFile | null {
@@ -359,8 +429,8 @@ function computeOpenCodeConfigRevision(sources: OpenCodeConfigSourceFile[]): str
 export async function readOpenCodeConfigSnapshot(): Promise<OpenCodeConfigSnapshot> {
   const discovered = await Promise.all(OPENCODE_CONFIG_SOURCE_ORDER.map(readOpenCodeConfigSourceFile))
   const sources = discovered.filter((source): source is OpenCodeConfigSourceFile => source !== null)
-  const content = sources.reduce<Record<string, unknown>>(
-    (merged, source) => mergeOpenCodeConfigValues(merged, source.content),
+  const content = sources.reduce<JsonObject>(
+    (merged, source) => mergeOpenCodeConfigValues(merged, openCodeConfigSourceContent(source)),
     {},
   )
   const selected = selectWritableSource(sources)
@@ -399,10 +469,10 @@ export async function readOpenCodeConfigFile(
 
 export async function writeOpenCodeConfigFile(
   rawContent: string,
-  source?: OpenCodeConfigSourceName,
+  source?: string,
   snapshot?: OpenCodeConfigSnapshot,
 ): Promise<OpenCodeConfigFile> {
-  OpenCodeConfigSchema.parse(parseJsonc(rawContent))
+  assertValidOpenCodeConfig(JsonValueSchema.optional().parse(parseJsonc(rawContent)))
 
   const resolved = snapshot ?? await readOpenCodeConfigSnapshot()
   const targetName = source !== undefined
@@ -416,8 +486,8 @@ export async function writeOpenCodeConfigFile(
 }
 
 function collectOpenCodeConfigPathOperations(
-  next: Record<string, unknown>,
-  current: Record<string, unknown>,
+  next: JsonObject,
+  current: JsonObject,
   mode: OpenCodeConfigUpdateMode,
   basePath: JSONPath = [],
 ): OpenCodeConfigPathOperation[] {
@@ -432,8 +502,10 @@ function collectOpenCodeConfigPathOperations(
       if (hasCurrent) operations.push({ path: nextPath, value: undefined })
       continue
     }
-    if (isPlainObject(nextValue) && isPlainObject(currentValue)) {
-      operations.push(...collectOpenCodeConfigPathOperations(nextValue, currentValue, mode, nextPath))
+    const nextContainer = parseJsonObject(nextValue)
+    const currentContainer = parseJsonObject(currentValue)
+    if (nextContainer !== null && currentContainer !== null) {
+      operations.push(...collectOpenCodeConfigPathOperations(nextContainer, currentContainer, mode, nextPath))
       continue
     }
     const appliedValue = mode === 'merge' ? stripNullOpenCodeConfigValues(nextValue) : nextValue
@@ -452,7 +524,136 @@ function collectOpenCodeConfigPathOperations(
   return operations
 }
 
-function applyOpenCodeConfigPathOperations(
+function collectOpenCodeConfigV1EntityRemovals(
+  patch: JsonObject,
+): OpenCodeConfigV1EntityRemoval[] {
+  const removals: OpenCodeConfigV1EntityRemoval[] = []
+  for (const mapping of V1_ENTITY_PATHS) {
+    const patched = readOpenCodeConfigPath(patch, mapping.v2Path, { nullAncestorCountsAsFound: true })
+    if (!patched.found) continue
+    if (!mapping.named || patched.value === null) {
+      if (!mapping.reservedNames) removals.push({ path: mapping.v1Path })
+      continue
+    }
+    const patchedContainer = parseJsonObject(patched.value)
+    if (patchedContainer === null) continue
+    for (const name of Object.keys(patchedContainer)) {
+      if (mapping.reservedNames?.includes(name)) continue
+      removals.push({ path: [...mapping.v1Path, name], container: mapping.v1Path })
+    }
+  }
+  return removals
+}
+
+function findOpenCodeConfigSeparatorComma(rawContent: string, start: number, end: number): number {
+  let index = start
+  while (index < end) {
+    if (rawContent.startsWith('//', index)) {
+      const newline = rawContent.indexOf('\n', index)
+      if (newline < 0 || newline >= end) return -1
+      index = newline + 1
+      continue
+    }
+    if (rawContent.startsWith('/*', index)) {
+      const close = rawContent.indexOf('*/', index + 2)
+      if (close < 0 || close >= end) return -1
+      index = close + 2
+      continue
+    }
+    if (rawContent[index] === ',') return index
+    index += 1
+  }
+  return -1
+}
+
+function findOpenCodeConfigLineEnd(rawContent: string, offset: number): number | null {
+  let index = offset
+  while (index < rawContent.length && (rawContent[index] === ' ' || rawContent[index] === '\t')) {
+    index += 1
+  }
+  if (rawContent.startsWith('\r\n', index)) return index + 2
+  if (rawContent[index] === '\n') return index + 1
+  return null
+}
+
+function buildOpenCodeConfigCommentPreservingRemovalEdits(
+  rawContent: string,
+  jsonPath: JSONPath,
+): Edit[] | null {
+  const root = parseTree(rawContent)
+  const node = root ? findNodeAtLocation(root, jsonPath) : undefined
+  const property = node?.parent
+  const container = property?.parent
+  if (!property || !container?.children) return null
+
+  const index = container.children.indexOf(property)
+  const previous = index > 0 ? container.children[index - 1] : undefined
+  const next = container.children[index + 1]
+  const propertyEnd = property.offset + property.length
+  const lineStart = rawContent.lastIndexOf('\n', property.offset - 1) + 1
+  const aloneOnLine = rawContent.slice(lineStart, property.offset).trim() === ''
+  const removeStart = aloneOnLine ? lineStart : property.offset
+
+  if (next) {
+    const separatorOffset = findOpenCodeConfigSeparatorComma(rawContent, propertyEnd, next.offset)
+    if (separatorOffset < 0) return null
+    if (rawContent.slice(propertyEnd, separatorOffset).includes('/')) {
+      return [
+        { offset: removeStart, length: propertyEnd - removeStart, content: '' },
+        { offset: separatorOffset, length: 1, content: '' },
+      ]
+    }
+    const lineEnd = aloneOnLine ? findOpenCodeConfigLineEnd(rawContent, separatorOffset + 1) : null
+    const removeEnd = lineEnd ?? separatorOffset + 1
+    return [{ offset: removeStart, length: removeEnd - removeStart, content: '' }]
+  }
+
+  const edits: Edit[] = []
+  if (previous) {
+    const separatorOffset = findOpenCodeConfigSeparatorComma(
+      rawContent,
+      previous.offset + previous.length,
+      property.offset,
+    )
+    if (separatorOffset < 0) return null
+    edits.push({ offset: separatorOffset, length: 1, content: '' })
+  }
+  const lineEnd = aloneOnLine ? findOpenCodeConfigLineEnd(rawContent, propertyEnd) : null
+  const removeEnd = lineEnd ?? propertyEnd
+  edits.push({ offset: removeStart, length: removeEnd - removeStart, content: '' })
+  return edits
+}
+
+export function removeOpenCodeConfigProperty(rawContent: string, jsonPath: JSONPath): string {
+  const edits = buildOpenCodeConfigCommentPreservingRemovalEdits(rawContent, jsonPath)
+  if (!edits) return rawContent
+  return applyEdits(rawContent, edits)
+}
+
+function collectEmptyOpenCodeConfigContainers(
+  rawContent: string,
+  removals: OpenCodeConfigV1EntityRemoval[],
+): JSONPath[] {
+  const parsed = parseJsonObject(JsonValueSchema.optional().parse(parseJsonc(rawContent)))
+  if (parsed === null) return []
+
+  const containers: JSONPath[] = []
+  const visited = new Set<string>()
+  for (const removal of removals) {
+    if (!removal.container) continue
+    const key = removal.container.join('\0')
+    if (visited.has(key)) continue
+    visited.add(key)
+    const container = readOpenCodeConfigPath(parsed, removal.container)
+    const containerValue = parseJsonObject(container.value)
+    if (containerValue !== null && Object.keys(containerValue).length === 0) {
+      containers.push(removal.container)
+    }
+  }
+  return containers
+}
+
+export function applyOpenCodeConfigEdits(
   rawContent: string,
   operations: OpenCodeConfigPathOperation[],
 ): string {
@@ -472,7 +673,7 @@ function assertNoShadowedOpenCodeConfigRemovals(
   sources: OpenCodeConfigSourceFile[],
   targetName: OpenCodeConfigSourceName,
 ): void {
-  const targetContent = targetSource?.content ?? {}
+  const targetContent = targetSource === undefined ? {} : openCodeConfigSourceContent(targetSource)
   const shadowedPaths: string[] = []
   const shadowedSources = new Set<OpenCodeConfigSourceName>()
 
@@ -480,7 +681,7 @@ function assertNoShadowedOpenCodeConfigRemovals(
     if (operation.value !== undefined) continue
     if (hasOpenCodeConfigPath(targetContent, operation.path)) continue
     const definingSources = sources.filter(
-      (source) => source.name !== targetName && hasOpenCodeConfigPath(source.content, operation.path),
+      (source) => source.name !== targetName && hasOpenCodeConfigPath(openCodeConfigSourceContent(source), operation.path),
     )
     if (definingSources.length === 0) continue
     shadowedPaths.push(operation.path.join('.'))
@@ -493,7 +694,7 @@ function assertNoShadowedOpenCodeConfigRemovals(
 }
 
 export async function updateOpenCodeConfigFile(
-  content: Record<string, unknown> | string,
+  content: OpenCodeConfigContent | string,
   options: UpdateOpenCodeConfigOptions = {},
 ): Promise<OpenCodeConfigFile> {
   const snapshot = options.snapshot ?? await readOpenCodeConfigSnapshot()
@@ -508,15 +709,18 @@ export async function updateOpenCodeConfigFile(
   const targetSource = snapshot.sources.find((source) => source.name === targetName)
   const targetPath = getOpenCodeConfigSourcePath(targetName)
 
-  if (typeof content === 'string') {
-    if (targetSource?.rawContent === content) {
+  const rawContent = z.string().safeParse(content)
+  if (rawContent.success) {
+    if (targetSource?.rawContent === rawContent.data) {
       return toOpenCodeConfigFile(snapshot)
     }
-    assertNoOpenCodeConfigRedactedValues(parseJsonc(content))
-    return writeOpenCodeConfigFile(content, targetName, snapshot)
+    assertNoOpenCodeConfigRedactedValues(JsonValueSchema.optional().parse(parseJsonc(rawContent.data)))
+    return writeOpenCodeConfigFile(rawContent.data, targetName, snapshot)
   }
 
-  assertNoOpenCodeConfigRedactedValues(content)
+  const body = JsonObjectSchema.parse(content)
+
+  assertNoOpenCodeConfigRedactedValues(body)
 
   const invalidSources = snapshot.sources.filter((source) => !source.isValid).map((source) => source.name)
   if (invalidSources.length > 0) {
@@ -524,18 +728,31 @@ export async function updateOpenCodeConfigFile(
   }
 
   const mode = options.mode ?? 'replace'
-  const operations = collectOpenCodeConfigPathOperations(content, snapshot.content, mode)
+  const operations = collectOpenCodeConfigPathOperations(body, snapshot.content, mode)
+  const v1EntityRemovals = mode === 'merge' ? collectOpenCodeConfigV1EntityRemovals(body) : []
 
-  OpenCodeConfigSchema.parse(
-    mode === 'merge' ? mergeOpenCodeConfigValues(snapshot.content, content, { deleteNullValues: true }) : content,
+  assertValidOpenCodeConfig(
+    mode === 'merge' ? mergeOpenCodeConfigValues(snapshot.content, body, { deleteNullValues: true }) : body,
   )
 
   const originalText = targetSource?.rawContent ?? '{}\n'
-  assertNoShadowedOpenCodeConfigRemovals(operations, targetSource, snapshot.sources, targetName)
-  const updatedText = applyOpenCodeConfigPathOperations(originalText, operations)
+  assertNoShadowedOpenCodeConfigRemovals(
+    [...operations, ...v1EntityRemovals.map((removal) => ({ path: removal.path, value: undefined }))],
+    targetSource,
+    snapshot.sources,
+    targetName,
+  )
+
+  let updatedText = applyOpenCodeConfigEdits(originalText, operations)
+  for (const removal of v1EntityRemovals) {
+    updatedText = removeOpenCodeConfigProperty(updatedText, removal.path)
+  }
+  for (const container of collectEmptyOpenCodeConfigContainers(updatedText, v1EntityRemovals)) {
+    updatedText = removeOpenCodeConfigProperty(updatedText, container)
+  }
 
   if (updatedText !== originalText) {
-    OpenCodeConfigSchema.parse(parseJsonc(updatedText))
+    assertValidOpenCodeConfig(JsonValueSchema.optional().parse(parseJsonc(updatedText)))
     await writeFileAtomic(targetPath, updatedText, { mode: await existingFileMode(targetPath) })
   }
 
@@ -565,10 +782,6 @@ export function buildOpenCodeConfigSeedSnapshot(): string {
   ])
 }
 
-function isSnapshotEnvelopeCandidate(parsed: Record<string, unknown>): boolean {
-  return hasOwn(parsed, 'marker') || (hasOwn(parsed, 'sources') && hasOwn(parsed, 'version'))
-}
-
 function isRestorableOpenCodeConfigSourceName(value: string): value is OpenCodeConfigRestorableSourceName {
   return isOpenCodeConfigSourceName(value) || value === LEGACY_OPENCODE_CONFIG_SOURCE_NAME
 }
@@ -578,42 +791,47 @@ export function toOpenCodeConfigRestorableSourceName(value: string): OpenCodeCon
 }
 
 function parseOpenCodeConfigSnapshot(snapshot: string): Map<OpenCodeConfigRestorableSourceName, string> {
-  let parsed: unknown
+  let parsed: JsonValue | undefined
   try {
-    parsed = parseJsonc(snapshot)
+    parsed = JsonValueSchema.optional().parse(parseJsonc(snapshot))
   } catch {
     throw new OpenCodeConfigSnapshotError('Invalid OpenCode config snapshot content')
   }
 
-  if (isPlainObject(parsed) && isSnapshotEnvelopeCandidate(parsed)) {
-    if (hasOwn(parsed, 'marker') && parsed.marker !== OPENCODE_CONFIG_SNAPSHOT_MARKER) {
+  const envelope = parseJsonObject(parsed)
+  if (envelope !== null && (hasOwn(envelope, 'marker') || (hasOwn(envelope, 'sources') && hasOwn(envelope, 'version')))) {
+    if (hasOwn(envelope, 'marker') && envelope.marker !== OPENCODE_CONFIG_SNAPSHOT_MARKER) {
       throw new OpenCodeConfigSnapshotError('Invalid OpenCode config snapshot marker')
     }
-    if (parsed.version !== OPENCODE_CONFIG_SNAPSHOT_VERSION) {
-      throw new OpenCodeConfigSnapshotError(`Unsupported OpenCode config snapshot version: ${String(parsed.version)}`)
+    if (envelope.version !== OPENCODE_CONFIG_SNAPSHOT_VERSION) {
+      throw new OpenCodeConfigSnapshotError(`Unsupported OpenCode config snapshot version: ${String(envelope.version)}`)
     }
-    if (!Array.isArray(parsed.sources)) {
+    const rawSources = envelope.sources
+    if (!Array.isArray(rawSources)) {
       throw new OpenCodeConfigSnapshotError('Invalid OpenCode config snapshot sources')
     }
 
     const sources = new Map<OpenCodeConfigRestorableSourceName, string>()
-    for (const entry of parsed.sources) {
-      if (!isPlainObject(entry)) {
+    for (const value of rawSources) {
+      const entry = parseJsonObject(value)
+      if (entry === null) {
         throw new OpenCodeConfigSnapshotError('Invalid OpenCode config snapshot source')
       }
-      if (typeof entry.name !== 'string' || !isRestorableOpenCodeConfigSourceName(entry.name)) {
+      const name = parseJsonString(entry.name)
+      if (name === null || !isRestorableOpenCodeConfigSourceName(name)) {
         throw new OpenCodeConfigSnapshotError(`Invalid OpenCode config snapshot source name: ${String(entry.name)}`)
       }
-      if (typeof entry.rawContent !== 'string') {
+      const entryRawContent = parseJsonString(entry.rawContent)
+      if (entryRawContent === null) {
         throw new OpenCodeConfigSnapshotError('Invalid OpenCode config snapshot source content')
       }
-      if (sources.has(entry.name)) {
-        throw new OpenCodeConfigSnapshotError(`Duplicate OpenCode config snapshot source: ${entry.name}`)
+      if (sources.has(name)) {
+        throw new OpenCodeConfigSnapshotError(`Duplicate OpenCode config snapshot source: ${name}`)
       }
-      if (!parseOpenCodeConfigContent(entry.rawContent).isValid) {
-        throw new OpenCodeConfigSnapshotError(`Invalid OpenCode config snapshot content: ${entry.name}`)
+      if (!parseOpenCodeConfigContent(entryRawContent).isValid) {
+        throw new OpenCodeConfigSnapshotError(`Invalid OpenCode config snapshot content: ${name}`)
       }
-      sources.set(entry.name, entry.rawContent)
+      sources.set(name, entryRawContent)
     }
     return sources
   }
@@ -633,7 +851,7 @@ async function rollbackOpenCodeConfigSourceFileStates(
     const sourcePath = getOpenCodeConfigSourcePath(entry.name)
     try {
       if (entry.previousRawContent === null) {
-        await rm(sourcePath, { force: true })
+        await fs.rm(sourcePath, { force: true })
       } else {
         await writeFileAtomic(sourcePath, entry.previousRawContent, { mode: entry.previousMode })
       }
@@ -663,7 +881,7 @@ async function applyOpenCodeConfigSourceFileStates(
   try {
     for (const state of prepared) {
       if (state.rawContent === null) {
-        await rm(state.path, { force: true })
+        await fs.rm(state.path, { force: true })
       } else {
         await writeFileAtomic(state.path, state.rawContent, { mode: state.previousMode })
       }
@@ -722,17 +940,17 @@ export async function foldLegacyConfigJsonSource(): Promise<boolean> {
 
   let rawContent: string
   try {
-    rawContent = await readFile(legacyPath, 'utf8')
+    rawContent = await fs.readFile(legacyPath, 'utf8')
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+    if (getErrorCode(error) !== 'ENOENT') {
       logger.warn(`Failed to read legacy OpenCode config ${legacyPath}:`, error)
     }
     return false
   }
 
   try {
-    const legacyContent = parseJsonc(rawContent)
-    if (!isPlainObject(legacyContent)) {
+    const legacyContent = parseJsonObject(JsonValueSchema.optional().parse(parseJsonc(rawContent)))
+    if (legacyContent === null) {
       logger.warn(`Leaving legacy OpenCode config ${legacyPath} in place: its root is not an object`)
       return false
     }
@@ -746,19 +964,20 @@ export async function foldLegacyConfigJsonSource(): Promise<boolean> {
     const archivePath = await archiveLegacyConfigJsonSource(rawContent)
     if (!lowestPrecedenceSource) {
       const promotedPath = getOpenCodeConfigSourcePath('opencode.json')
-      await rename(legacyPath, promotedPath)
+      await fs.rename(legacyPath, promotedPath)
       logger.info(`Folded legacy OpenCode config ${legacyPath} into ${promotedPath} and archived it to ${archivePath}`)
       return true
     }
 
-    const operations = collectOpenCodeConfigPathOperations(legacyContent, lowestPrecedenceSource.content, 'replace')
-      .filter((operation) => operation.value !== undefined && !hasOpenCodeConfigPath(lowestPrecedenceSource.content, operation.path))
+    const lowestPrecedenceContent = openCodeConfigSourceContent(lowestPrecedenceSource)
+    const operations = collectOpenCodeConfigPathOperations(legacyContent, lowestPrecedenceContent, 'replace')
+      .filter((operation) => operation.value !== undefined && !hasOpenCodeConfigPath(lowestPrecedenceContent, operation.path))
     if (operations.length > 0) {
-      const updatedText = applyOpenCodeConfigPathOperations(lowestPrecedenceSource.rawContent, operations)
-      OpenCodeConfigSchema.parse(parseJsonc(updatedText))
+      const updatedText = applyOpenCodeConfigEdits(lowestPrecedenceSource.rawContent, operations)
+      assertValidOpenCodeConfig(JsonValueSchema.optional().parse(parseJsonc(updatedText)))
       await writeFileAtomic(lowestPrecedenceSource.path, updatedText, { mode: await existingFileMode(lowestPrecedenceSource.path) })
     }
-    await rm(legacyPath, { force: true })
+    await fs.rm(legacyPath, { force: true })
     logger.info(`Folded legacy OpenCode config ${legacyPath} into ${lowestPrecedenceSource.path} and archived it to ${archivePath}`)
     return true
   } catch (error) {
@@ -774,7 +993,7 @@ export async function restoreLegacyOpenCodeConfigBackup(configPath: string): Pro
     try {
       backupContent = await fs.readFile(backupPath, 'utf8')
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      if (getErrorCode(error) === 'ENOENT') return
       throw new Error(`cannot read legacy backup ${backupPath}: ${error instanceof Error ? error.message : String(error)}`)
     }
 
@@ -785,31 +1004,34 @@ export async function restoreLegacyOpenCodeConfigBackup(configPath: string): Pro
       throw new Error(`cannot read config ${configPath} while restoring legacy backup: ${error instanceof Error ? error.message : String(error)}`)
     }
 
-    let backupRecord: unknown
+    let backupRecord: JsonValue | undefined
     try {
-      backupRecord = parseJsonc(backupContent)
+      backupRecord = JsonValueSchema.optional().parse(parseJsonc(backupContent))
     } catch (error) {
       throw new Error(`cannot parse legacy backup ${backupPath}: ${error instanceof Error ? error.message : String(error)}`)
     }
-    if (!isPlainObject(backupRecord)) {
+    const backup = parseJsonObject(backupRecord)
+    if (backup === null) {
       throw new Error(`legacy backup ${backupPath} is malformed`)
     }
 
-    const removed: EnforcementRemovedSections = isPlainObject(backupRecord.removedSections)
-      ? backupRecord.removedSections
+    const backupRemovedSections = parseJsonObject(backup.removedSections)
+    const removed: EnforcementRemovedSections = backupRemovedSections !== null
+      ? backupRemovedSections
       : {
-        plugin: Array.isArray(backupRecord.originalPlugins)
-          ? backupRecord.originalPlugins
-          : Array.isArray(backupRecord.plugin) ? backupRecord.plugin : [],
+        plugin: Array.isArray(backup.originalPlugins)
+          ? backup.originalPlugins
+          : Array.isArray(backup.plugin) ? backup.plugin : [],
       }
 
-    let currentConfig: unknown
+    let parsedCurrentConfig: JsonValue | undefined
     try {
-      currentConfig = parseJsonc(currentContent)
+      parsedCurrentConfig = JsonValueSchema.optional().parse(parseJsonc(currentContent))
     } catch (error) {
       throw new Error(`cannot parse config ${configPath} while restoring legacy backup: ${error instanceof Error ? error.message : String(error)}`)
     }
-    if (!isPlainObject(currentConfig)) {
+    const currentConfig = parseJsonObject(parsedCurrentConfig)
+    if (currentConfig === null) {
       throw new Error(`config ${configPath} is not an object while restoring legacy backup`)
     }
 
@@ -825,13 +1047,13 @@ export async function restoreLegacyOpenCodeConfigBackup(configPath: string): Pro
 
 export async function pruneHealthWatchDirectory(dirPath: string): Promise<void> {
   try {
-    const entries = await readdir(dirPath, { withFileTypes: true })
+    const entries = await fs.readdir(dirPath, { withFileTypes: true })
     const files = await Promise.all(
       entries
         .filter((entry) => entry.isFile())
         .map(async (entry) => {
           const filePath = path.join(dirPath, entry.name)
-          const fileStats = await stat(filePath)
+          const fileStats = await fs.stat(filePath)
           return { filePath, mtimeMs: fileStats.mtimeMs }
         }),
     )
@@ -840,7 +1062,7 @@ export async function pruneHealthWatchDirectory(dirPath: string): Promise<void> 
 
     files.sort((left, right) => right.mtimeMs - left.mtimeMs)
     await Promise.all(
-      files.slice(HEALTH_WATCH_MAX_ENTRIES).map((file) => rm(file.filePath, { force: true })),
+      files.slice(HEALTH_WATCH_MAX_ENTRIES).map((file) => fs.rm(file.filePath, { force: true })),
     )
   } catch (error) {
     logger.warn('Failed to prune OpenCode health-watch directory:', error)

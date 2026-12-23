@@ -105,7 +105,7 @@ export const coreEnforced: readonly string[] = [
   'src/hooks/useMcpServers.ts',
   'src/hooks/useMediaQuery.ts',
   'src/hooks/useMobile.ts',
-  'src/hooks/useMobileTabBar.ts',
+  'src/hooks/useMobileDrawer.ts',
   'src/hooks/useModelSections.ts',
   'src/hooks/useModelSelection.ts',
   'src/hooks/useNotifications.ts',

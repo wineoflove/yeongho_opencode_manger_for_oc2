@@ -9,8 +9,7 @@ const OutcomeRequestSchema = ScheduleOutcomeReportInputSchema.extend({
   agent: z.string().nullable().optional(),
 })
 
-/** Accepts the outcome a scheduled session reports through the `ocm` tool. */
-export function createInternalScheduleRunRoutes(scheduleService: ScheduleService) {
+export function createInternalScheduleRunRoutes(scheduleService: Pick<ScheduleService, 'reportOutcome'>) {
   const app = new Hono()
   app.post('/outcome', async (c) => {
     let body: unknown

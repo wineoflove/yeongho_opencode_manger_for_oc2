@@ -75,7 +75,7 @@ const DialogContent = React.forwardRef<
       event.preventDefault()
     }
   }
-  const [isMobile, setIsMobile] = React.useState(() => typeof window !== 'undefined' ? window.innerWidth < 768 : false)
+  const [isMobile, setIsMobile] = React.useState(() => 'window' in globalThis ? window.innerWidth < 768 : false)
   const shouldEnableMobileSwipe = mobileSwipeToClose !== false && isMobile && isDialogOpen
   const shouldAnimateSwipe = shouldEnableMobileSwipe && isMobileFullscreenMode
   const { keyboardHeight } = useVisualViewport({ enabled: keyboardAware === true && isDialogOpen })
@@ -84,10 +84,11 @@ const DialogContent = React.forwardRef<
   
   const combinedRef = React.useCallback((node: HTMLDivElement | null) => {
     setSwipeContainer(node)
-    if (typeof ref === 'function') {
-      ref(node)
-    } else if (ref) {
+    if (ref === null) return
+    if ('current' in ref) {
       ref.current = node
+    } else {
+      ref(node)
     }
   }, [ref])
   
@@ -109,7 +110,7 @@ const DialogContent = React.forwardRef<
   }, [shouldEnableMobileSwipe, swipeBind, swipeContainer])
   
   const baseStyle = isMobileFullscreenMode
-    ? { paddingTop: 'env(safe-area-inset-top, 0px)' }
+    ? { paddingTop: 'var(--safe-area-top)' }
     : undefined
 
   const mergedStyle = {
@@ -153,7 +154,7 @@ const DialogContent = React.forwardRef<
           <DialogPrimitive.Close 
             className="absolute right-4 rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground after:absolute after:-inset-2 after:content-[''] pointer-coarse:after:-inset-3.5"
             style={mobileFullscreen ? {
-              top: 'calc(env(safe-area-inset-top, 0px) + 1rem)',
+              top: 'calc(var(--safe-area-top) + 1rem)',
             } : { top: '1rem' }}
           >
             <X className="h-4 w-4" />

@@ -295,6 +295,7 @@ export default {
             name: 'Usage recovery',
             prompt: 'Report usage',
             enabled: false,
+            showInInbox: true,
             scheduleMode: 'interval',
             intervalMinutes: 60,
             model: 'mock/usage-model',

@@ -116,7 +116,6 @@ export function BranchesTab({ repoId, currentBranch }: BranchesTabProps) {
       setIsCreating(false)
       refetch()
     } catch {
-      // Error handled by mutation
     }
   }
 
@@ -144,7 +143,6 @@ export function BranchesTab({ repoId, currentBranch }: BranchesTabProps) {
       })
       cancelRename()
     } catch {
-      // Error handled by mutation
     }
   }
 
@@ -171,7 +169,6 @@ export function BranchesTab({ repoId, currentBranch }: BranchesTabProps) {
       })
       closeDelete()
     } catch {
-      // Error handled by mutation
     }
   }
 
@@ -358,7 +355,7 @@ export function BranchesTab({ repoId, currentBranch }: BranchesTabProps) {
                     )}
                     <span className="flex-1 text-sm truncate">{branch.name}</span>
                     {(isCheckedOutElsewhere || (isCurrent && isRepoWorktree)) && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/20 text-primary">
+                      <span className="text-2xs px-1.5 py-0.5 rounded bg-primary/20 text-primary">
                         {t('worktree')}
                       </span>
                     )}
@@ -366,7 +363,7 @@ export function BranchesTab({ repoId, currentBranch }: BranchesTabProps) {
                       !branch.upstream &&
                       !branch.isWorktree &&
                       !(isCurrent && isRepoWorktree) && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                        <span className="text-2xs px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
                           {t('local')}
                         </span>
                       )}

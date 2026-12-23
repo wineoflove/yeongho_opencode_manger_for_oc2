@@ -1,384 +1,272 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { Server } from 'node:http'
 import { join } from 'node:path'
-import { createServer, IncomingMessage, ServerResponse, type Server } from 'node:http'
-import { Socket } from 'node:net'
-import type { serve } from '@hono/node-server'
+import { Hono } from 'hono'
+import { z } from 'zod'
+import type { AssistantModeStatus } from '@opencode-manager/shared/types'
+import { OPENCODE_MIN_VERSION, OPENCODE_PINNED_VERSION, type OpenCodeLifecycleState, type OpenCodeLifecycleStatus } from '@opencode-manager/shared/opencode'
+import type {
+  BackendApp,
+  BackendAppDependencies,
+  BackendOpenCodeSupervisor,
+  BackendScheduleRunner,
+} from '../src/backend-app'
+import type { TempWorkspace } from './helpers/test-env'
+import { applyTestEnv, createTempWorkspace } from './helpers/test-env'
+import type { HttpServerHandle } from '../src/utils/http-server'
 
-const serveServers = vi.hoisted(() => new Array<Server>())
-let failedListenIndex: number | undefined
+const serveServers: Server[] = []
 
-const serveMock = vi.fn<typeof serve>((options, callback) => {
-  const server = createServer()
-  const index = serveServers.length
-  serveServers.push(server)
-  setImmediate(() => {
-    if (index === failedListenIndex) {
-      server.emit('error', Object.assign(new Error('bind failed'), { code: 'EADDRINUSE' }))
-      return
-    }
-    server.emit('listening')
-    callback?.({
-      port: options.port ?? 3000,
-      address: options.hostname ?? '127.0.0.1',
-      family: 'IPv4',
-    })
-  })
-  return server
+const RootResponseSchema = z.object({
+  name: z.string(),
+  version: z.string(),
+  status: z.string(),
+  endpoints: z.record(z.string(), z.string()),
 })
 
-vi.mock('@hono/node-server', () => ({
-  serve: serveMock,
-}))
+const HealthResponseSchema = z.object({
+  status: z.string(),
+  database: z.string(),
+  opencode: z.string(),
+  opencodeMinVersion: z.string(),
+})
 
-const previewAvailabilityInstances = vi.hoisted(() => [] as Array<{ isEnabled: () => boolean }>)
+const ASSISTANT_FILE = { path: '', exists: true, created: false }
 
-vi.mock('../src/routes/preview', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/routes/preview')>()
+const ASSISTANT_STATUS: AssistantModeStatus = {
+  repoId: 1,
+  directory: 'repos/assistant',
+  relativePath: 'repos/assistant',
+  files: { agentsMd: ASSISTANT_FILE, opencodeJson: ASSISTANT_FILE },
+}
+
+function lifecycleStatus(state: OpenCodeLifecycleState, healthy: boolean): OpenCodeLifecycleStatus {
   return {
-    ...actual,
-    createPreviewAvailability: (initialEnabled: boolean) => {
-      const availability = actual.createPreviewAvailability(initialEnabled)
-      previewAvailabilityInstances.push(availability)
-      return availability
-    },
+    state,
+    healthy,
+    port: 5551,
+    version: OPENCODE_PINNED_VERSION,
+    minVersion: OPENCODE_MIN_VERSION,
+    versionSupported: true,
+    lastError: null,
+    activeRecoveryAction: null,
+    attemptedRecoveryActions: [],
+    nextRecoveryAction: null,
+    failureCount: 0,
+    watching: false,
+    updatedAt: new Date(0).toISOString(),
   }
-})
+}
 
-const supervisorMock = vi.hoisted(() => ({
-  start: vi.fn().mockResolvedValue({ healthy: true, port: 5551, state: 'running' }),
-  stop: vi.fn().mockResolvedValue(undefined),
-  restart: vi.fn().mockResolvedValue({ healthy: true }),
-  getLastStartupError: vi.fn().mockReturnValue(null),
-}))
-
-vi.mock('../src/services/opencode-supervisor', () => ({
-  OpenCodeSupervisor: vi.fn().mockImplementation(() => supervisorMock),
-}))
-
-const scheduleRunnerMock = vi.hoisted(() => ({
-  start: vi.fn(),
-  stop: vi.fn(),
-}))
-
-vi.mock('../src/services/schedules', () => ({
-  ScheduleService: vi.fn().mockImplementation(() => ({
-    getActiveRunSessions: vi.fn().mockResolvedValue([]),
-    setWorktreeRemovedHandler: vi.fn(),
-  })),
-  ScheduleRunner: vi.fn().mockImplementation(() => scheduleRunnerMock),
-}))
-
-vi.mock('../src/services/sandbox/runtime', () => ({
-  SandboxRuntimeService: vi.fn().mockImplementation(() => ({
-    prepareSandboxOnBoot: vi.fn().mockResolvedValue(undefined),
-  })),
-  stopSandboxesOnShutdown: vi.fn().mockResolvedValue(undefined),
-}))
-
-const ipcServerMock = vi.hoisted(() => ({
-  ipcHandlePath: '/tmp/opencode-test-ipc.sock',
-  dispose: vi.fn().mockResolvedValue(undefined),
-}))
-
-vi.mock('../src/ipc/ipcServer', () => ({
-  createIPCServer: vi.fn().mockResolvedValue(ipcServerMock),
-}))
-
-vi.mock('../src/services/opencode-import', () => ({
-  getOpenCodeImportStatus: vi.fn().mockResolvedValue({
-    configSourcePath: null,
-    configSourcePaths: [],
-    stateSourcePath: null,
-    workspaceConfigPath: '/tmp/test-workspace/.config/opencode/opencode.json',
-    workspaceConfigPathsToRemove: [],
-    workspaceStatePath: '/tmp/test-workspace/.opencode/state/opencode',
-    workspaceStateExists: true,
-  }),
-  syncOpenCodeImport: vi.fn().mockResolvedValue({ configImported: false, stateImported: false }),
-}))
-
-vi.mock('../src/services/assistant-mode', () => ({
-  installAssistantWorkspace: vi.fn().mockResolvedValue(undefined),
-}))
-
-const seedOpenCodeConfigFileMock = vi.hoisted(() => vi.fn().mockResolvedValue({
-  path: '',
-  rawContent: '',
-  content: {},
-  isValid: true,
-  updatedAt: 0,
-  sources: [],
-  revision: '',
-}))
-
-vi.mock('../src/services/opencode-config-apply', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/services/opencode-config-apply')>()),
-  seedOpenCodeConfigFile: seedOpenCodeConfigFileMock,
-}))
-
-vi.mock('../src/services/skills', () => ({
-  migrateGlobalSkills: vi.fn().mockResolvedValue(undefined),
-}))
-
-const sseAggregatorMock = vi.hoisted(() => ({
-  onEvent: vi.fn(),
-  onServerEvent: vi.fn(),
-  onUpstreamConnected: vi.fn(),
-  onServerConnected: vi.fn(),
-  setPendingActionsFetcher: vi.fn(),
-  setPasswordResolver: vi.fn(),
-  setScheduledSessionsResolver: vi.fn(),
-  setRemoteReplayHandler: vi.fn(),
-  setRemoteSubagentResolver: vi.fn(),
-  notifyServerEvent: vi.fn(),
-  notifyServerConnected: vi.fn(),
-  start: vi.fn(),
-  shutdown: vi.fn(),
-  reconnect: vi.fn(),
-}))
-
-vi.mock('../src/services/sse-aggregator', () => ({
-  sseAggregator: sseAggregatorMock,
-}))
-
-const serverManagerMock = vi.hoisted(() => ({
-  getVersion: vi.fn().mockReturnValue('1.2.27'),
-  fetchVersion: vi.fn().mockResolvedValue('1.2.27'),
-  setDatabase: vi.fn(),
-  start: vi.fn().mockResolvedValue({ healthy: true, port: 5551, state: 'running' }),
-  stop: vi.fn().mockResolvedValue(undefined),
-  getEffectiveServerHost: vi.fn().mockReturnValue('127.0.0.1'),
-  getLastStartupError: vi.fn().mockReturnValue(null),
-  clearStartupError: vi.fn(),
-  markRestartPending: vi.fn(),
-  isRestartPending: vi.fn().mockReturnValue(false),
-  restart: vi.fn().mockResolvedValue(undefined),
-  checkHealth: vi.fn().mockResolvedValue(true),
-}))
-
-vi.mock('../src/services/opencode-single-server', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/services/opencode-single-server')>()
+function createSupervisor(): BackendOpenCodeSupervisor {
   return {
-    ...actual,
-    opencodeServerManager: serverManagerMock,
+    start: async () => lifecycleStatus('healthy', true),
+    stop: async () => {},
+    restart: async () => lifecycleStatus('starting', false),
+    getStatus: () => lifecycleStatus('healthy', true),
+    checkNow: async () => lifecycleStatus('healthy', true),
   }
+}
+
+const scheduleRunner: BackendScheduleRunner = {
+  start: async () => {},
+  stop: () => {},
+}
+
+const backendDependencies: BackendAppDependencies = {
+  createSupervisor: () => createSupervisor(),
+  createScheduleRunner: () => scheduleRunner,
+  installAssistantWorkspace: async () => ASSISTANT_STATUS,
+  migrateGlobalSkills: async () => {},
+}
+
+let workspace: TempWorkspace
+let restoreHomeEnv: () => void
+const startedApps: Array<{ backend: BackendApp }> = []
+
+async function startBackendApp(overrides: BackendAppDependencies = {}): Promise<BackendApp> {
+  vi.resetModules()
+  const { createBackendApp } = await import('../src/backend-app')
+  const backend = createBackendApp({ ...backendDependencies, ...overrides })
+  startedApps.push({ backend })
+  await backend.initialize()
+  return backend
+}
+
+beforeEach(() => {
+  vi.resetModules()
+  serveServers.length = 0
+  vi.spyOn(Server.prototype, 'listen').mockImplementation(function (this: Server) {
+    serveServers.push(this)
+    setImmediate(() => {
+      this.emit('error', Object.assign(new Error('bind failed'), { code: 'EADDRINUSE' }))
+    })
+    return this
+  })
+  workspace = createTempWorkspace('ocm-entrypoint-')
+  restoreHomeEnv = applyTestEnv({
+    HOME: workspace.path,
+    XDG_CONFIG_HOME: join(workspace.path, '.config'),
+    XDG_STATE_HOME: join(workspace.path, '.local', 'state'),
+    XDG_DATA_HOME: join(workspace.path, '.local', 'share'),
+  })
 })
 
-vi.mock('../src/services/git-auth', () => ({
-  GitAuthService: vi.fn().mockImplementation(() => ({
-    initialize: vi.fn().mockResolvedValue(undefined),
-    getGitEnvironment: vi.fn().mockReturnValue({}),
-  })),
-}))
-
-vi.mock('../src/services/schedule-worktree', () => ({
-  ScheduleWorktreeManager: vi.fn().mockImplementation(() => ({})),
-}))
-
-vi.mock('../src/services/credential-provider', () => ({
-  CredentialProvider: vi.fn().mockImplementation(() => ({})),
-}))
-
-describe('backend entrypoint', () => {
-  let tempWorkspace: string
-  let previousWorkspace: string | undefined
-  let signalListeners = {
-    SIGINT: process.listeners('SIGINT'),
-    SIGTERM: process.listeners('SIGTERM'),
+afterEach(async () => {
+  for (const entry of startedApps.splice(0)) {
+    await entry.backend.shutdown()
   }
+  restoreHomeEnv()
+  workspace.restore()
+  vi.restoreAllMocks()
+})
 
-  beforeEach(async () => {
-    vi.resetModules()
-    signalListeners = {
-      SIGINT: process.listeners('SIGINT'),
-      SIGTERM: process.listeners('SIGTERM'),
-    }
-    vi.clearAllMocks()
-    serveServers.length = 0
-    failedListenIndex = undefined
-    previewAvailabilityInstances.length = 0
-    tempWorkspace = await mkdtemp(join(tmpdir(), 'ocm-entrypoint-'))
-    previousWorkspace = process.env.WORKSPACE_PATH
-    process.env.WORKSPACE_PATH = tempWorkspace
-  })
-
-  afterEach(async () => {
-    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-      for (const listener of process.listeners(signal)) {
-        if (!signalListeners[signal].includes(listener)) process.off(signal, listener)
-      }
-    }
-    const { sseAggregator } = await import('../src/services/sse-aggregator')
-    sseAggregator.shutdown()
-    if (previousWorkspace === undefined) {
-      delete process.env.WORKSPACE_PATH
-    } else {
-      process.env.WORKSPACE_PATH = previousWorkspace
-    }
-    await rm(tempWorkspace, { recursive: true, force: true })
-  })
-
-  it('initializes the workspace, registers every route group, and serves the app', async () => {
-    await import('../src/index')
-
-    expect(serveMock).toHaveBeenCalledTimes(2)
-    const options = serveMock.mock.calls[0]![0] as { fetch: unknown; port: number; hostname: string }
-    expect(typeof options.fetch).toBe('function')
-    expect(options.port).toBe(3001)
-    expect(options.hostname).toBeDefined()
-    expect(previewAvailabilityInstances[0]?.isEnabled()).toBe(true)
-
-    expect(serverManagerMock.setDatabase).toHaveBeenCalledTimes(1)
-    expect(supervisorMock.start).toHaveBeenCalledTimes(1)
-    expect(scheduleRunnerMock.start).toHaveBeenCalledTimes(1)
-    expect(sseAggregatorMock.start).toHaveBeenCalledTimes(1)
-    expect(ipcServerMock.dispose).not.toHaveBeenCalled()
-  })
-
-  it('marks the preview gateway unavailable instead of crashing when its port cannot be bound', async () => {
-    failedListenIndex = 1
-    await import('../src/index')
-
-    expect(serveServers).toHaveLength(2)
-    const availability = previewAvailabilityInstances[0]
-    expect(availability?.isEnabled()).toBe(false)
-
-    const options = serveMock.mock.calls[0]?.[0]
-    if (!options) throw new Error('Expected main listener')
-    const incoming = new IncomingMessage(new Socket())
-    const response = await options.fetch(new Request('http://localhost/'), {
-      incoming,
-      outgoing: new ServerResponse(incoming),
-    })
-    if (!(response instanceof Response)) throw new Error('Expected HTTP response')
-
-    expect(response.status).toBe(200)
-  })
-
-  it('rejects startup when the main port cannot be bound', async () => {
-    failedListenIndex = 0
-    await expect(import('../src/index')).rejects.toMatchObject({
-      code: 'EADDRINUSE',
-    })
-    expect(serveServers).toHaveLength(1)
-    expect(previewAvailabilityInstances[0]?.isEnabled()).toBe(false)
-  })
-
-  it('disables preview without crashing on a listener error after startup', async () => {
-    await import('../src/index')
-    expect(previewAvailabilityInstances[0]?.isEnabled()).toBe(true)
-    const previewServer = serveServers[1]
-    if (!previewServer) throw new Error('Expected preview listener')
-    expect(() => previewServer.emit('error', new Error('listener failed'))).not.toThrow()
-    expect(previewAvailabilityInstances[0]?.isEnabled()).toBe(false)
-  })
-
-  it('imports home state without rewriting an existing valid config', async () => {
-    const configDir = join(tempWorkspace, '.config', 'opencode')
-    await mkdir(configDir, { recursive: true })
-    await writeFile(join(configDir, 'opencode.json'), '{"$schema":"https://opencode.ai/config.json"}')
-
-    const { getOpenCodeImportStatus, syncOpenCodeImport } = await import('../src/services/opencode-import')
-    vi.mocked(getOpenCodeImportStatus).mockResolvedValueOnce({
-      configSourcePath: '/import/opencode.json',
-      configSourcePaths: ['/import/opencode.json'],
-      stateSourcePath: '/import/state',
-      workspaceConfigPath: join(configDir, 'opencode.json'),
-      workspaceConfigPathsToRemove: [],
-      workspaceStatePath: join(tempWorkspace, '.opencode', 'state', 'opencode'),
-      workspaceStateExists: false,
-    })
-    vi.mocked(syncOpenCodeImport).mockResolvedValueOnce({
-      configSourcePath: '/import/opencode.json',
-      configSourcePaths: ['/import/opencode.json'],
-      stateSourcePath: '/import/state',
-      workspaceConfigPath: join(configDir, 'opencode.json'),
-      workspaceConfigPathsToRemove: [],
-      workspaceStatePath: join(tempWorkspace, '.opencode', 'state', 'opencode'),
-      workspaceStateExists: false,
-      configImported: false,
-      stateImported: true,
-    })
-
-    await import('../src/index')
-
-    expect(syncOpenCodeImport).toHaveBeenCalledWith(expect.objectContaining({
-      overwriteState: false,
-      importConfig: false,
-    }))
-  })
-
-  it('seeds the default config when no workspace or importable host config exists', async () => {
-    await import('../src/index')
-
-    expect(seedOpenCodeConfigFileMock).toHaveBeenCalledTimes(1)
-  })
-
+describe('backend app wiring', { timeout: 30000 }, () => {
   it('answers the root route with service metadata outside production', async () => {
-    await import('../src/index')
+    const backend = await startBackendApp()
 
-    const options = serveMock.mock.calls[0]![0] as { fetch: (request: Request) => Promise<Response> }
-    const response = await options.fetch(new Request('http://localhost/'))
-    const body = await response.json() as { name: string; status: string; endpoints: Record<string, string> }
+    const response = await backend.app.request('http://localhost/')
 
     expect(response.status).toBe(200)
+    const body = RootResponseSchema.parse(await response.json())
     expect(body.name).toBe('OpenCode WebUI')
     expect(body.status).toBe('running')
     expect(body.endpoints.repos).toBe('/api/repos')
   })
 
+  it('answers unknown API routes with the not-found handler', async () => {
+    const backend = await startBackendApp()
+
+    const response = await backend.app.request('http://localhost/unknown-route')
+
+    expect(response.status).toBe(404)
+  })
+
+  it('reports database connectivity and OpenCode availability on the health route', async () => {
+    const backend = await startBackendApp()
+
+    const response = await backend.app.request('http://localhost/api/health')
+
+    expect(response.status).toBe(200)
+    const body = HealthResponseSchema.parse(await response.json())
+    expect(body.database).toBe('connected')
+    expect(body.opencodeMinVersion).toBe(OPENCODE_MIN_VERSION)
+  })
+
+  it('creates the workspace directories, AGENTS.md and a seed OpenCode config on startup', async () => {
+    await startBackendApp()
+
+    const configDir = join(workspace.path, '.config', 'opencode')
+    expect(await readdir(join(workspace.path, 'repos'))).toEqual([])
+    expect(await readdir(configDir)).toEqual(expect.arrayContaining(['AGENTS.md', 'opencode.jsonc']))
+    expect(await readFile(join(configDir, 'AGENTS.md'), 'utf-8')).toContain('AGENTS.md')
+  })
+
   it.each(['opencode.jsonc', 'opencode.json'])('preserves an existing %s without seeding', async (name) => {
-    const configDir = join(tempWorkspace, '.config', 'opencode')
+    const configDir = join(workspace.path, '.config', 'opencode')
     const rawContent = '{\n  // preserve this source\n  "model": "test/model"\n}\n'
     await mkdir(configDir, { recursive: true })
     await writeFile(join(configDir, name), rawContent)
 
-    await import('../src/index')
+    await startBackendApp()
 
     expect(await readFile(join(configDir, name), 'utf8')).toBe(rawContent)
-    expect(seedOpenCodeConfigFileMock).not.toHaveBeenCalled()
   })
 
-  it('promotes a legacy config.json to opencode.json on startup without seeding', async () => {
-    const configDir = join(tempWorkspace, '.config', 'opencode')
+  it('promotes a legacy config.json to opencode.json on startup and archives the legacy source', async () => {
+    const configDir = join(workspace.path, '.config', 'opencode')
     const rawContent = '{\n  // legacy source\n  "model": "test/model"\n}\n'
     await mkdir(configDir, { recursive: true })
     await writeFile(join(configDir, 'config.json'), rawContent)
 
-    await import('../src/index')
+    await startBackendApp()
 
-    expect(seedOpenCodeConfigFileMock).not.toHaveBeenCalled()
     expect(await readFile(join(configDir, 'opencode.json'), 'utf8')).toBe(rawContent)
     await expect(readFile(join(configDir, 'config.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
-    const archived = await readdir(join(tempWorkspace, '.config', 'opencode-configs-archive'))
+    const archived = await readdir(join(workspace.path, '.config', 'opencode-configs-archive'))
     expect(archived).toHaveLength(1)
-    expect(await readFile(join(tempWorkspace, '.config', 'opencode-configs-archive', archived[0]!), 'utf8')).toBe(rawContent)
+    const archivedName = archived[0] ?? ''
+    expect(await readFile(join(workspace.path, '.config', 'opencode-configs-archive', archivedName), 'utf8')).toBe(rawContent)
   })
 
   it('folds legacy config.json keys into an existing opencode.json on startup', async () => {
-    const configDir = join(tempWorkspace, '.config', 'opencode')
+    const configDir = join(workspace.path, '.config', 'opencode')
     await mkdir(configDir, { recursive: true })
     await writeFile(join(configDir, 'opencode.json'), '{\n  // target source\n  "theme": "dark"\n}\n')
     await writeFile(join(configDir, 'config.json'), '{"model":"test/model"}')
 
-    await import('../src/index')
+    await startBackendApp()
 
-    expect(seedOpenCodeConfigFileMock).not.toHaveBeenCalled()
     const merged = await readFile(join(configDir, 'opencode.json'), 'utf8')
     expect(merged).toContain('// target source')
     expect(merged).toContain('"theme": "dark"')
     expect(merged).toContain('"model": "test/model"')
     await expect(readFile(join(configDir, 'config.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
   })
+})
 
-  it('ignores unknown API routes through the not-found handler', async () => {
-    await import('../src/index')
+describe('preview gateway startup', { timeout: 30000 }, () => {
+  async function createPreviewFixture() {
+    const { createPreviewAvailability } = await import('../src/routes/preview')
+    const handle: HttpServerHandle = { port: 0, close: vi.fn(async () => undefined) }
+    const start = vi.fn<BackendApp['start']>(async () => handle)
+    const preview: BackendApp['preview'] = {
+      gateway: { app: new Hono(), start },
+      availability: createPreviewAvailability(false),
+    }
+    return { preview, start, handle }
+  }
 
-    const options = serveMock.mock.calls[0]![0] as { fetch: (request: Request) => Promise<Response> }
-    const response = await options.fetch(new Request('http://localhost/unknown-route'))
+  it('marks the preview gateway available after startup and returns its async close handle', async () => {
+    const { preview, start, handle } = await createPreviewFixture()
+    const { startPreviewGateway } = await import('../src/backend-app')
 
-    expect(response.status).toBe(404)
+    const server = await startPreviewGateway({ preview, port: 0, hostname: '127.0.0.1' })
+
+    expect(server).toBe(handle)
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(preview.availability.isEnabled()).toBe(true)
+    await server?.close()
+    expect(handle.close).toHaveBeenCalledTimes(1)
+    expect(serveServers).toHaveLength(0)
+  })
+
+  it('marks the preview gateway unavailable and returns undefined when binding fails', async () => {
+    const { preview, start } = await createPreviewFixture()
+    start.mockRejectedValueOnce(Object.assign(new Error('bind failed'), { code: 'EADDRINUSE' }))
+    const { startPreviewGateway } = await import('../src/backend-app')
+
+    const server = await startPreviewGateway({ preview, port: 0, hostname: '127.0.0.1' })
+
+    expect(server).toBeUndefined()
+    expect(preview.availability.isEnabled()).toBe(false)
+    expect(serveServers).toHaveLength(0)
+  })
+
+  it('disables preview without crashing on a listener error after startup', async () => {
+    const { preview, start } = await createPreviewFixture()
+    const { startPreviewGateway } = await import('../src/backend-app')
+    const server = await startPreviewGateway({ preview, port: 0, hostname: '127.0.0.1' })
+
+    expect(preview.availability.isEnabled()).toBe(true)
+    const onError = start.mock.calls[0]?.[0].onError
+    expect(onError).toBeDefined()
+    expect(() => onError?.(new Error('listener failed'))).not.toThrow()
+    expect(preview.availability.isEnabled()).toBe(false)
+    await server?.close()
+  })
+
+  it('rejects main listener startup without enabling preview when the main bind fails', async () => {
+    const { createBackendApp } = await import('../src/backend-app')
+    const backend = createBackendApp(backendDependencies)
+    startedApps.push({ backend })
+
+    await expect(backend.start({ port: 0, hostname: '127.0.0.1' })).rejects.toMatchObject({
+      code: 'EADDRINUSE',
+    })
+    expect(serveServers).toHaveLength(1)
+    expect(backend.preview.availability.isEnabled()).toBe(false)
+    expect((await backend.app.request('http://localhost/')).status).toBe(200)
   })
 })

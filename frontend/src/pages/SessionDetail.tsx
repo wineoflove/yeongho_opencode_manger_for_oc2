@@ -5,8 +5,7 @@ import { repoQueryOptions } from "@/lib/repoQuery";
 import { MessageThread } from "@/components/message/MessageThread";
 import { PromptInput, type PromptInputHandle } from "@/components/message/PromptInput";
 import { FloatingTTSButton } from '@/components/message/FloatingTTSButton'
-import { X, CornerUpLeft, GitBranch, ArrowDown, Server, CopyPlus, FileText } from "lucide-react";
-import { SquareFill } from "@/components/ui/square-fill";
+import { X, CornerUpLeft, GitBranch, ArrowDown, Server, Images, CopyPlus, FileText } from "lucide-react";
 import { Header } from "@/components/ui/header";
 import { Badge } from "@/components/ui/badge";
 import { getServerProjectPath, getSessionListPath, getSessionPath } from '@/lib/navigation'
@@ -15,6 +14,7 @@ import { FetchError } from '@/api/fetchWrapper'
 import { FileBrowserSheet } from "@/components/file-browser/FileBrowserSheet";
 import { NotFoundState } from "@/components/ui/not-found-state";
 import { useSession, useInterruptSession, useUpdateSession, useCreateSession } from "@/hooks/useOpenCode";
+import { useSessionLifecycleActions } from "@/hooks/useSessionLifecycleActions";
 import { useSessionTranscript } from "@/hooks/useSessionTranscript";
 import { useMarkSessionViewedWhileOpen } from "@/hooks/useSessionViews";
 import { QuoteSelectionToolbar } from "@/components/message/QuoteSelectionToolbar";
@@ -24,13 +24,14 @@ import { useRepoSiblings } from "@/hooks/useRepoSiblings";
 import { useSSE } from "@/hooks/useSSE";
 import { useVcsInfo } from "@/hooks/useVcsInfo";
 import { useUIState } from "@/stores/uiStateStore";
+import { useComposerDraftStore } from "@/stores/composerDraftStore";
 import { useSettings } from "@/hooks/useSettings";
 import { useModelSelection } from "@/hooks/useModelSelection";
-import { useShortcutActions } from "@/contexts/KeyboardShortcutsContext";
+import { useShortcutActions } from "@/contexts/keyboard-shortcuts-context";
 import { useSettingsDialog } from "@/hooks/useSettingsDialog";
-import { useAutoScroll } from "@/hooks/useAutoScroll";
+import { SHOW_SCROLL_BUTTON_THRESHOLD_PX, useAutoScroll } from "@/hooks/useAutoScroll";
 import { useMobile } from "@/hooks/useMobile";
-import { useMobileTabBar } from "@/hooks/useMobileTabBar";
+import { useMobileDrawer } from "@/hooks/useMobileDrawer";
 import { useToolPanelLayout } from "@/hooks/useToolPanelLayout";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
 import { useTTS } from "@/hooks/useTTS";
@@ -38,9 +39,11 @@ import { getAssistantText, getLatestPlayableAssistantMessage, useAutoPlayLastRes
 import { useEffect, useRef, useCallback, useMemo } from "react";
 import { MessageSkeleton } from "@/components/message/MessageSkeleton";
 import { exportSession, downloadMarkdown } from "@/lib/exportSession";
+import { saveFile } from "@/lib/download";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { getMessagesContentVersion } from "./sessionContentVersion";
 import { useSpeakVisibleMessages } from "@/hooks/useSpeakVisibleMessages";
+import { useTranscriptVerbosityCycle } from "@/components/message/useTranscriptVerbosityCycle";
 import { showToast } from "@/lib/toast";
 import { getWorkspaceFilePath } from "@/lib/markdownLinks";
 import { getRepoDisplayName, getDirectoryName, cn } from "@/lib/utils";
@@ -50,21 +53,23 @@ import { ProjectActionsMenu } from "@/components/repo/ProjectActionsMenu";
 import { RepoActionsDialog } from "@/components/repo/RepoActionsDialog";
 import { ResetPermissionsDialog } from "@/components/repo/ResetPermissionsDialog";
 import { RepoSkillsDialog } from "@/components/repo/RepoSkillsDialog";
-import { compactSession, findRemoteProjectForDirectory, forkSession, listSessionMessages, remoteProjectName } from "@/api/opencode";
-import { useOpenCodeServerId, isLocalOpenCodeServer } from "@/contexts/OpenCodeServerContext";
+import { compactSession, findRemoteProjectForDirectory, findRemoteProjectForSession, forkSession, listSessionMessages, remoteProjectName } from "@/api/opencode";
+import { useOpenCodeServerId, isLocalOpenCodeServer } from "@/contexts/opencode-server-context";
 import { useRemoteProjects } from "@/hooks/useRemoteProjects";
-import { useSwipeNavigation } from "@/contexts/SwipeNavigationContext";
+import { useSwipeNavigation } from "@/contexts/swipe-navigation-context";
 import { useOpenCodeServers, useOpenCodeServerStatuses } from "@/hooks/useOpenCodeServers";
 import { serverScopedKey } from "@/lib/serverScope";
 import { useSessionStatus } from "@/stores/sessionStatusStore";
+import { attentionKey, useSessionAttentionStore } from "@/stores/sessionAttentionStore";
 import type { PageCommandActions } from "@/lib/builtinCommands";
 import { useRedoMessage, useUndoMessage } from "@/hooks/useUndoMessage";
-import { usePermissions, useForms } from "@/contexts/EventContext";
+import { usePermissions, useForms } from "@/contexts/event-context";
 import { SessionTranscriptContext, type SessionTranscriptSnapshot } from "@/contexts/session-transcript-context";
 import type { FormInfo, SessionMessageInfo } from "@opencode-manager/shared/opencode";
 import type { SkillFileInfo } from "@opencode-manager/shared";
 import { formatOpenCodeModelRef } from "@opencode-manager/shared/opencode";
 import { FormPrompt } from "@/components/session/FormPrompt";
+import { ComposerRequestDock } from "@/components/session/ComposerRequestDock";
 import { clearFormDraft } from "@/lib/formDrafts";
 import { MinimizedFormIndicator } from "@/components/session/MinimizedFormIndicator";
 import { PendingActionsGroup } from "@/components/notifications/PendingActionsGroup";
@@ -75,25 +80,36 @@ import { SessionSendErrorBanner } from "@/components/session/SessionSendErrorBan
 import { ReconnectingBanner } from "@/components/session/ReconnectingBanner";
 import { SessionDetailsSheet } from "@/components/session/SessionDetailsSheet";
 import { SessionStatusSummary } from "@/components/session/SessionStatusSummary";
-import { BackgroundWorkBar } from "@/components/session/BackgroundWorkBar";
 import { SessionTodoDisplay } from "@/components/message/SessionTodoDisplay";
 import { latestSessionTodos } from "@/lib/sessionTodos";
 import { useOlderHistoryLoader } from "@/hooks/useOlderHistoryLoader";
-import { SessionGoalBar } from "@/components/session/SessionGoalBar";
-import { useDialogParam } from "@/hooks/useDialogParam";
-import { useTerminalDialogParam } from "@/hooks/useOpenTerminal";
-import { SessionMoreButton } from "@/components/navigation/SessionMoreButton";
 import { Button } from "@/components/ui/button";
 import { ReferenceSessionDialog } from "@/components/session/ReferenceSessionDialog";
 import { SessionArtifactsPanel } from "@/components/session/SessionArtifactsPanel";
 import { extractSessionArtifacts } from "@/lib/sessionArtifacts";
 import { buildReferencePrompt, describeWorkingDirectory } from "@/lib/referenceSession";
-import { useComposerDraftStore } from "@/stores/composerDraftStore";
+import { SessionWorkspaceTools } from "@/components/session/details/SessionWorkspaceTools";
+import { SessionMediaSheet } from "@/components/session/media/SessionMediaSheet";
+import { applyRevertBoundary } from "@/lib/sessionRevert";
+import { MultiRunSheet } from "@/components/repo/MultiRunSheet";
+import { RemoteMultiRun } from "@/components/repo/RemoteMultiRunButton";
+import { RepoSecretsDialog } from "@/components/secrets/RepoSecretsDialog";
+import { ServerSchedulesDialog } from "@/components/schedules/ServerSchedulesDialog";
+import { BackgroundWorkBar } from "@/components/session/BackgroundWorkBar";
+import { ComposerPillRows } from "@/components/session/ComposerPillRows";
+import { TextToSpeechMiniBar } from "@/components/message/TextToSpeechMiniBar";
+import { SessionGoalBar } from "@/components/session/SessionGoalBar";
+import { useDialogParam } from "@/hooks/useDialogParam";
+import { useTerminalDialogParam } from "@/hooks/useOpenTerminal";
+import { DrawerTriggerButton } from "@/components/navigation/DrawerTriggerButton";
+import { MobileSessionHeader } from "@/components/session/MobileSessionHeader";
+import { SessionMoreMenu } from "@/components/session/SessionMoreMenu";
+import type { SessionActions } from "@/components/session/sessionActions";
 import { SideQuestionDialog } from "@/components/session/SideQuestionDialog";
 import { SessionMessagePickerDialog } from "@/components/session/SessionMessagePickerDialog";
 import { ChangesWalkthroughSheet, type WalkthroughSourceRequest } from "@/components/session/ChangesWalkthroughSheet";
 import { ToolSidePanel } from "@/components/navigation/ToolSidePanel";
-import type { WalkthroughSource } from "@opencode-manager/shared/schemas";
+import type { MultiRunTarget, WalkthroughSource } from "@opencode-manager/shared/schemas";
 import { useToolPanel } from "@/hooks/useToolPanel";
 import { t } from "@/i18n/translate";
 
@@ -102,18 +118,8 @@ const OLDER_HISTORY_SCROLL_THRESHOLD_PX = 200
 const PENDING_ACTION_SYNC_INTERVAL_MS = 30000
 const PROMPT_OVERLAY_CLEARANCE_PX = 16
 
-function applyRevertBoundary(
-  messages: SessionMessageInfo[],
-  revertMessageID: string | undefined,
-): SessionMessageInfo[] {
-  if (!revertMessageID) return messages
-  const revertIndex = messages.findIndex((message) => message.id === revertMessageID)
-  if (revertIndex < 0) return messages
-  return messages.slice(0, revertIndex)
-}
-
 async function fetchCompleteSessionHistory(sessionID: string, serverId?: string): Promise<SessionMessageInfo[]> {
-  let history: SessionMessageInfo[] = []
+  const pagesNewestFirst: SessionMessageInfo[][] = []
   const seenIds = new Set<string>()
   const seenCursors = new Set<string>()
   let cursor: string | undefined
@@ -122,29 +128,34 @@ async function fetchCompleteSessionHistory(sessionID: string, serverId?: string)
     const page = await listSessionMessages(sessionID, cursor === undefined ? {} : { cursor }, serverId)
     const older = page.messages.filter((message) => !seenIds.has(message.id))
     for (const message of older) seenIds.add(message.id)
-    history = [...older, ...history]
+    pagesNewestFirst.push(older)
 
-    if (!page.nextCursor || seenCursors.has(page.nextCursor)) return history
+    if (!page.nextCursor || seenCursors.has(page.nextCursor)) return pagesNewestFirst.reverse().flat()
     seenCursors.add(page.nextCursor)
     cursor = page.nextCursor
   }
 }
 
-function isSessionNotFoundError(error: unknown): boolean {
-  return error instanceof FetchError && (error.statusCode === 400 || error.statusCode === 404)
+function isSessionNotFoundError(cause: unknown): boolean {
+  return cause instanceof FetchError && (cause.statusCode === 400 || cause.statusCode === 404)
 }
 
 export function SessionDetail() {
   const serverId = useOpenCodeServerId();
   const isRemoteServer = !isLocalOpenCodeServer(serverId);
   const { id, sessionId } = useParams<{ id: string; sessionId: string }>();
-  useMarkSessionViewedWhileOpen(sessionId);
+  useMarkSessionViewedWhileOpen(isRemoteServer ? undefined : sessionId);
   const navigate = useNavigate();
   const location = useLocation();
   const swipeNav = useSwipeNavigation();
   const repoId = Number(id) || 0;
   const isAssistantSession = new URLSearchParams(location.search).get('assistant') === '1';
+  const multiRunTarget = useMemo<MultiRunTarget | undefined>(
+    () => (isRemoteServer || isAssistantSession || repoId <= 0 ? undefined : { kind: 'repo', repoId }),
+    [isRemoteServer, isAssistantSession, repoId],
+  );
   const { preferences, updateSettings } = useSettings();
+  const cycleTranscriptVerbosity = useTranscriptVerbosityCycle();
   const { open: openSettings, openTab: openSettingsTab } = useSettingsDialog();
   const messageContainerRef = useRef<HTMLDivElement>(null);
   const [messageContainer, setMessageContainer] = useState<HTMLDivElement | null>(null);
@@ -161,6 +172,10 @@ export function SessionDetail() {
   const [walkthroughOpen, setWalkthroughOpen] = useDialogParam('walkthrough');
   const [referenceDialogOpen, setReferenceDialogOpen] = useDialogParam('referenceSession');
   const [creatingReference, setCreatingReference] = useState(false);
+  const [mediaOpen, setMediaOpen] = useDialogParam('media');
+  const [multiRunsOpen, setMultiRunsOpen] = useDialogParam('multiRuns');
+  const [secretsOpen, setSecretsOpen] = useDialogParam('secrets');
+  const [serverSchedulesOpen, setServerSchedulesOpen] = useDialogParam('serverSchedules');
   const [requestedWalkthroughSource, setRequestedWalkthroughSource] = useState<WalkthroughSourceRequest | null>(null);
   const [selectedFilePath, setSelectedFilePath] = useState<string | undefined>();
   const [showScrollButton, setShowScrollButton] = useState(false);
@@ -174,7 +189,7 @@ export function SessionDetail() {
   const [forkPickerLoading, setForkPickerLoading] = useState(false);
 
   const isMobile = useMobile();
-  const { open: openMobileSheet } = useMobileTabBar();
+  const { openDrawer } = useMobileDrawer();
   const { docked, showRail } = useToolPanelLayout();
   const sidePanel = useToolPanel(showRail);
   const { activeTool: activePanelTool, toggleTool: togglePanelTool } = sidePanel;
@@ -215,17 +230,6 @@ export function SessionDetail() {
       : undefined
   );
   const sessionDirectory = isRemoteServer ? resolvedDirectory : resolvedDirectory ?? repoDirectory;
-  const remoteProjectBackPath = isRemoteServer && sessionDirectory
-    ? getServerProjectPath(serverId, sessionDirectory)
-    : '/';
-
-  useEffect(() => {
-    if (!isRemoteServer) return;
-    swipeNav?.setBackTarget(remoteProjectBackPath);
-    return () => {
-      swipeNav?.setBackTarget(null);
-    };
-  }, [isRemoteServer, remoteProjectBackPath, swipeNav]);
 
   const { data: repoSiblings } = useRepoSiblings(!isAssistantSession && !isRemoteServer && repo && !repo.isWorktree ? repoId : undefined);
 
@@ -233,10 +237,22 @@ export function SessionDetail() {
 
   const { projects: remoteProjects } = useRemoteProjects(serverId, { enabled: isRemoteServer });
 
+  const { data: session, isLoading: sessionLoading, error: sessionQueryError } = useSession(
+    sessionId,
+    sessionDirectory,
+  );
+
   const remoteProject = useMemo(() => {
-    if (!isRemoteServer || !sessionDirectory) return undefined;
+    if (!isRemoteServer) return undefined;
+    if (session) return findRemoteProjectForSession(remoteProjects, session);
+    if (!sessionDirectory) return undefined;
     return findRemoteProjectForDirectory(remoteProjects, sessionDirectory);
-  }, [isRemoteServer, remoteProjects, sessionDirectory]);
+  }, [isRemoteServer, remoteProjects, session, sessionDirectory]);
+
+  const remoteProjectDirectory = remoteProject?.canonical ?? sessionDirectory;
+  const remoteProjectBackPath = isRemoteServer && remoteProjectDirectory
+    ? getServerProjectPath(serverId, remoteProjectDirectory)
+    : '/';
 
   const remoteProjectDisplayName = remoteProject ? remoteProjectName(remoteProject) : undefined;
 
@@ -248,10 +264,18 @@ export function SessionDetail() {
   const { data: remoteVcsInfo } = useVcsInfo(sessionDirectory, serverId, { enabled: isRemoteServer });
   const headerBranch = isRemoteServer ? remoteVcsInfo?.branch.current ?? null : sessionBranch;
 
-  const { data: session, isLoading: sessionLoading, error: sessionQueryError } = useSession(
-    sessionId,
-    sessionDirectory,
-  );
+  const sessionLifecycle = useSessionLifecycleActions(session, serverId);
+
+  const parentSessionPath = session?.parentID
+    ? getSessionPath(repoId, session.parentID, { serverId })
+    : null;
+
+  useEffect(() => {
+    swipeNav?.setBackTarget(parentSessionPath);
+    return () => {
+      swipeNav?.setBackTarget(null);
+    };
+  }, [parentSessionPath, swipeNav]);
 
   useEffect(() => {
     const directory = session?.location.directory;
@@ -337,6 +361,37 @@ export function SessionDetail() {
   }, [messagePickerMode, sessionId, revertMessageID, serverId]);
 
   const messagesContentVersion = useMemo(() => getMessagesContentVersion(messages), [messages]);
+  const liveSessionActivityAt = useSessionAttentionStore((state) => (
+    state.live.serverId === serverId && sessionId ? state.live.sessions[sessionId]?.activityAt : undefined
+  ));
+  const sessionActivityAt = Math.max(session?.time.idle ?? 0, session?.time.updated ?? 0, liveSessionActivityAt ?? 0);
+  const openedAttentionKeyRef = useRef<string | null>(null);
+
+  const syncSessionViewed = useCallback(() => {
+    if (!sessionId || (!session && liveSessionActivityAt === undefined)) return;
+    if (document.visibilityState !== 'visible') return;
+    const key = attentionKey(serverId, sessionId);
+    const isInitialView = openedAttentionKeyRef.current !== key;
+    openedAttentionKeyRef.current = key;
+    const store = useSessionAttentionStore.getState();
+    if (!isInitialView && store.records[key]?.manualUnread === true) return;
+    store.markViewed(serverId, sessionId, Math.max(Date.now(), sessionActivityAt));
+  }, [liveSessionActivityAt, serverId, session, sessionActivityAt, sessionId]);
+
+  useEffect(() => {
+    syncSessionViewed();
+  }, [syncSessionViewed, messagesContentVersion, transcriptStatus]);
+
+  useEffect(() => {
+    const handleAttentionSync = () => syncSessionViewed();
+    document.addEventListener('visibilitychange', handleAttentionSync);
+    window.addEventListener('focus', handleAttentionSync);
+    return () => {
+      document.removeEventListener('visibilitychange', handleAttentionSync);
+      window.removeEventListener('focus', handleAttentionSync);
+    };
+  }, [syncSessionViewed]);
+
   const isTranscriptLoading = repoLoading || sessionLoading || messagesLoading;
 
   const attachMessageContainer = useCallback((element: HTMLDivElement | null) => {
@@ -349,7 +404,8 @@ export function SessionDetail() {
     messages,
     sessionId,
     contentVersion: messagesContentVersion,
-    isContentReady: !isTranscriptLoading,
+    layoutVersion: `${pendingPrompts.length}:${promptOverlayHeight}:${inputBottomOffset}`,
+    isContentReady: !isTranscriptLoading && Boolean(sessionDirectory),
     onScrollStateChange: setShowScrollButton
   });
 
@@ -376,7 +432,8 @@ export function SessionDetail() {
     [sessionId, session?.agent, session?.model],
   );
   const { modelRef } = useModelSelection(sessionDirectory, modelSelectionSession);
-  const setSessionStatus = useSessionStatus((state) => state.setStatus);
+  const beginCompaction = useSessionStatus((state) => state.beginCompaction);
+  const endCompaction = useSessionStatus((state) => state.endCompaction);
   const isEditingMessage = useUIState((state) => state.isEditingMessage);
   const { isEnabled: ttsEnabled } = useTTS();
   const { syncForSession: syncPermissionsForSession } = usePermissions();
@@ -384,7 +441,6 @@ export function SessionDetail() {
   const currentForm = sessionId ? getFormForSession(sessionId) : null;
   const minimizedForm = currentForm && currentForm.id === minimizedFormId ? currentForm : null;
   const isFormOpen = !!currentForm && !minimizedForm;
-  const isFormSheetOpen = isMobile && isFormOpen;
 
   useEffect(() => {
     if (!sessionId) return;
@@ -414,11 +470,11 @@ export function SessionDetail() {
 
   const handleShowSessionsDialog = useCallback(() => {
     if (isMobile) {
-      openMobileSheet('sessions');
+      openDrawer();
       return;
     }
     if (activePanelTool !== 'sessions') togglePanelTool('sessions');
-  }, [isMobile, openMobileSheet, activePanelTool, togglePanelTool]);
+  }, [isMobile, openDrawer, activePanelTool, togglePanelTool]);
   const handleShowMcpDialog = useCallback(() => setMcpDialogOpen(true), [setMcpDialogOpen]);
   const handleShowSkillsDialog = useCallback(() => setSkillsDialogOpen(true), [setSkillsDialogOpen]);
   const handleShowWalkthrough = useCallback((source?: WalkthroughSource) => {
@@ -526,16 +582,16 @@ export function SessionDetail() {
 
     const toastId = `compact-${sessionId}`;
     showToast.loading(t("Compacting session..."), { id: toastId });
-    setSessionStatus(sessionId, { type: 'compact' });
+    beginCompaction(sessionId);
 
     try {
       await compactSession(sessionId, serverId);
       showToast.success(t("Compaction requested"), { id: toastId });
     } catch (error) {
       showToast.error(t("Compact failed: {error}", { error: error instanceof Error ? error.message : 'Unknown error' }), { id: toastId });
-      setSessionStatus(sessionId, { type: 'idle' });
+      endCompaction(sessionId);
     }
-  }, [sessionId, serverId, setSessionStatus]);
+  }, [sessionId, serverId, beginCompaction, endCompaction]);
 
   const handleUndo = useCallback(async () => {
     if (!sessionId) return;
@@ -547,7 +603,6 @@ export function SessionDetail() {
         messageContent: lastUserMessage.text,
       });
     } catch {
-      // The undo hook surfaces the failure.
     }
   }, [sessionId, undoMessageAsync]);
 
@@ -556,7 +611,6 @@ export function SessionDetail() {
     try {
       await redoMessageAsync();
     } catch {
-      // The redo hook surfaces the failure.
     }
   }, [sessionId, redoMessageAsync]);
 
@@ -568,13 +622,17 @@ export function SessionDetail() {
       const forkedSession = await forkSession(sessionId, messageID, serverId);
       if (forkedSession?.id) {
         setMessagePickerMode(null);
-        navigate(getSessionPath(repoId, forkedSession.id, { serverId }));
         if (messageID) {
           const chosenMessage = forkPickerMessages?.find((message) => message.id === messageID);
           if (chosenMessage?.type === 'user') {
-            promptInputRef.current?.setPromptValue(chosenMessage.text);
+            const draftStore = useComposerDraftStore.getState();
+            draftStore.saveDraft(forkedSession.id, {
+              ...draftStore.getDraft(forkedSession.id),
+              prompt: chosenMessage.text,
+            });
           }
         }
+        navigate(getSessionPath(repoId, forkedSession.id, { serverId }));
         showToast.success(t("Session forked"));
       }
     } catch (error) {
@@ -592,9 +650,16 @@ export function SessionDetail() {
     const target = Array.from(
       container.querySelectorAll<HTMLElement>('[data-message-id]'),
     ).find((element) => element.dataset.messageId === messageID);
-    if (!target) return;
-    disengageAutoScroll();
-    target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    if (target) {
+      const targetScrollTop = container.scrollTop
+        + (target.getBoundingClientRect().top - container.getBoundingClientRect().top);
+      const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+      const projectedScrollTop = Math.max(0, Math.min(targetScrollTop, maxScrollTop));
+      if (maxScrollTop - projectedScrollTop > SHOW_SCROLL_BUTTON_THRESHOLD_PX) {
+        disengageAutoScroll();
+      }
+    }
+    target?.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }, [disengageAutoScroll]);
 
   const handleCloseSession = useCallback(() => {
@@ -677,10 +742,10 @@ export function SessionDetail() {
   }, [session, sessionId, serverId]);
 
   const handleExportSession = useCallback(async () => {
-    const result = await buildSessionExport().catch((error: unknown) => {
+    const result = await buildSessionExport().catch((cause: unknown) => {
       showToast.error(
-        error instanceof Error && error.message === 'No session data to export'
-          ? error.message
+        cause instanceof Error && cause.message === 'No session data to export'
+          ? cause.message
           : t("Failed to export session"),
       )
       return null
@@ -703,6 +768,72 @@ export function SessionDetail() {
       showToast.error(t("Failed to copy session transcript"))
     }
   }, [buildSessionExport]);
+
+  const handleExportSessionJson = useCallback(async () => {
+    if (!session || !sessionId) {
+      showToast.error('No session data to export')
+      return
+    }
+    try {
+      const history = await fetchCompleteSessionHistory(sessionId, serverId)
+      const filename = `${session.id}.json`
+      const saved = await saveFile(
+        new Blob([JSON.stringify(history, null, 2)], { type: 'application/json' }),
+        filename,
+      )
+      if (saved) showToast.success(`Exported to ${filename}`)
+    } catch {
+      showToast.error('Failed to export session')
+    }
+  }, [session, sessionId, serverId]);
+
+  const handleShareSession = useCallback(async () => {
+    const result = await buildSessionExport().catch(() => null)
+    if (!result) {
+      showToast.error('Failed to export session')
+      return
+    }
+    const file = new File([result.content], result.filename, { type: 'text/markdown' })
+    if (navigator.canShare?.({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file] })
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === 'AbortError')) {
+          showToast.error('Failed to share session')
+        }
+      }
+      return
+    }
+    if (await downloadMarkdown(result.content, result.filename)) {
+      showToast.success(`Exported to ${result.filename}`)
+    }
+  }, [buildSessionExport]);
+
+  const sessionActions = useMemo<SessionActions>(() => ({
+    rename: () => setSessionDetailsOpen(true),
+    autoRename: () => handleRenameSession(''),
+    compact: () => {
+      void handleCompact()
+    },
+    fork: openForkPicker,
+    exportMarkdown: () => {
+      void handleExportSession()
+    },
+    exportJson: handleExportSessionJson,
+    share: handleShareSession,
+    openMedia: () => setMediaOpen(true),
+    openInfo: () => setSessionDetailsOpen(true),
+    lifecycle: sessionLifecycle,
+  }), [
+    sessionLifecycle,
+    handleRenameSession,
+    handleCompact,
+    openForkPicker,
+    handleExportSession,
+    handleExportSessionJson,
+    handleShareSession,
+    setMediaOpen,
+  ]);
 
   const handleAskSideQuestion = useCallback((question: string) => {
     setSideQuestion({ id: Date.now(), question });
@@ -778,6 +909,7 @@ export function SessionDetail() {
     toggleMode: () => promptInputRef.current?.cycleAgent(),
     variantCycle: () => promptInputRef.current?.cycleVariant(),
     favoriteCycle: () => promptInputRef.current?.cycleFavoriteModel(),
+    verbosityCycle: cycleTranscriptVerbosity,
     submit: () => document.querySelector<HTMLButtonElement>("[data-submit-prompt]")?.click(),
     abort: isSessionActive ? handleInterruptSession : undefined,
     clearPrompt: handleClearPrompt,
@@ -789,6 +921,19 @@ export function SessionDetail() {
   const handleUndoMessage = useCallback((restoredPrompt: string) => {
     promptInputRef.current?.setPromptValue(restoredPrompt)
   }, []);
+
+  const composerTrailingAction = ttsEnabled && !isMobile && !isVoiceConversationActive
+    ? !hasPromptContent && !isSessionActive && latestPlayableAssistant
+      ? (
+        <FloatingTTSButton
+          messageId={latestPlayableAssistant.messageId}
+          content={latestPlayableAssistant.text}
+          isScrolledUp={showScrollButton}
+          onSpeakVisible={handleSpeakVisibleMessages}
+        />
+      )
+      : null
+    : undefined;
 
   
 
@@ -862,6 +1007,7 @@ export function SessionDetail() {
     <div
       className="h-full max-h-full overflow-hidden bg-gradient-to-br from-background via-background to-background flex flex-col"
     >
+      {!isMobile && (
       <div
         data-testid="session-header-region"
         className="flex-shrink-0 overflow-hidden bg-background max-h-72 sm:max-h-80"
@@ -890,13 +1036,13 @@ export function SessionDetail() {
                     handleParentSessionClick();
                   }}
                   aria-label={t("Parent session")}
-                  className="mt-0.5 inline-flex max-w-full items-center gap-1 rounded-full border border-info/40 px-2 py-0.5 text-[10px] sm:text-xs text-info transition-colors hover:bg-info/10"
+                  className="mt-0.5 inline-flex max-w-full items-center gap-1 rounded-full border border-info/40 px-2 py-0.5 text-2xs sm:text-xs text-info transition-colors hover:bg-info/10"
                 >
                   <CornerUpLeft className="h-3 w-3 shrink-0" />
                   <span className="truncate">{t("Parent session")}</span>
                 </button>
               ) : (
-                <p className="flex min-w-0 items-center gap-1 text-[10px] sm:text-xs text-muted-foreground">
+                <p className="flex min-w-0 items-center gap-1 text-2xs sm:text-xs text-muted-foreground">
                   {isRemoteServer && (
                     <Server aria-label={t("Remote server")} className="h-3 w-3 shrink-0 text-highlight" />
                   )}
@@ -912,7 +1058,7 @@ export function SessionDetail() {
                 variant="outline"
                 data-testid="session-branch"
                 title={t('Branch: {branch}', { branch: headerBranch })}
-                className="hidden sm:inline-flex max-w-44 shrink-0 items-center gap-1 border-border bg-card px-2 font-mono text-[11px] font-normal text-muted-foreground"
+                className="hidden sm:inline-flex max-w-44 shrink-0 items-center gap-1 border-border bg-card px-2 font-mono text-2xs font-normal text-muted-foreground"
               >
                 <GitBranch className="h-3 w-3 shrink-0" />
                 <span className="truncate">{headerBranch}</span>
@@ -954,15 +1100,47 @@ export function SessionDetail() {
               )}
               <PendingActionsGroup showScheduleReports={!isRemoteServer} />
             </div>
-            <SessionMoreButton />
+            <DrawerTriggerButton className="md:hidden" />
           </Header.Actions>
         </Header>
         <ReconnectingBanner key={sessionId} connected={streamConnected} />
       </div>
+      )}
 
       <div className="flex flex-1 min-h-0">
       <div className="relative flex-1 min-w-0 overflow-hidden flex flex-col">
-        <div key={sessionId} data-testid="session-message-scroll" ref={attachMessageContainer} onScroll={handleMessageScroll} className="flex-1 overflow-y-auto overflow-x-hidden overscroll-contain [mask-image:linear-gradient(to_bottom,transparent,black_16px,black)]" style={{ paddingBottom: promptOverlayHeight + inputBottomOffset + PROMPT_OVERLAY_CLEARANCE_PX }}>
+        {isMobile && sessionId && (
+          <div data-testid="session-header-region" className="absolute inset-x-0 top-0 z-30">
+            <div aria-hidden="true" data-testid="session-header-safe-cap" className="h-[var(--safe-area-top)] bg-background" />
+            <MobileSessionHeader
+              sessionId={sessionId}
+              title={session?.title}
+              projectName={projectDisplayName}
+              isBusy={isSessionActive}
+              parentID={session?.parentID}
+              repoId={repoId}
+              serverId={serverId}
+              onOpenDetails={() => setSessionDetailsOpen(true)}
+              onBackToParent={handleParentSessionClick}
+              trailingAction={
+                <SessionMoreMenu
+                  actions={sessionActions}
+                  sessionID={sessionId}
+                  directory={sessionDirectory}
+                  revertMessageID={revertMessageID}
+                  isChild={Boolean(session?.parentID)}
+                  onDeleted={() => navigate('/')}
+                />
+              }
+            />
+          </div>
+        )}
+        <div key={sessionId} data-testid="session-message-scroll" ref={attachMessageContainer} onScroll={handleMessageScroll} className={cn(
+          "flex-1 overflow-y-auto overflow-x-hidden overscroll-contain",
+          isMobile
+            ? "[mask-image:linear-gradient(to_bottom,transparent_var(--safe-area-top),black_calc(var(--safe-area-top)_+_16px),black)] pt-[calc(var(--safe-area-top)_+_3.25rem)]"
+            : "[mask-image:linear-gradient(to_bottom,transparent,black_16px,black)]",
+        )} style={{ paddingBottom: promptOverlayHeight + inputBottomOffset + PROMPT_OVERLAY_CLEARANCE_PX }}>
           {isTranscriptLoading ? (
             <MessageSkeleton />
           ) : sessionDirectory ? (
@@ -974,7 +1152,7 @@ export function SessionDetail() {
               messages={messages}
               pending={pendingPrompts}
               isSessionBusy={isSessionActive}
-              onFileClick={isRemoteServer ? undefined : handleFileClick}
+              onFileClick={isRemoteServer && !sessionDirectory ? undefined : handleFileClick}
               onChildSessionClick={handleChildSessionClick}
               onOpenWalkthrough={isRemoteServer ? undefined : handleShowWalkthrough}
               onUndoMessage={handleUndoMessage}
@@ -987,8 +1165,8 @@ export function SessionDetail() {
           <div
             data-testid="prompt-overlay"
             className={cn(
-              "absolute left-0 right-0 flex justify-center",
-              isFormOpen && "top-0 flex-col items-center justify-end pointer-events-none md:pt-3",
+              "@container/composer absolute left-0 right-0 flex justify-center",
+              isFormOpen && !isMobile ? "top-0 flex-col items-center justify-end pointer-events-none md:pt-3" : "border-t border-border/50 bg-background",
             )}
             style={{ bottom: inputBottomOffset }}
           >
@@ -997,69 +1175,75 @@ export function SessionDetail() {
               className={cn(
                 "relative",
                 isFormOpen && "pointer-events-auto",
-                isFormSheetOpen
-                  ? "flex w-full flex-1 min-h-0 flex-col"
-                  : cn("w-full md:w-[94%] md:max-w-4xl", isFormOpen && "flex max-h-full min-h-0 flex-col"),
+                cn("w-full md:w-[94%] md:max-w-4xl", isFormOpen && !isMobile && "flex max-h-full min-h-0 flex-col"),
               )}
             >
-              {!isFormSheetOpen && (
-                <div className="absolute bottom-full right-[3%] md:right-0 mb-2 z-50 flex flex-col items-end gap-2">
-                  {ttsEnabled && !isVoiceConversationActive && !hasPromptContent && !isSessionActive && latestPlayableAssistant && (
-                    <FloatingTTSButton
-                      messageId={latestPlayableAssistant.messageId}
-                      content={latestPlayableAssistant.text}
-                      isScrolledUp={showScrollButton}
-                      onSpeakVisible={handleSpeakVisibleMessages}
-                    />
-                  )}
-                  {hasPromptContent && !isSessionActive && !hasComposerSuggestions && (
-                    <button
-                      onMouseDown={(e) => e.preventDefault()}
-                      onTouchEnd={(e) => {
-                        e.preventDefault()
-                        handleClearPrompt()
-                      }}
-                      onClick={handleClearPrompt}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-destructive hover:bg-destructive/90 text-destructive-foreground border border-destructive/60 hover:border-destructive shadow-md shadow-destructive/30 hover:shadow-destructive/50 backdrop-blur-md transition-all duration-200 active:scale-95 hover:scale-105 ring-1 ring-destructive/20 hover:ring-destructive/40"
-                      aria-label={t("Clear")}
-                    >
-                      <X className="w-5 h-5" />
-                      <span className="text-sm font-medium hidden sm:inline">{t("Clear")}</span>
-                    </button>
-                  )}
-                  {isSessionActive && (
-                    <button
-                      type="button"
-                      onClick={handleInterruptSession}
-                      title={t("Stop")}
-                      aria-label={t("Stop")}
-                      className="md:hidden p-3 rounded-xl transition-all duration-200 active:scale-95 hover:scale-105 bg-destructive hover:bg-destructive/90 text-destructive-foreground border border-destructive/60 shadow-lg shadow-destructive/30"
-                    >
-                      <SquareFill className="w-5 h-5" />
-                    </button>
-                  )}
+              {isMobile && (
+                <div className="pointer-events-none absolute bottom-full left-[3%] right-[3%] z-40 mb-2 pr-12">
+                  <ComposerPillRows
+                    sessionID={sessionId}
+                    directory={sessionDirectory}
+                    messages={messages}
+                    isSessionActive={isSessionActive}
+                    pending={pendingPrompts}
+                    connected={streamConnected}
+                    onChildSessionClick={handleChildSessionClick}
+                    multiRunTarget={multiRunTarget}
+                    ttsSlot={<TextToSpeechMiniBar />}
+                  />
                 </div>
               )}
-              {showScrollButton && !isFormSheetOpen && (
+              <div className="absolute bottom-full right-[3%] md:right-0 mb-2 z-50 flex flex-col items-end gap-2">
+                {showScrollButton && isMobile && (
+                  <button
+                    type="button"
+                    aria-label={t("Jump to latest")}
+                    title={t("Jump to latest")}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={jumpToLatest}
+                    className="flex size-8 items-center justify-center rounded-full border border-border bg-card/90 text-foreground shadow-sm backdrop-blur-sm transition-colors hover:bg-accent active:scale-95"
+                  >
+                    <ArrowDown className="size-4" aria-hidden="true" />
+                  </button>
+                )}
+                {hasPromptContent && !isSessionActive && !hasComposerSuggestions && (
+                  <button
+                    onMouseDown={(e) => e.preventDefault()}
+                    onTouchEnd={(e) => {
+                      e.preventDefault()
+                      handleClearPrompt()
+                    }}
+                    onClick={handleClearPrompt}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-destructive hover:bg-destructive/90 text-destructive-foreground border border-destructive/60 hover:border-destructive shadow-md shadow-destructive/30 hover:shadow-destructive/50 backdrop-blur-md transition-all duration-200 active:scale-95 hover:scale-105 ring-1 ring-destructive/20 hover:ring-destructive/40"
+                    aria-label={t("Clear")}
+                  >
+                    <X className="w-5 h-5" />
+                    <span className="text-sm font-medium hidden sm:inline">{t("Clear")}</span>
+                  </button>
+                )}
+              </div>
+              {showScrollButton && !isMobile && (
                 <button
                   type="button"
                   aria-label={t("Jump to latest")}
                   title={t("Jump to latest")}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={jumpToLatest}
-                  className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-50 size-11 rounded-full bg-card text-foreground border border-border shadow-md flex items-center justify-center transition-all duration-200 active:scale-95 hover:bg-accent"
+                  className="absolute bottom-full left-1/2 -translate-x-1/2 z-50 h-8 flex items-center gap-1.5 rounded-t-lg border border-b-0 border-border/50 bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent"
                 >
-                  <ArrowDown className="w-5 h-5" />
+                  <ArrowDown className="w-3.5 h-3.5" />
+                  {t("Jump to latest")}
                 </button>
               )}
               {minimizedForm && (
                 <MinimizedFormIndicator
                   form={minimizedForm}
+                  variant={isMobile ? 'slim' : 'bar'}
                   onRestore={handleRestoreForm}
                   onDismiss={handleDismissMinimizedForm}
                 />
               )}
-              {currentForm && !minimizedForm && (
+              {currentForm && !isMobile && !minimizedForm && (
                 <FormPrompt
                   key={currentForm.id}
                   form={currentForm}
@@ -1069,24 +1253,40 @@ export function SessionDetail() {
                   onAskSideQuestion={() => handleAskSideQuestion('')}
                 />
               )}
-              <div className={cn(isFormSheetOpen && "shrink-0 bg-background px-[3%]")}>
-                <div className={cn(!isFormSheetOpen && "px-[3%] md:px-0")}>
-                  <SessionSendErrorBanner sessionId={sessionId} isConnected={streamConnected} isReconnecting={streamReconnecting} />
-                  <SessionGoalBar sessionID={sessionId} />
-                  <SessionTodoDisplay key={sessionId} todos={sessionTodos} />
-                  <BackgroundWorkBar
-                    sessionID={sessionId}
-                    directory={sessionDirectory}
-                    messages={messages}
-                    isSessionActive={isSessionActive}
-                    onChildSessionClick={handleChildSessionClick}
+              {currentForm && isMobile && (
+                <div hidden={Boolean(minimizedForm)}>
+                  <ComposerRequestDock
+                    key={currentForm.id}
+                    form={currentForm}
+                    onReply={replyToForm}
+                    onCancel={cancelForm}
+                    onMinimize={() => handleMinimizeForm(currentForm)}
+                    onAskSideQuestion={() => handleAskSideQuestion('')}
+                    suspended={Boolean(minimizedForm)}
                   />
+                </div>
+              )}
+              <div className={cn(isFormOpen && "bg-background")}>
+                <div className="px-[3%] md:px-0">
+                  <SessionSendErrorBanner sessionId={sessionId} isConnected={streamConnected} isReconnecting={streamReconnecting} />
+                  <SessionGoalBar sessionID={sessionId} directory={resolvedDirectory} />
+                  <SessionTodoDisplay key={sessionId} todos={sessionTodos} />
+                  {!isMobile && (
+                    <BackgroundWorkBar
+                      sessionID={sessionId}
+                      directory={sessionDirectory}
+                      messages={messages}
+                      isSessionActive={isSessionActive}
+                      onChildSessionClick={handleChildSessionClick}
+                    />
+                  )}
                 </div>
                 <SessionTranscriptContext.Provider value={transcriptSnapshot}>
                   <PromptInput
                     key={sessionId}
                     ref={promptInputRef}
                     directory={sessionDirectory}
+                    goalDirectory={resolvedDirectory}
                     sessionID={sessionId}
                     onVoiceConversationActiveChange={setIsVoiceConversationActive}
                     onSuggestionsOpenChange={setHasComposerSuggestions}
@@ -1095,6 +1295,7 @@ export function SessionDetail() {
                     onScrollToBottom={jumpToLatest}
                     commandActions={commandActions}
                     onPromptChange={setHasPromptContent}
+                    trailingAction={composerTrailingAction}
                   />
                 </SessionTranscriptContext.Provider>
               </div>
@@ -1108,7 +1309,7 @@ export function SessionDetail() {
           repoId={isRemoteServer ? undefined : repoId}
           sessionId={sessionId}
           directory={sessionDirectory}
-          filesBasePath={workspaceBasePath}
+          filesBasePath={isRemoteServer ? sessionDirectory : workspaceBasePath}
           currentBranch={repo?.currentBranch || repo?.branch || "main"}
           selectedFilePath={selectedFilePath}
           repoDirectory={isRemoteServer ? sessionDirectory : repoDirectory}
@@ -1146,7 +1347,40 @@ export function SessionDetail() {
             />
           ) : undefined
         }
+        sessionId={sessionId}
+        actions={sessionActions}
+        isChild={Boolean(session?.parentID)}
+        mediaSlot={
+          <button
+            type="button"
+            onClick={() => {
+              setSessionDetailsOpen(false);
+              setMediaOpen(true);
+            }}
+            className="flex min-h-11 items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-left text-sm text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Images aria-hidden="true" className="size-4" />
+            <span className="flex flex-col">
+              <span>Media</span>
+              <span className="text-xs text-muted-foreground">Files and Links</span>
+            </span>
+          </button>
+        }
+        toolsSlot={<SessionWorkspaceTools onClose={() => setSessionDetailsOpen(false)} />}
+        onOpenModelPicker={handleOpenModelDialog}
+        onDeleted={() => navigate('/')}
       />
+
+      {isMobile && sessionId && mediaOpen && (
+        <SessionMediaSheet
+          open
+          onClose={() => setMediaOpen(false)}
+          sessionId={sessionId}
+          directory={sessionDirectory ?? ''}
+          revertMessageID={revertMessageID}
+          onOpenPath={isRemoteServer && !sessionDirectory ? undefined : handleFileClick}
+        />
+      )}
 
       {sideQuestion && sessionId && (
         <SideQuestionDialog
@@ -1174,14 +1408,15 @@ export function SessionDetail() {
         />
       )}
 
-      {!isRemoteServer && (
+      {(!isRemoteServer || Boolean(sessionDirectory)) && (
         <FileBrowserSheet
           isOpen={!docked && fileBrowserOpen}
           onClose={handleFileBrowserClose}
-          basePath={workspaceBasePath}
+          basePath={isRemoteServer ? sessionDirectory : workspaceBasePath}
           repoName={projectDisplayName}
-          repoId={repoId}
+          repoId={isRemoteServer ? undefined : repoId}
           initialSelectedFile={selectedFilePath}
+          serverId={isRemoteServer ? serverId : undefined}
         />
       )}
 
@@ -1283,6 +1518,38 @@ export function SessionDetail() {
           onOpenChange={setResetPermissionsOpen}
           repoId={repoId}
         />
+      )}
+
+      {isMobile && (
+        <>
+          {isRemoteServer
+            ? sessionDirectory && (
+              <RemoteMultiRun
+                serverId={serverId}
+                directory={sessionDirectory}
+                open={multiRunsOpen}
+                onOpenChange={setMultiRunsOpen}
+              />
+            )
+            : (
+              <MultiRunSheet
+                target={{ kind: 'repo', repoId }}
+                directory={sessionDirectory}
+                open={multiRunsOpen}
+                onOpenChange={setMultiRunsOpen}
+              />
+            )}
+          {!isRemoteServer && (
+            <RepoSecretsDialog open={secretsOpen} onOpenChange={setSecretsOpen} repoId={repoId} />
+          )}
+          {isRemoteServer && sessionDirectory && (
+            <ServerSchedulesDialog
+              open={serverSchedulesOpen}
+              onOpenChange={setServerSchedulesOpen}
+              target={{ serverId, directory: sessionDirectory }}
+            />
+          )}
+        </>
       )}
     </div>
   );

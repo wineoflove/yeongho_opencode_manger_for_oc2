@@ -1,6 +1,7 @@
 import { createMiddleware } from 'hono/factory'
 import { getTrustedOrigins } from '@opencode-manager/shared/config/env'
-import type { AuthInstance, Session } from './index'
+import type { Session } from './index'
+import type { AuthSessionReader } from '../routes/auth'
 import { logger } from '../utils/logger'
 
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
@@ -8,8 +9,12 @@ const UNTRUSTED_FETCH_SITES = new Set(['same-site', 'cross-site'])
 /** GET routes that make the server contact a caller-supplied URL, so they get the same cross-site guard as writes. */
 const OUTBOUND_READ_PATHS = new Set(['/api/settings/opencode-discover-models'])
 
+export interface AuthSessionProvider {
+  api: AuthSessionReader
+}
+
 export function createAuthMiddleware(
-  auth: AuthInstance,
+  auth: AuthSessionProvider,
   resolveTrustedOrigins: () => string[] = getTrustedOrigins,
 ) {
   return createMiddleware<{
@@ -46,11 +51,12 @@ export function createAuthMiddleware(
     logger.debug(`Session result: ${session ? 'found' : 'not found'}`)
 
     if (!session) {
+      c.header('X-OCM-Auth-Required', '1')
       return c.json({ error: 'Unauthorized' }, 401)
     }
 
-    c.set('session', session.session as Session['session'])
-    c.set('user', session.user as Session['user'])
+    c.set('session', session.session)
+    c.set('user', session.user)
     await next()
   })
 }

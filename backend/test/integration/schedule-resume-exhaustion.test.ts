@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { Database } from "bun:sqlite";
 import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
@@ -14,7 +14,6 @@ import {
 } from "../../src/db/schedules";
 import { buildCreateSchedulePersistenceInput } from "../../src/services/schedule-config";
 import { FetchOpenCodeClient } from "../../src/services/opencode/client";
-import * as upstream from "../../src/services/opencode/upstream";
 import { ScheduleService } from "../../src/services/schedules";
 import { ScheduleWorktreeManager } from "../../src/services/schedule-worktree";
 import { GitAuthService } from "../../src/services/git-auth";
@@ -117,6 +116,7 @@ describe.skipIf(binary === null)(
           buildCreateSchedulePersistenceInput({
             name: "Resume exhaustion verification",
             enabled: false,
+            showInInbox: true,
             scheduleMode: "interval",
             intervalMinutes: 60,
             prompt: "Work forever",
@@ -170,12 +170,8 @@ describe.skipIf(binary === null)(
         expect(
           stopped.outcome === undefined || stopped.outcome !== "succeeded",
         ).toBe(true);
-        vi.spyOn(upstream, "getOpenCodeUpstreamBaseUrl").mockReturnValue(
-          server.baseUrl,
-        );
         const managerClient = client();
-        sseAggregator.setPasswordResolver(() => password);
-        sseAggregator.setPendingActionsFetcher({ api: managerClient.api });
+        sseAggregator.setOpenCodeClient(managerClient);
         service = new ScheduleService(
           db,
           managerClient,
@@ -201,10 +197,8 @@ describe.skipIf(binary === null)(
         );
       } finally {
         sseAggregator.shutdown();
-        sseAggregator.setPendingActionsFetcher(null);
-        sseAggregator.setPasswordResolver(null);
+        sseAggregator.setOpenCodeClient(null);
         sseAggregator.setScheduledSessionsResolver(() => []);
-        vi.restoreAllMocks();
         for (const response of open) response.destroy();
         llm.closeAllConnections();
         await new Promise<void>((resolve) => llm.close(() => resolve()));

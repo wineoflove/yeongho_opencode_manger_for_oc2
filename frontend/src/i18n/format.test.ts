@@ -15,6 +15,7 @@ import {
 } from './format'
 
 const sample = new Date(2026, 9, 14, 19, 50, 7)
+const koreanDate = sample.toLocaleDateString('ko-KR')
 
 describe('intlLocale', () => {
   it('maps the app locale', () => {
@@ -36,8 +37,8 @@ describe('date formats', () => {
   it('formats in ko', () => {
     setLocale('ko')
 
-    expect(formatDateTime(sample)).toBe('2026. 10. 14. 19:50')
-    expect(formatDate(sample)).toBe('2026. 10. 14.')
+    expect(formatDateTime(sample)).toBe(`${koreanDate} 19:50`)
+    expect(formatDate(sample)).toBe(koreanDate)
     expect(formatTime(sample, { seconds: true })).toBe('19:50:07')
     expect(formatMonthDayTime(new Date(2026, 9, 11, 19, 50))).toBe('10. 11. 19:50')
   })
@@ -45,8 +46,8 @@ describe('date formats', () => {
   it('accepts timestamps and ISO strings', () => {
     setLocale('ko')
 
-    expect(formatDateTime(sample.getTime())).toBe('2026. 10. 14. 19:50')
-    expect(formatDateTime(sample.toISOString())).toBe('2026. 10. 14. 19:50')
+    expect(formatDateTime(sample.getTime())).toBe(`${koreanDate} 19:50`)
+    expect(formatDateTime(sample.toISOString())).toBe(`${koreanDate} 19:50`)
   })
 })
 

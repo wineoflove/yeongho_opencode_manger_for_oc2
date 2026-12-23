@@ -5,14 +5,13 @@ import { getSessionKey } from '@/lib/sessionKey'
 import { getSessionPath, isAssistantPath, parseRepoRoute, parseServerSessionRoute } from '@/lib/navigation'
 import { partitionSessions, selectRootSessions } from '@/components/session/session-partition'
 import type { ActiveWorktree } from '@/lib/activeWork'
+import { GLOBAL_OPENCODE_PROJECT_ID, type OpenCodeProject } from '@/api/opencode'
 
 export const SIDEBAR_SESSIONS_PER_REPO = 10
 
-/** Collects the loaded session from each query result, dropping unresolved queries. */
 export const combineQuerySessions = (results: Array<{ data?: Session }>): Session[] =>
   results.flatMap((result) => (result.data ? [result.data] : []))
 
-/** Appends extra sessions after the base list, deduplicating by id within both lists. */
 export function mergeExtraSessions(sessions: Session[], extraSessions: Session[]): Session[] {
   if (extraSessions.length === 0) return sessions
   const seen = new Set(sessions.map((session) => session.id))
@@ -29,11 +28,9 @@ export interface SidebarSessionItem {
   key: string
   session: Session
   repoId: number
-  /** The linked server owning the session; absent for local repo sessions. */
   serverId?: string
   repoLabel: string
   branchLabel: string | null
-  /** Branch of the worktree the session runs in, when it runs in a worktree of the group's repo. */
   worktreeBranch?: string | null
   isWorktree: boolean
   isPinned: boolean
@@ -90,6 +87,43 @@ export function repoMatchesDirectory(repo: Repo, directory?: string | null): boo
 
 export function findRepoForDirectory(repos: Repo[], directory?: string | null): Repo | undefined {
   return repos.find((repo) => repoMatchesDirectory(repo, directory))
+}
+
+export function buildRepoByProjectId(
+  repos: readonly Repo[],
+  projects: readonly OpenCodeProject[],
+): Map<string, Repo> {
+  const orderedRepos = [...repos].sort(
+    (a, b) => Number(Boolean(a.isWorktree)) - Number(Boolean(b.isWorktree)),
+  )
+  const byProjectId = new Map<string, Repo>()
+  for (const project of projects) {
+    if (!project.id || project.id === GLOBAL_OPENCODE_PROJECT_ID) continue
+    const repo =
+      findRepoForDirectory(orderedRepos, project.canonical) ??
+      project.sandboxes.map((sandbox) => findRepoForDirectory(orderedRepos, sandbox)).find(Boolean)
+    if (repo) byProjectId.set(project.id, repo)
+  }
+  return byProjectId
+}
+
+export function resolveLocalSessionRepo(input: {
+  session: Pick<Session, 'projectID' | 'location'>
+  repoByDirectory: ReadonlyMap<string, Repo>
+  repoByProjectId: ReadonlyMap<string, Repo>
+  worktreeByDirectory?: ReadonlyMap<string, ActiveWorktree>
+}): Repo | undefined {
+  const { session, repoByDirectory, repoByProjectId, worktreeByDirectory } = input
+  const normalized = normalizeDirectory(session.location.directory)
+  const direct =
+    repoByDirectory.get(session.location.directory) ??
+    (normalized ? repoByDirectory.get(normalized) : undefined)
+  if (direct) return direct
+  if (session.projectID && session.projectID !== GLOBAL_OPENCODE_PROJECT_ID) {
+    const byProject = repoByProjectId.get(session.projectID)
+    if (byProject) return byProject
+  }
+  return normalized ? worktreeByDirectory?.get(normalized)?.ownerRepo : undefined
 }
 
 export function buildSidebarRepoGroups(input: {

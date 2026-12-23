@@ -1,15 +1,15 @@
 import { useState, useMemo, useCallback } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
 import { FetchError } from '@opencode-manager/shared'
 import type { ProviderExternalLoginResponse } from '@opencode-manager/shared/schemas'
 import { providerCredentialsApi } from '@/api/providers'
 import type { Provider } from '@/api/providers'
-import type { IntegrationMethod } from '@/api/oauth'
+import type { IntegrationInfo, IntegrationMethod } from '@/api/oauth'
 import { ApiKeyDialog } from '@/components/model/ApiKeyDialog'
 import { DeleteDialog } from '@/components/ui/delete-dialog'
 import { useProviders } from '@/hooks/useProviders'
-import { useProviderAuthMethods } from '@/hooks/useProviderAuthMethods'
+import { useProviderIntegrations } from '@/hooks/useProviderIntegrations'
 import { t } from '@/i18n/translate'
 import { invalidateProviderCaches } from '@/lib/queryInvalidation'
 import { DirectApiKeyProviders } from './DirectApiKeyProviders'
@@ -18,19 +18,84 @@ import { DirectOAuthProviders } from './DirectOAuthProviders'
 const CLAUDE_AGENT_INTEGRATION_ID: ProviderExternalLoginResponse['integrationID'] = 'claude-agent'
 const PROXY_MANAGED_INTEGRATIONS: ReadonlySet<string> = new Set(['anthropic', 'openai'])
 
-/** Lookups the direct provider lists share, keyed by model provider ID. */
+interface DirectProviderEntry extends Provider {
+  providerIds: string[]
+  methods: IntegrationMethod[]
+  connected: boolean
+  keyConnected: boolean
+}
+
+function buildProviderEntries(
+  providers: Provider[] | undefined,
+  integrations: IntegrationInfo[] | undefined,
+): DirectProviderEntry[] {
+  const integrationsById = new Map((integrations ?? []).map((integration) => [integration.id, integration]))
+  const entriesById = new Map<string, DirectProviderEntry>()
+  const entries: DirectProviderEntry[] = []
+
+  for (const provider of providers ?? []) {
+    const integrationID = provider.integrationID ?? provider.id
+    const integration = integrationsById.get(integrationID)
+    if (integration?.metadata?.source === 'mcp' || integrationID === CLAUDE_AGENT_INTEGRATION_ID) continue
+    const existing = entriesById.get(integrationID)
+    if (existing) {
+      existing.models.push(...provider.models)
+      existing.providerIds.push(provider.id)
+      continue
+    }
+
+    const entry: DirectProviderEntry = {
+      ...provider,
+      id: integrationID,
+      integrationID,
+      name: integration?.name || provider.name || provider.id,
+      models: [...provider.models],
+      providerIds: [provider.id],
+      methods: integration?.methods ?? [],
+      connected: integration?.connections.some((connection) => connection.type === 'credential') ?? false,
+      keyConnected: integration?.connections.some(
+        (connection) => connection.type === 'credential' && connection.method === 'key',
+      ) ?? false,
+    }
+    entriesById.set(integrationID, entry)
+    entries.push(entry)
+  }
+
+  const integrationOnly: DirectProviderEntry[] = []
+  for (const integration of integrations ?? []) {
+    if (
+      entriesById.has(integration.id) ||
+      integration.metadata?.source === 'mcp' ||
+      integration.id === CLAUDE_AGENT_INTEGRATION_ID
+    ) continue
+    const connected = integration.connections.some((connection) => connection.type === 'credential')
+    if (!connected && !integration.methods.some((method) => method.type === 'oauth' || method.type === 'key')) continue
+    integrationOnly.push({
+      id: integration.id,
+      integrationID: integration.id,
+      name: integration.name || integration.id,
+      models: [],
+      providerIds: [],
+      methods: integration.methods,
+      connected,
+      keyConnected: integration.connections.some(
+        (connection) => connection.type === 'credential' && connection.method === 'key',
+      ),
+    })
+  }
+  integrationOnly.sort((a, b) => a.name.localeCompare(b.name))
+  return [...entries, ...integrationOnly]
+}
+
 export interface DirectProviderCatalog {
   readonly authenticationId: (providerId: string) => string
   readonly hasCredentials: (providerId: string) => boolean
+  readonly hasKeyCredentials: (providerId: string) => boolean
   readonly supportsMethod: (providerId: string, type: IntegrationMethod['type']) => boolean
   readonly methods: (providerId: string) => IntegrationMethod[]
+  readonly quotaProviderIds: (providerId: string) => readonly string[]
 }
 
-/**
- * Direct provider sign-ins that bypass CLIProxy: OAuth providers, API keys and the Claude Agent connection.
- *
- * @param proxyManaged Whether CLIProxy may own Claude and OpenAI; their direct sign-ins are then hidden.
- */
 export function DirectProviderSettings({ proxyManaged }: { readonly proxyManaged: boolean }) {
   const [apiKeyDialogOpen, setApiKeyDialogOpen] = useState(false)
   const [apiKeyProvider, setApiKeyProvider] = useState<Provider | null>(null)
@@ -39,18 +104,20 @@ export function DirectProviderSettings({ proxyManaged }: { readonly proxyManaged
 
   const { data: providersData, isLoading: providersLoading } = useProviders()
 
-  const providers = providersData?.providers
-  const authenticationId = useCallback(
-    (providerId: string) => providers?.find((provider) => provider.id === providerId)?.integrationID ?? providerId,
-    [providers],
+  const {
+    data: integrations,
+    isLoading: integrationsLoading,
+    isError: integrationsError,
+  } = useProviderIntegrations()
+  const providers = useMemo(
+    () => buildProviderEntries(providersData?.providers, integrations),
+    [providersData?.providers, integrations],
   )
-
-  const { data: credentialsList, isLoading: credentialsLoading } = useQuery({
-    queryKey: ['provider-credentials'],
-    queryFn: () => providerCredentialsApi.list(),
-  })
-
-  const { data: authMethods } = useProviderAuthMethods()
+  const entriesById = useMemo(() => new Map(providers.map((provider) => [provider.id, provider])), [providers])
+  const authenticationId = useCallback(
+    (providerId: string) => entriesById.get(providerId)?.integrationID ?? providerId,
+    [entriesById],
+  )
 
   const deleteCredentialMutation = useMutation({
     mutationFn: (providerId: string) => providerCredentialsApi.delete(providerId),
@@ -75,13 +142,17 @@ export function DirectProviderSettings({ proxyManaged }: { readonly proxyManaged
   }
 
   const directAllowed = useCallback(
-    (providerId: string) => !proxyManaged || !PROXY_MANAGED_INTEGRATIONS.has(authenticationId(providerId)),
-    [proxyManaged, authenticationId],
+    (providerId: string) => !proxyManaged || (
+      !PROXY_MANAGED_INTEGRATIONS.has(providerId) &&
+      !PROXY_MANAGED_INTEGRATIONS.has(authenticationId(providerId)) &&
+      !entriesById.get(providerId)?.providerIds.some((id) => PROXY_MANAGED_INTEGRATIONS.has(id))
+    ),
+    [proxyManaged, authenticationId, entriesById],
   )
 
   const methods = useCallback(
-    (providerId: string) => authMethods?.[authenticationId(providerId)] || [],
-    [authMethods, authenticationId],
+    (providerId: string) => entriesById.get(providerId)?.methods ?? [],
+    [entriesById],
   )
 
   const supportsMethod = useCallback(
@@ -90,42 +161,48 @@ export function DirectProviderSettings({ proxyManaged }: { readonly proxyManaged
   )
 
   const hasCredentials = useCallback(
-    (providerId: string) => {
-      return credentialsList?.includes(authenticationId(providerId)) || false
-    },
-    [credentialsList, authenticationId],
+    (providerId: string) => entriesById.get(providerId)?.connected ?? false,
+    [entriesById],
+  )
+
+  const hasKeyCredentials = useCallback(
+    (providerId: string) => entriesById.get(providerId)?.keyConnected ?? false,
+    [entriesById],
+  )
+
+  const quotaProviderIds = useCallback(
+    (providerId: string) => entriesById.get(providerId)?.providerIds ?? [],
+    [entriesById],
   )
 
   const catalog = useMemo<DirectProviderCatalog>(
-    () => ({ authenticationId, hasCredentials, supportsMethod, methods }),
-    [authenticationId, hasCredentials, supportsMethod, methods],
+    () => ({ authenticationId, hasCredentials, hasKeyCredentials, supportsMethod, methods, quotaProviderIds }),
+    [authenticationId, hasCredentials, hasKeyCredentials, supportsMethod, methods, quotaProviderIds],
   )
 
   const oauthProviders = useMemo(() => {
-    if (!providers || !authMethods) return []
     const oauth = providers.filter((provider) => supportsMethod(provider.id, 'oauth') && directAllowed(provider.id))
     return oauth.slice().sort((a, b) => {
       const aConnected = hasCredentials(a.id) ? 1 : 0
       const bConnected = hasCredentials(b.id) ? 1 : 0
       return bConnected - aConnected
     })
-  }, [providers, authMethods, supportsMethod, hasCredentials, directAllowed])
+  }, [providers, supportsMethod, hasCredentials, directAllowed])
 
   const apiKeyProviders = useMemo(() => {
-    if (!providers || !authMethods) return { connected: [], available: [] }
     const keyProviders = providers.filter(
       (provider) =>
         !supportsMethod(provider.id, 'oauth') &&
         authenticationId(provider.id) !== CLAUDE_AGENT_INTEGRATION_ID &&
+        (hasCredentials(provider.id) || supportsMethod(provider.id, 'key')) &&
         directAllowed(provider.id),
     )
     const connected = keyProviders.filter((provider) => hasCredentials(provider.id))
     const available = keyProviders.filter((provider) => !hasCredentials(provider.id))
     return { connected, available }
-  }, [providers, authMethods, supportsMethod, authenticationId, hasCredentials, directAllowed])
+  }, [providers, supportsMethod, authenticationId, hasCredentials, directAllowed])
 
   const proxyManagedNames = useMemo(() => {
-    if (!providers) return []
     const hidden = providers.filter((provider) => !directAllowed(provider.id))
     return [...new Set(hidden.map((provider) => provider.name || provider.id))]
   }, [providers, directAllowed])
@@ -148,7 +225,20 @@ export function DirectProviderSettings({ proxyManaged }: { readonly proxyManaged
     }
   }, [])
 
-  if (providersLoading || credentialsLoading) {
+  if (integrationsError && !integrations) {
+    return (
+      <div role="alert" className="rounded-md border border-destructive/50 bg-card p-4">
+        <p className="text-sm font-medium text-foreground">
+          {t('Unable to load provider integrations.')}
+        </p>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {t('Provider connection status and available authentication methods could not be verified. Reload the settings page to try again.')}
+        </p>
+      </div>
+    )
+  }
+
+  if (providersLoading || integrationsLoading) {
     return (
       <div className="flex items-center justify-center py-12">
         <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
@@ -179,7 +269,7 @@ export function DirectProviderSettings({ proxyManaged }: { readonly proxyManaged
         <DirectApiKeyProviders
           connected={apiKeyProviders.connected}
           available={apiKeyProviders.available}
-          authenticationId={authenticationId}
+          catalog={catalog}
           removing={deleteCredentialMutation.isPending}
           onAddApiKey={handleAddApiKey}
           onRemoveAll={handleDeleteCredential}

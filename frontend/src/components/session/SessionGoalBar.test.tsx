@@ -1,145 +1,161 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { SessionGoalBar } from './SessionGoalBar'
-import {
-  useCancelSessionGoal,
-  usePauseSessionGoal,
-  useResumeSessionGoal,
-  useSessionGoal,
-} from '@/hooks/useSessionGoals'
+import type { SessionGoalRead } from '@opencode-manager/shared/opencode'
 import type { SessionGoal } from '@opencode-manager/shared/schemas'
+import type { FetchRoute, FetchRouteResult } from '@/test/fetchFake'
+import { renderWithProviders } from '@/test/render'
+import { SessionGoalBar } from './SessionGoalBar'
 
-vi.mock('@/hooks/useSessionGoals')
-
-const baseGoal: SessionGoal = {
-  id: 1,
-  sessionId: 'ses_1',
-  serverId: 'local',
-  directory: '/repo',
+const goal = {
+  id: 'goal_1',
   objective: 'Ship the feature',
   status: 'active',
-  stopReason: null,
-  turnState: 'running',
-  continuationCount: 2,
-  maxContinuations: 20,
-  tokenBudget: null,
-  tokensUsed: 0,
-  consecutiveBlocked: 0,
-  lastVerdict: null,
-  lastReason: null,
-  createdAt: 1,
+  rounds: 3,
+  maxRounds: 50,
+  boot: 'boot_1',
   updatedAt: 1,
-  finishedAt: null,
-}
+} as const
 
-function mockGoals(
-  goal: SessionGoal | null,
-  overrides: {
-    pause?: ReturnType<typeof vi.fn>
-    resume?: ReturnType<typeof vi.fn>
-    cancel?: ReturnType<typeof vi.fn>
-  } = {},
-) {
-  vi.mocked(useSessionGoal).mockReturnValue({ data: goal } as ReturnType<typeof useSessionGoal>)
-  vi.mocked(usePauseSessionGoal).mockReturnValue({
-    mutate: overrides.pause ?? vi.fn(),
-    isPending: false,
-  } as unknown as ReturnType<typeof usePauseSessionGoal>)
-  vi.mocked(useResumeSessionGoal).mockReturnValue({
-    mutate: overrides.resume ?? vi.fn(),
-    isPending: false,
-  } as unknown as ReturnType<typeof useResumeSessionGoal>)
-  vi.mocked(useCancelSessionGoal).mockReturnValue({
-    mutate: overrides.cancel ?? vi.fn(),
-    isPending: false,
-  } as unknown as ReturnType<typeof useCancelSessionGoal>)
+const goalRoute = (read: SessionGoalRead): FetchRoute => ({
+  method: 'POST',
+  path: '/api/opencode/api/rpc/opencode.goal/get',
+  respond: () => ({ json: { output: read.goal } }),
+})
+
+const commandRoute = (respond?: FetchRoute['respond']): FetchRoute => ({
+  method: 'POST',
+  path: '/api/opencode/api/session/ses_1/command',
+  respond: respond ?? (() => ({ status: 204 })),
+})
+
+const managerGoalRoute = (goal: SessionGoal | null = null): FetchRoute => ({
+  method: 'GET',
+  path: '/api/session-goals',
+  respond: () => ({ json: { goal } }),
+})
+
+function renderBar(read: SessionGoalRead, commandRespond?: FetchRoute['respond']) {
+  return renderWithProviders(<SessionGoalBar sessionID="ses_1" directory="/repo" />, {
+    auth: false,
+    theme: false,
+    tts: false,
+    toaster: false,
+    fetchRoutes: [goalRoute(read), commandRoute(commandRespond), managerGoalRoute()],
+  })
 }
 
 describe('SessionGoalBar', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-  })
+  it.each([
+    ['an empty goal', { supported: true, goal: null }],
+    ['an unsupported server', { supported: false }],
+  ] as const)('renders nothing for %s', (_label, read) => {
+    const { container } = renderBar(read)
 
-  it('renders nothing when there is no goal', () => {
-    mockGoals(null)
-    const { container } = render(<SessionGoalBar sessionID="ses_1" />)
     expect(container).toBeEmptyDOMElement()
   })
 
-  it('shows the turn counter and pauses the active goal', async () => {
+  it('shows the active goal and pauses or clears it through the goal command', async () => {
     const user = userEvent.setup()
-    const pause = vi.fn()
-    mockGoals({ ...baseGoal }, { pause })
-    render(<SessionGoalBar sessionID="ses_1" />)
+    const { fetchFake } = renderBar({ supported: true, goal })
 
-    expect(screen.getByText('Goal active')).toBeInTheDocument()
-    expect(screen.getByText('Turn 2/20')).toBeInTheDocument()
+    expect(await screen.findByText('Goal active')).toBeInTheDocument()
+    expect(screen.getByText('Round 3/50')).toBeInTheDocument()
     expect(screen.getByText('Ship the feature')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Pause' }))
+    await waitFor(() =>
+      expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/ses_1/command')?.body).toMatchObject({
+        name: 'goal',
+        text: 'pause',
+      }),
+    )
 
-    expect(pause).toHaveBeenCalledWith(1)
+    await user.click(screen.getByRole('button', { name: 'Clear' }))
+    await waitFor(() =>
+      expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/ses_1/command')?.body).toMatchObject({
+        name: 'goal',
+        text: 'clear',
+      }),
+    )
   })
 
-  it('shows token usage when a budget is set', () => {
-    mockGoals({ ...baseGoal, tokenBudget: 1000, tokensUsed: 250 })
-    render(<SessionGoalBar sessionID="ses_1" />)
-
-    expect(screen.getByText('250/1,000 tokens')).toBeInTheDocument()
-  })
-
-  it('resumes a paused goal', async () => {
+  it('resumes a paused goal and shows the pause reason', async () => {
     const user = userEvent.setup()
-    const resume = vi.fn()
-    mockGoals({ ...baseGoal, status: 'paused' }, { resume })
-    render(<SessionGoalBar sessionID="ses_1" />)
+    const { fetchFake } = renderBar({
+      supported: true,
+      goal: { ...goal, status: 'paused', reason: 'Paused by the user' },
+    })
 
-    expect(screen.getByText('Goal paused')).toBeInTheDocument()
+    expect(await screen.findByText('Goal paused')).toBeInTheDocument()
+    expect(screen.getByText('Paused by the user')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Resume' }))
-
-    expect(resume).toHaveBeenCalledWith(1)
+    await waitFor(() =>
+      expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/ses_1/command')?.body).toMatchObject({
+        name: 'goal',
+        text: 'resume',
+      }),
+    )
   })
 
-  it('shows a terminal summary and can be dismissed', async () => {
+  it('shows a completed goal with its reason and clears it', async () => {
     const user = userEvent.setup()
-    mockGoals({ ...baseGoal, status: 'completed', stopReason: 'continuation_limit' })
-    render(<SessionGoalBar sessionID="ses_1" />)
+    const { fetchFake } = renderBar({
+      supported: true,
+      goal: { ...goal, status: 'complete', reason: 'Objective met' },
+    })
 
-    expect(screen.getByText('Goal completed')).toBeInTheDocument()
-    expect(screen.getByText('Continuation limit reached')).toBeInTheDocument()
+    expect(await screen.findByText('Goal completed')).toBeInTheDocument()
+    expect(screen.getByText('Objective met')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Pause' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Dismiss' }))
-
-    expect(screen.queryByText('Goal completed')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Clear' }))
+    await waitFor(() =>
+      expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/ses_1/command')?.body).toMatchObject({
+        name: 'goal',
+        text: 'clear',
+      }),
+    )
   })
 
-  it('shows the shared stop-reason wording for a user-paused goal', () => {
-    mockGoals({ ...baseGoal, status: 'stopped', stopReason: 'user_paused' })
-    render(<SessionGoalBar sessionID="ses_1" />)
-
-    expect(screen.getByText('Goal stopped')).toBeInTheDocument()
-    expect(screen.getByText('Paused by user')).toBeInTheDocument()
-  })
-
-  it('shows the shared stop-reason wording for an audit failure', () => {
-    mockGoals({ ...baseGoal, status: 'blocked', stopReason: 'audit_failed' })
-    render(<SessionGoalBar sessionID="ses_1" />)
-
-    expect(screen.getByText('Goal blocked')).toBeInTheDocument()
-    expect(screen.getByText('Audit failed')).toBeInTheDocument()
-  })
-
-  it('cancels the goal through the cancel API', async () => {
+  it('disables the goal buttons while the command is pending', async () => {
     const user = userEvent.setup()
-    const cancel = vi.fn()
-    mockGoals({ ...baseGoal }, { cancel })
-    render(<SessionGoalBar sessionID="ses_1" />)
+    const command = new Promise<FetchRouteResult>(() => undefined)
+    renderBar({ supported: true, goal }, () => command)
 
-    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(await screen.findByRole('button', { name: 'Pause' }))
 
-    expect(cancel).toHaveBeenCalledWith(1)
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeDisabled()
+  })
+
+  it('shows the previously running Manager goal and pauses it through the Manager route', async () => {
+    const user = userEvent.setup()
+    const legacy = {
+      id: 11, sessionId: 'ses_1', serverId: 'local', directory: '/repo',
+      objective: 'Keep the prior goal', status: 'active', stopReason: null,
+      turnState: 'waiting', continuationCount: 2, maxContinuations: 20,
+      tokenBudget: 100, tokensUsed: 20, consecutiveBlocked: 0, lastVerdict: null,
+      lastReason: null, createdAt: 1, updatedAt: 1, finishedAt: null,
+    } satisfies SessionGoal
+    const path = '/api/session-goals/11/pause'
+    const { fetchFake } = renderWithProviders(<SessionGoalBar sessionID="ses_1" directory="/repo" />, {
+      auth: false, theme: false, tts: false, toaster: false,
+      fetchRoutes: [
+        goalRoute({ supported: true, goal }),
+        managerGoalRoute(legacy),
+        { method: 'POST', path, respond: () => ({ json: { goal: { ...legacy, status: 'paused' } } }) },
+      ],
+    })
+
+    expect(await screen.findByText('Keep the prior goal')).toBeInTheDocument()
+    expect(screen.getByText('20/100 tokens')).toBeInTheDocument()
+    expect(screen.queryByText('Ship the feature')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Pause' }))
+    expect(await screen.findByRole('button', { name: 'Resume' })).toBeInTheDocument()
+    expect(fetchFake.findRequests('POST', path)).toHaveLength(1)
+    expect(fetchFake.findRequests('POST', '/api/opencode/api/session/ses_1/command')).toHaveLength(0)
   })
 })

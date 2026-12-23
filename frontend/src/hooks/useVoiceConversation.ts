@@ -17,6 +17,7 @@ import {
 import type {
   SessionInboxInfo,
   SessionMessageInfo,
+  VoiceFailureSource,
   VoicePauseReason,
   VoicePhase,
   VoiceSessionStatus,
@@ -28,79 +29,56 @@ import { useTTS } from '@/hooks/useTTS'
 import { sanitizeForTTS } from '@/lib/utils'
 import type { SttEndOfSpeechReason } from '@/lib/webSpeechRecognizer'
 import { msg, t } from '@/i18n/translate'
+import { useVoiceConversationStore } from '@/stores/voiceConversationStore'
 
-/** Everything the voice conversation loop needs from the view that owns it. */
 export interface UseVoiceConversationInput {
-  /** Id of the session the conversation belongs to. */
   sessionID: string
-  /** Server that owns the session, when it is not the local one. */
   serverId?: string
-  /** The session transcript, oldest first. */
+  sessionExists?: boolean
   messages: SessionMessageInfo[]
-  /** Prompts the user queued on the session that have not started yet. */
   pending: SessionInboxInfo[]
-  /** Reported session status for the conversation's session. */
   status: VoiceSessionStatus
-  /** Whether the session is waiting for the user to approve a tool or a form. */
   hasPendingApproval: boolean
-  /** Silence after speech, in milliseconds, that ends a turn. */
   pauseMs: number
-  /** Sends one transcribed turn to the session, queueing it while the session is busy. */
   sendTurn: (text: string, options: { busy: boolean }) => Promise<void>
-  /** Aborts the reply that the session is currently producing. */
   interrupt: () => Promise<void>
-  /** Hands a captured transcript to the composer for editing. */
   onEditInTextBox: (text: string) => void
 }
 
-/** The state, status and controls a voice conversation view renders. */
 export interface VoiceConversationController {
-  /** Whether voice mode is running, including while paused. */
   isActive: boolean
-  /** Current stage of the conversation loop. */
   phase: VoicePhase
-  /** Short status text for the conversation. */
   label: string
-  /** Action hint shown under the orb for the current phase, or an empty string. */
   hint: string
-  /** Action the orb performs in the current phase, for assistive technology. */
   orbLabel: string
-  /** Live transcript of the current dictation, or an empty string. */
   liveTranscript: string
-  /** Whether the finished or in-progress transcript can be moved into the composer. */
   canEditInTextBox: boolean
-  /** Whether voice mode is running and the agent can be stopped. */
   canStopAgent: boolean
-  /** Whether the conversation is paused while a reply was held mid-read. */
   hasHeldReading: boolean
-  /** Whether the live capture will end the turn on its own after a pause in speech. */
   isEndpointing: boolean
-  /** Notice for the user, such as unavailable speech-to-text, or null when there is none. */
+  readRepliesAloud: boolean
+  canReadRepliesAloud: boolean
   notice: string | null
-  /** Starts the conversation loop. */
   start: () => void
-  /** Stops the conversation loop and removes its session instruction. */
   exit: () => void
-  /** Stops the conversation loop and hands its transcript to the composer. */
   editInTextBox: () => void
-  /** Handles a tap on the conversation orb for the current phase. */
   tapOrb: () => void
-  /** Pauses the conversation loop until the user resumes it. */
   pause: () => void
-  /** Resumes the conversation loop, continuing a reply that was held mid-read. */
   resume: () => void
-  /** Aborts the reply the session is currently producing. */
   stopAgent: () => void
+  toggleReadRepliesAloud: () => void
 }
 
 interface VoiceConversationLatest {
   sessionID: string
   serverId?: string
+  sessionExists: boolean
   messages: SessionMessageInfo[]
   status: VoiceSessionStatus
   sendTurn: (text: string, options: { busy: boolean }) => Promise<void>
   interrupt: () => Promise<void>
   onEditInTextBox: (text: string) => void
+  readRepliesAloud: boolean
   tts: ReturnType<typeof useTTS>
 }
 
@@ -130,13 +108,19 @@ const REPLY_READ_FAILED_MESSAGE = msg('Reading the reply failed')
 
 const STT_FAILED_MESSAGE = msg('Speech recognition failed')
 
+const EMPTY_TURN_NOTICE = "Didn't hear anything, still listening"
+
+const EMPTY_QUEUE_NOTICE = "Didn't hear anything"
+
+const TRANSCRIPTION_FAILURE_LIMIT = 3
+
 const LISTENING_MAX_TURN_MS = 120_000
 
 const STT_STOP_TIMEOUT_MS = 10_000
 
 const STT_PLACEHOLDERS = ['Recording...', 'Processing...']
 
-const ORB_LABELS: Record<VoicePhase, string> = {
+const ORB_LABELS = {
   off: msg('Voice conversation'),
   listening: msg('Send now'),
   sending: msg('Sending'),
@@ -144,37 +128,24 @@ const ORB_LABELS: Record<VoicePhase, string> = {
   speaking: msg('Skip reply'),
   recording: msg('Send to queue'),
   paused: msg('Resume voice conversation'),
-}
+} satisfies Record<VoicePhase, string>
 
-/**
- * Cancels the timeout held by a ref and releases the handle.
- *
- * @param ref The ref that holds the pending timeout, if any.
- */
 function clearTimeoutRef(ref: TimeoutRef): void {
   if (ref.current === null) return
   clearTimeout(ref.current)
   ref.current = null
 }
 
-/**
- * Returns the id of the newest message of any role, which is the baseline for a
- * turn that begins now, so an earlier reply is never spoken again.
- *
- * @param messages The session transcript, oldest first.
- * @returns The newest message id, or null when the transcript is empty.
- */
+function failureNotice(source: VoiceFailureSource | null, error: string | null): string | null {
+  const message = error?.trim()
+  if (!message) return null
+  return source === 'send' ? `Couldn't send: ${message}` : message
+}
+
 function latestMessageBaseline(messages: readonly SessionMessageInfo[]): string | null {
   return messages[messages.length - 1]?.id ?? null
 }
 
-/**
- * Returns the id of the newest user message, which is the baseline for a turn
- * that starts or resumes with a reply already in flight.
- *
- * @param messages The session transcript, oldest first.
- * @returns The newest user message id, or null when the transcript has none.
- */
 function currentTurnBaseline(messages: readonly SessionMessageInfo[]): string | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
@@ -183,48 +154,22 @@ function currentTurnBaseline(messages: readonly SessionMessageInfo[]): string | 
   return null
 }
 
-/**
- * Returns the dictated words the user can still act on. The web speech engines
- * publish placeholders while they capture and transcribe, and those stand in
- * for audio rather than words, so they count as no capture at all.
- *
- * @param text The live transcript or the captured turn text.
- * @returns The trimmed text, or an empty string for a placeholder.
- */
 function capturedWords(text: string): string {
   const trimmed = text.trim()
   return STT_PLACEHOLDERS.includes(trimmed) ? '' : trimmed
 }
 
-/**
- * Describes a failed request to the user.
- *
- * @param error The rejection value.
- * @returns The error message, or a generic fallback.
- */
-function errorMessage(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : t('The turn could not be sent')
+function errorMessage(cause: unknown): string {
+  return cause instanceof Error && cause.message ? cause.message : t('The turn could not be sent')
 }
 
-/**
- * Fires the short vibration the native app uses as an impact haptic.
- */
 function fireImpactHaptic(): void {
-  if (typeof navigator === 'undefined') return
+  if (!('navigator' in globalThis)) return
   navigator.vibrate?.(10)
 }
 
-/**
- * Removes the voice instruction once any pending install has settled, skipping
- * the removal when the conversation restarted or exited in the meantime.
- *
- * @param sessionID The session that received the instruction.
- * @param serverId The server that owns the session.
- * @param epochRef The ref holding the live instruction epoch.
- * @param epoch The epoch captured when the conversation was left.
- * @param pendingPut The install request that must settle first, if any.
- */
 function removeVoiceInstructionAfterInstall(
+  removeInstruction: VoiceConversationCollaborators['removeSessionInstruction'],
   sessionID: string,
   serverId: string | undefined,
   epochRef: RefObject<number>,
@@ -235,45 +180,49 @@ function removeVoiceInstructionAfterInstall(
   void settledInstall
     .then(() => {
       if (epochRef.current !== epoch) return
-      return removeSessionInstruction(sessionID, VOICE_MODE_INSTRUCTION_KEY, serverId)
+      return removeInstruction(sessionID, VOICE_MODE_INSTRUCTION_KEY, serverId)
     })
     .catch(() => {})
 }
 
-/**
- * Names the action the orb performs, which changes while a reply is read and
- * while a reading is held after a pause.
- *
- * @param phase The current stage of the conversation loop.
- * @param canStopAgent Whether the agent can be stopped from the orb.
- * @param hasHeldReading Whether the conversation is paused mid-reply.
- * @returns The accessibility label for the orb.
- */
-function orbLabelFor(phase: VoicePhase, canStopAgent: boolean, hasHeldReading: boolean): string {
+function orbLabelFor(
+  phase: VoicePhase,
+  canStopAgent: boolean,
+  hasHeldReading: boolean,
+  canResend: boolean,
+): string {
   if (phase === 'speaking') return canStopAgent ? t('Add a message') : t(ORB_LABELS.speaking)
-  if (phase === 'paused') return hasHeldReading ? t('Continue reading') : t(ORB_LABELS.paused)
+  if (phase === 'paused') {
+    if (canResend) return t('Resend message')
+    return hasHeldReading ? t('Continue reading') : t(ORB_LABELS.paused)
+  }
   return t(ORB_LABELS[phase])
 }
 
-/**
- * Runs a hands-free voice conversation for one session: listens through
- * speech-to-text, sends each finished turn, reads every assistant message the
- * turn produces as soon as it completes — including replies to messages queued
- * while the agent works — and listens again once the turn is over. When
- * text-to-speech is unavailable each reply is marked as heard without being
- * spoken, so the loop keeps its rhythm but stays silent. The loop pauses on a
- * hidden page, on a turn that produced no speech, on a failed send and on a
- * session that needs approval, and leaves the voice instruction on the session
- * only while it runs.
- *
- * @param input The session, its transcript, status and queued prompts, and the
- * turn controls owned by the caller.
- * @returns The conversation state, its status, its orb labels and the controls for it.
- */
-export function useVoiceConversation(input: UseVoiceConversationInput): VoiceConversationController {
+export interface VoiceConversationCollaborators {
+  useStt: () => ReturnType<typeof useSTT>
+  useTts: () => ReturnType<typeof useTTS>
+  putSessionInstruction: typeof putSessionInstruction
+  removeSessionInstruction: typeof removeSessionInstruction
+  listSessionInstructionKeys: typeof listSessionInstructionKeys
+}
+
+const DEFAULT_COLLABORATORS = {
+  useStt: useSTT,
+  useTts: useTTS,
+  putSessionInstruction,
+  removeSessionInstruction,
+  listSessionInstructionKeys,
+} satisfies VoiceConversationCollaborators
+
+export function useVoiceConversation(
+  input: UseVoiceConversationInput,
+  collaborators: Partial<VoiceConversationCollaborators> = {},
+): VoiceConversationController {
   const {
     sessionID,
     serverId,
+    sessionExists = true,
     messages,
     pending,
     status,
@@ -283,8 +232,15 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
     interrupt,
     onEditInTextBox,
   } = input
-  const tts = useTTS()
-  const stt = useSTT()
+  const sttHook = collaborators.useStt ?? DEFAULT_COLLABORATORS.useStt
+  const ttsHook = collaborators.useTts ?? DEFAULT_COLLABORATORS.useTts
+  const putInstruction = collaborators.putSessionInstruction ?? DEFAULT_COLLABORATORS.putSessionInstruction
+  const removeInstruction = collaborators.removeSessionInstruction ?? DEFAULT_COLLABORATORS.removeSessionInstruction
+  const listInstructionKeys = collaborators.listSessionInstructionKeys ?? DEFAULT_COLLABORATORS.listSessionInstructionKeys
+  const tts = ttsHook()
+  const stt = sttHook()
+  const readRepliesAloud = useVoiceConversationStore((state) => state.readRepliesAloud)
+  const setReadRepliesAloud = useVoiceConversationStore((state) => state.setReadRepliesAloud)
 
   const [state, dispatch] = useReducer(reduceVoiceConversation, INITIAL_VOICE_CONVERSATION_STATE)
   const [playbackHeld, setPlaybackHeld] = useState(false)
@@ -295,6 +251,7 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
   const previousPhaseRef = useRef<VoicePhase>('off')
   const previousSttErrorRef = useRef(false)
   const activeSessionIDRef = useRef<string | null>(null)
+  const activeSessionExistsRef = useRef(false)
   const endTurnInFlightRef = useRef(false)
   const turnGenerationRef = useRef(0)
   const instructionPutRef = useRef<Promise<void> | null>(null)
@@ -311,6 +268,10 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
   const playbackHeldRef = useRef(false)
   const endTurnRef = useRef<((finalText?: string) => Promise<void>) | null>(null)
   const endRecordingRef = useRef<((finalText?: string) => Promise<void>) | null>(null)
+  const failedTurnTextRef = useRef<string | null>(null)
+  const transcriptionFailureCountRef = useRef(0)
+  const transcriptionFailedRef = useRef(false)
+  const captureStartingRef = useRef(false)
   const captureSettleRef = useRef<Array<() => void>>([])
   const exitInFlightRef = useRef(false)
   const speakTokenRef = useRef(0)
@@ -318,11 +279,13 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
   const latestRef = useRef<VoiceConversationLatest>({
     sessionID,
     serverId,
+    sessionExists,
     messages,
     status,
     sendTurn,
     interrupt,
     onEditInTextBox,
+    readRepliesAloud,
     tts,
   })
 
@@ -349,11 +312,13 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
     latestRef.current = {
       sessionID,
       serverId,
+      sessionExists,
       messages,
       status,
       sendTurn,
       interrupt,
       onEditInTextBox,
+      readRepliesAloud,
       tts,
     }
     sttRef.current = stt
@@ -418,15 +383,45 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
     if (!current || !current.isEnabled || !current.isSupported) return
     const generation = turnGenerationRef.current
     const phase = phaseRef.current
-    const started = await current.startRecording({
-      endpointing: { pauseMs, noSpeechTimeoutMs: VOICE_NO_SPEECH_TIMEOUT_MS },
-      onEndOfSpeech: handleEndOfSpeech,
-    })
+    captureStartingRef.current = true
+    let started = false
+    try {
+      started = await current.startRecording({
+        endpointing: { pauseMs, noSpeechTimeoutMs: VOICE_NO_SPEECH_TIMEOUT_MS },
+        onEndOfSpeech: handleEndOfSpeech,
+      })
+    } finally {
+      captureStartingRef.current = false
+    }
     if (started) return
     if (turnGenerationRef.current !== generation) return
     if (phaseRef.current !== phase) return
     failCapture(sttRef.current?.error ?? t(STT_FAILED_MESSAGE))
   }, [pauseMs, handleEndOfSpeech, failCapture])
+
+  const handleTranscriptionFailure = useCallback(() => {
+    const phase = phaseRef.current
+    if (phase !== 'listening' && phase !== 'recording') return
+    transcriptionFailureCountRef.current += 1
+    const message = sttRef.current?.error?.trim() || STT_FAILED_MESSAGE
+    const current = sttRef.current
+    if (current && (current.isRecording || current.isProcessing)) current.abortRecording()
+    if (transcriptionFailureCountRef.current >= TRANSCRIPTION_FAILURE_LIMIT) {
+      phaseRef.current = 'paused'
+      dispatch({ type: 'error', message, source: 'transcription' })
+      return
+    }
+    setNotice(`Couldn't transcribe that: ${message}. Still listening`)
+    if (endTurnInFlightRef.current) {
+      transcriptionFailedRef.current = true
+      return
+    }
+    if (phase === 'recording') {
+      dispatch({ type: 'record-ended' })
+      return
+    }
+    void startCapture()
+  }, [startCapture])
 
   const endTurn = useCallback(
     async (finalText?: string) => {
@@ -438,8 +433,20 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
         const text = finalText === undefined ? await stopCapture() : capturedWords(finalText)
         if (turnGenerationRef.current !== generation) return
         if (phaseRef.current !== 'listening') return
+        if (!text) {
+          if (transcriptionFailedRef.current) {
+            transcriptionFailedRef.current = false
+          } else {
+            setNotice(EMPTY_TURN_NOTICE)
+          }
+          await startCapture()
+          return
+        }
         dispatch({ type: 'transcript', text })
-        if (!text) return
+        failedTurnTextRef.current = null
+        transcriptionFailureCountRef.current = 0
+        transcriptionFailedRef.current = false
+        setNotice(null)
         const latest = latestRef.current
         const baselineId = latestMessageBaseline(latest.messages)
         fireImpactHaptic()
@@ -447,6 +454,7 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
           await latest.sendTurn(text, { busy: latest.status !== 'idle' })
         } catch (error) {
           if (turnGenerationRef.current !== generation) return
+          failedTurnTextRef.current = text
           dispatch({ type: 'send-failed', message: errorMessage(error) })
           return
         }
@@ -458,7 +466,7 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
         }
       }
     },
-    [stopCapture],
+    [stopCapture, startCapture],
   )
 
   const endRecording = useCallback(
@@ -472,13 +480,25 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
         if (turnGenerationRef.current !== generation) return
         if (phaseRef.current !== 'recording') return
         dispatch({ type: 'record-ended' })
-        if (!text) return
+        if (!text) {
+          if (transcriptionFailedRef.current) {
+            transcriptionFailedRef.current = false
+          } else {
+            setNotice(EMPTY_QUEUE_NOTICE)
+          }
+          return
+        }
+        failedTurnTextRef.current = null
+        transcriptionFailureCountRef.current = 0
+        transcriptionFailedRef.current = false
+        setNotice(null)
         const latest = latestRef.current
         fireImpactHaptic()
         try {
           await latest.sendTurn(text, { busy: latest.status !== 'idle' })
         } catch (error) {
           if (turnGenerationRef.current !== generation) return
+          failedTurnTextRef.current = text
           dispatch({ type: 'send-failed', message: errorMessage(error) })
         }
       } finally {
@@ -570,6 +590,11 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
   const turnTextValue = capturedWords(stt.transcript)
 
   useEffect(() => {
+    if (!interimText && !turnTextValue) return
+    setNotice(null)
+  }, [interimText, turnTextValue])
+
+  useEffect(() => {
     const isCapturing = state.phase === 'listening' || state.phase === 'recording'
     if (!isCapturing || !stt.isRecording || stt.isEndpointing) {
       clearListeningTimers()
@@ -612,9 +637,10 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
     }
     const spokenIds = spokenIdsRef.current
     const unspoken = listUnspokenMessages(messages, state.baselineId, spokenIds)
-    const readable = latestRef.current.tts.isEnabled
-      ? unspoken.find((message) => sanitizeForTTS(message.text).trim() !== '')
-      : undefined
+    const readable =
+      latestRef.current.tts.isEnabled && latestRef.current.readRepliesAloud
+        ? unspoken.find((message) => sanitizeForTTS(message.text).trim() !== '')
+        : undefined
     if (readable) {
       clearWorkingTimers()
       dispatch({ type: 'speak-start' })
@@ -665,6 +691,7 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
     hasPendingApproval,
     clearWorkingTimers,
     speakMessage,
+    readRepliesAloud,
   ])
 
   useEffect(() => {
@@ -697,22 +724,28 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
     invalidateTurn()
     instructionEpochRef.current += 1
     pendingTurnBaselineRef.current = null
+    failedTurnTextRef.current = null
+    transcriptionFailureCountRef.current = 0
+    transcriptionFailedRef.current = false
     spokenIdsRef.current.clear()
     speakingIdRef.current = null
     activeSessionIDRef.current = latest.sessionID
+    activeSessionExistsRef.current = latest.sessionExists
     setNotice(null)
     dispatch({
       type: 'start',
       busy: latest.status !== 'idle',
       baselineId: currentTurnBaseline(latest.messages),
     })
-    instructionPutRef.current = putSessionInstruction(
-      latest.sessionID,
-      VOICE_MODE_INSTRUCTION_KEY,
-      VOICE_MODE_INSTRUCTIONS,
-      latest.serverId,
-    ).catch(() => setNotice(t(VOICE_INSTRUCTIONS_NOTICE)))
-  }, [canStart, invalidateTurn])
+    instructionPutRef.current = latest.sessionExists
+      ? putInstruction(
+          latest.sessionID,
+          VOICE_MODE_INSTRUCTION_KEY,
+          VOICE_MODE_INSTRUCTIONS,
+          latest.serverId,
+        ).catch(() => setNotice(t(VOICE_INSTRUCTIONS_NOTICE)))
+      : null
+  }, [canStart, invalidateTurn, putInstruction])
 
   const requestPause = useCallback(
     (reason: VoicePauseReason) => {
@@ -754,6 +787,9 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
       const current = sttRef.current
       invalidateTurn()
       pendingTurnBaselineRef.current = null
+      failedTurnTextRef.current = null
+      transcriptionFailureCountRef.current = 0
+      transcriptionFailedRef.current = false
       spokenIdsRef.current.clear()
       speakingIdRef.current = null
       if (current && (current.isRecording || current.isProcessing)) current.abortRecording()
@@ -763,16 +799,19 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
         latest.tts.stop()
       }
       const capturedSessionID = activeSessionIDRef.current
+      const capturedSessionExists = activeSessionExistsRef.current
       const capturedEpoch = instructionEpochRef.current
       activeSessionIDRef.current = null
+      activeSessionExistsRef.current = false
       dispatch({ type: 'exit' })
       exitInFlightRef.current = false
       setNotice(null)
       if (capturedSessionID && draftText) latest.onEditInTextBox(draftText)
-      if (!capturedSessionID) return
+      if (!capturedSessionID || !capturedSessionExists) return
       const pendingPut = instructionPutRef.current
       instructionPutRef.current = null
       removeVoiceInstructionAfterInstall(
+        removeInstruction,
         capturedSessionID,
         latest.serverId,
         instructionEpochRef,
@@ -780,7 +819,7 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
         pendingPut,
       )
     },
-    [invalidateTurn, setHeldPlayback],
+    [invalidateTurn, removeInstruction, setHeldPlayback],
   )
 
   const readCapturedText = useCallback((): string => {
@@ -797,6 +836,11 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
   const editInTextBox = useCallback(() => {
     const phase = phaseRef.current
     if (phase === 'off' || exitInFlightRef.current) return
+    const failedText = failedTurnTextRef.current
+    if (phase === 'paused' && failedText) {
+      performExit(failedText)
+      return
+    }
     const capturedText = readCapturedText()
     if ((phase !== 'listening' && phase !== 'recording') || !capturedText) {
       performExit('')
@@ -810,8 +854,45 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
     })()
   }, [invalidateTurn, performExit, readCapturedText, stopCapture])
 
+  const resendFailedTurn = useCallback(async (text: string) => {
+    if (phaseRef.current !== 'paused' || failedTurnTextRef.current !== text) return
+    if (endTurnInFlightRef.current) return
+    const generation = turnGenerationRef.current
+    endTurnInFlightRef.current = true
+    const latest = latestRef.current
+    const busy = latest.status !== 'idle'
+    const baselineId = latestMessageBaseline(latest.messages)
+    pendingTurnBaselineRef.current = null
+    setNotice(null)
+    fireImpactHaptic()
+    dispatch({ type: 'resend', busy, baselineId })
+    try {
+      await latest.sendTurn(text, { busy })
+    } catch (error) {
+      if (turnGenerationRef.current !== generation) return
+      failedTurnTextRef.current = text
+      dispatch({ type: 'send-failed', message: errorMessage(error) })
+      return
+    } finally {
+      if (turnGenerationRef.current === generation) {
+        endTurnInFlightRef.current = false
+      }
+    }
+    failedTurnTextRef.current = null
+    if (turnGenerationRef.current !== generation) return
+    dispatch({ type: 'turn-sent', baselineId })
+  }, [])
+
   const resumeConversation = useCallback(() => {
     if (phaseRef.current !== 'paused') return
+    transcriptionFailureCountRef.current = 0
+    transcriptionFailedRef.current = false
+    const failedText = failedTurnTextRef.current
+    if (failedText) {
+      void resendFailedTurn(failedText)
+      return
+    }
+    setNotice(null)
     const latest = latestRef.current
     if (playbackHeldRef.current) {
       setHeldPlayback(false)
@@ -832,7 +913,41 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
       busy: latest.status !== 'idle' || pendingTurnBaseline !== null || hasUnspoken,
       baselineId: resumeBaseline ?? currentTurnBaseline(latest.messages),
     })
-  }, [setHeldPlayback])
+  }, [setHeldPlayback, resendFailedTurn])
+
+  const skipReading = useCallback(() => {
+    const latest = latestRef.current
+    for (const message of listUnspokenMessages(
+      latest.messages,
+      baselineIdRef.current,
+      spokenIdsRef.current,
+    )) {
+      spokenIdsRef.current.add(message.id)
+    }
+    speakTokenRef.current += 1
+    speakingIdRef.current = null
+    latest.tts.stop()
+    dispatch({ type: 'skip' })
+  }, [])
+
+  const toggleReadRepliesAloud = useCallback(() => {
+    const next = !latestRef.current.readRepliesAloud
+    latestRef.current = { ...latestRef.current, readRepliesAloud: next }
+    setReadRepliesAloud(next)
+    if (next) return
+    if (phaseRef.current === 'speaking') {
+      speakTokenRef.current += 1
+      speakingIdRef.current = null
+      latestRef.current.tts.stop()
+      dispatch({ type: 'speech-ended' })
+      return
+    }
+    if (!playbackHeldRef.current) return
+    setHeldPlayback(false)
+    speakTokenRef.current += 1
+    speakingIdRef.current = null
+    latestRef.current.tts.stop()
+  }, [setReadRepliesAloud, setHeldPlayback])
 
   const tapOrb = useCallback(() => {
     const phase = phaseRef.current
@@ -850,13 +965,7 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
         return
       case 'speaking':
         if (latest.status === 'idle') {
-          for (const message of listUnspokenMessages(latest.messages, baselineIdRef.current, spokenIdsRef.current)) {
-            spokenIdsRef.current.add(message.id)
-          }
-          speakTokenRef.current += 1
-          speakingIdRef.current = null
-          latest.tts.stop()
-          dispatch({ type: 'skip' })
+          skipReading()
           return
         }
         speakTokenRef.current += 1
@@ -873,7 +982,7 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
       default:
         return
     }
-  }, [resumeConversation])
+  }, [resumeConversation, skipReading])
 
   const stopAgent = useCallback(() => {
     void latestRef.current.interrupt()
@@ -884,6 +993,8 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
     return () => {
       invalidateTurn()
       pendingTurnBaselineRef.current = null
+      transcriptionFailureCountRef.current = 0
+      transcriptionFailedRef.current = false
       spokenIds.clear()
       speakingIdRef.current = null
       playbackHeldRef.current = false
@@ -902,6 +1013,7 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
       const pendingPut = instructionPutRef.current
       instructionPutRef.current = null
       removeVoiceInstructionAfterInstall(
+        removeInstruction,
         capturedSessionID,
         capturedServerId,
         instructionEpochRef,
@@ -909,22 +1021,30 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
         pendingPut,
       )
     }
-  }, [sessionID, clearWorkingTimers, clearSpeakingWatchdog, clearListeningTimers, invalidateTurn])
+  }, [
+    removeInstruction,
+    sessionID,
+    clearWorkingTimers,
+    clearSpeakingWatchdog,
+    clearListeningTimers,
+    invalidateTurn,
+  ])
 
   useEffect(() => {
+    if (!sessionExists) return undefined
     let cancelled = false
-    void listSessionInstructionKeys(sessionID, serverId)
+    void listInstructionKeys(sessionID, serverId)
       .then((keys) => {
         if (cancelled) return
         if (phaseRef.current !== 'off') return
         if (!keys.includes(VOICE_MODE_INSTRUCTION_KEY)) return
-        return removeSessionInstruction(sessionID, VOICE_MODE_INSTRUCTION_KEY, serverId)
+        return removeInstruction(sessionID, VOICE_MODE_INSTRUCTION_KEY, serverId)
       })
       .catch(() => {})
     return () => {
       cancelled = true
     }
-  }, [sessionID, serverId])
+  }, [listInstructionKeys, removeInstruction, sessionExists, sessionID, serverId])
 
   useEffect(() => {
     const handleVisibilityChange = () => {
@@ -938,10 +1058,13 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
     const wasError = previousSttErrorRef.current
     previousSttErrorRef.current = stt.isError
     if (!stt.isError || wasError) return
-    failCapture(stt.error ?? t(STT_FAILED_MESSAGE))
-  }, [stt.isError, stt.error, failCapture])
+    if (captureStartingRef.current) return
+    handleTranscriptionFailure()
+  }, [stt.isError, stt.error, handleTranscriptionFailure])
 
   const hasHeldReading = state.phase === 'paused' && playbackHeld
+  const hasFailedTurnText =
+    state.phase === 'paused' && state.failureSource === 'send' && failedTurnTextRef.current !== null
   const isCapturing = state.phase === 'listening' || state.phase === 'recording'
   const textInput = {
     phase: state.phase,
@@ -953,25 +1076,34 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
     error: state.error,
     failureSource: state.failureSource,
     isStartingCapture: isCapturing && stt.isStarting,
+    canResend: hasFailedTurnText,
   }
   const label = voiceConversationLabel(textInput)
   const hint = voiceConversationHint(textInput)
   const liveTranscript = isCapturing ? interimText || turnTextValue : ''
-  const canEditInTextBox = isCapturing && (interimText !== '' || turnTextValue !== '')
+  const canEditInTextBox =
+    hasFailedTurnText || (isCapturing && (interimText !== '' || turnTextValue !== ''))
   const canStopAgent = isActive && status !== 'idle'
+  const errorNotice =
+    state.phase === 'paused' && state.pauseReason === 'error'
+      ? failureNotice(state.failureSource, state.error)
+      : null
+  const shownNotice = errorNotice ?? notice
 
   return {
     isActive,
     phase: state.phase,
     label,
     hint,
-    orbLabel: orbLabelFor(state.phase, canStopAgent, hasHeldReading),
+    orbLabel: orbLabelFor(state.phase, canStopAgent, hasHeldReading, hasFailedTurnText),
     liveTranscript,
     canEditInTextBox,
     canStopAgent,
     hasHeldReading,
     isEndpointing: stt.isEndpointing,
-    notice,
+    readRepliesAloud,
+    canReadRepliesAloud: tts.isEnabled,
+    notice: shownNotice,
     start,
     exit,
     editInTextBox,
@@ -979,5 +1111,6 @@ export function useVoiceConversation(input: UseVoiceConversationInput): VoiceCon
     pause,
     resume: resumeConversation,
     stopAgent,
+    toggleReadRepliesAloud,
   }
 }

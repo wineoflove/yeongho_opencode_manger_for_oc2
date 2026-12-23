@@ -9,12 +9,12 @@ import { AlertTriangle, Loader2 } from 'lucide-react'
 import type { GitOperationKind, GitOperationState } from '@opencode-manager/shared'
 import { t, tn, msg } from '@/i18n/translate'
 
-const OPERATION_LABELS: Record<GitOperationKind, string> = {
+const OPERATION_LABELS = {
   merge: msg('Merge'),
   rebase: msg('Rebase'),
   'cherry-pick': msg('Cherry-pick'),
   revert: msg('Revert'),
-}
+} satisfies Record<GitOperationKind, string>
 
 interface GitOperationBannerProps {
   repoId: number

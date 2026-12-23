@@ -110,22 +110,26 @@ export function FloatingTTSButton({ messageId, content, isScrolledUp, onSpeakVis
     status: autoPlay ? t('Auto-play enabled.') : t('Auto-play disabled.'),
   })
   const buttonToneClasses = showStop
-    ? 'justify-center px-3 py-1.5 rounded-lg bg-destructive border border-destructive/60 shadow-destructive/30 ring-destructive/20 hover:ring-destructive/40 text-destructive-foreground'
+    ? 'bg-destructive border border-destructive/60 shadow-destructive/30 ring-destructive/20 hover:ring-destructive/40 text-destructive-foreground'
     : autoPlay
-      ? 'justify-center px-3 py-1.5 rounded-lg bg-primary border border-primary/60 shadow-primary/30 ring-primary/20 hover:ring-primary/40 text-primary-foreground'
-      : 'justify-center px-3 py-1.5 rounded-lg bg-gradient-to-br from-warning to-highlight border border-warning/60 shadow-warning/30 ring-warning/20 hover:ring-warning/40 text-warning-foreground'
+      ? 'bg-primary border border-primary/60 shadow-primary/30 ring-primary/20 hover:ring-primary/40 text-primary-foreground'
+      : 'bg-gradient-to-br from-warning to-highlight border border-warning/60 shadow-warning/30 ring-warning/20 hover:ring-warning/40 text-warning-foreground'
 
   return (
-    <button
-      onPointerDown={handlePointerDown}
-      onPointerUp={handlePointerUp}
-      onPointerLeave={handlePointerLeave}
-      className={`flex items-center transition-all duration-200 shadow-md backdrop-blur-md ring-1 ${buttonToneClasses} ${isLongPressVisual ? 'scale-95 opacity-80' : 'active:scale-95 hover:scale-105'} ${!hasContent && !autoPlay ? 'opacity-50 cursor-not-allowed' : ''}`}
-      title={pillTitle}
-      aria-label={pillAriaLabel}
-      disabled={!hasContent && !autoPlay}
-    >
-      {showStop ? <VolumeX className="w-5 h-5" /> : hasContent || autoPlay ? <Volume2 className="w-5 h-5" /> : null}
-    </button>
+      <button
+        onPointerDown={handlePointerDown}
+        onPointerUp={handlePointerUp}
+        onPointerLeave={handlePointerLeave}
+        className={`flex h-full w-full items-center justify-center rounded-lg transition-all duration-200 shadow-md ring-1 ${buttonToneClasses} ${isLongPressVisual ? 'scale-95 opacity-80' : 'active:scale-95'} ${!hasContent && !autoPlay ? 'opacity-50 cursor-not-allowed' : ''}`}
+        title={pillTitle}
+        aria-label={pillAriaLabel}
+        disabled={!hasContent && !autoPlay}
+      >
+        {showStop ? (
+          <VolumeX className="w-5 h-5" />
+        ) : hasContent || autoPlay ? (
+          <Volume2 className="w-5 h-5" />
+        ) : null}
+      </button>
   )
 }

@@ -1,13 +1,23 @@
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { useMobile } from '@/hooks/useMobile'
 import { useSettings } from '@/hooks/useSettings'
 import { useVersionCheck } from '@/hooks/useVersionCheck'
+import { useSidebarServerSelection } from '@/hooks/useSidebarServerSelection'
 import { MANAGER_COLOR_THEME_ID, OPENCODE_THEMES, isColorThemeId } from '@opencode-manager/shared/themes'
-import { Loader2 } from 'lucide-react'
+import { DEFAULT_TRANSCRIPT_VERBOSITY, UserPreferencesSchema, LOCAL_OPENCODE_SERVER_ID } from '@opencode-manager/shared/schemas'
+import { readNewSessionDefault, writeNewSessionDefault, type NewSessionDefaultMode } from '@/components/session/newSessionDefault'
+
+const themePreferenceSchema = UserPreferencesSchema.pick({ theme: true })
+const fontSizePreferenceSchema = UserPreferencesSchema.pick({ fontSize: true })
+const transcriptVerbosityPreferenceSchema = UserPreferencesSchema.pick({ transcriptVerbosity: true })
+import { ChevronRight, Loader2 } from 'lucide-react'
 import { Label } from '@/components/ui/label'
 import { Button } from '@/components/ui/button'
 import { ModelCombobox } from '@/components/model/ModelCombobox'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { RadioOptionGroup } from '@/components/ui/radio-option-group'
 import { SessionAutomationSettings } from './SessionAutomationSettings'
 import { WalkthroughSettings } from './WalkthroughSettings'
 import { ActivitySettings } from './ActivitySettings'
@@ -34,6 +44,21 @@ export function GeneralSettings() {
     const next: Locale = value === 'en' ? 'en' : 'ko'
     setLocale(next)
     updateSettings({ locale: next })
+  }
+
+  const navigate = useNavigate()
+  const [serverId] = useSidebarServerSelection()
+  const [newSessionDefault, setNewSessionDefault] = useState<NewSessionDefaultMode>(readNewSessionDefault)
+  const isLocalServer = serverId === LOCAL_OPENCODE_SERVER_ID
+  const isMobile = useMobile()
+
+  const handleNewSessionDefault = (mode: NewSessionDefaultMode) => {
+    writeNewSessionDefault(mode)
+    setNewSessionDefault(mode)
+  }
+
+  const openAllSchedules = () => {
+    navigate('/schedules')
   }
 
   if (isLoading) {
@@ -83,7 +108,10 @@ export function GeneralSettings() {
         </div>
         <Select
           value={preferences?.theme || 'dark'}
-          onValueChange={(value) => updateSettings({ theme: value as 'dark' | 'light' | 'system' })}
+          onValueChange={(value) => {
+            const parsedTheme = themePreferenceSchema.safeParse({ theme: value })
+            if (parsedTheme.success) updateSettings({ theme: parsedTheme.data.theme })
+          }}
         >
           <SelectTrigger id="appearance" className="w-full shrink-0 sm:w-40">
             <SelectValue placeholder={t('Select a theme')} />
@@ -143,6 +171,34 @@ export function GeneralSettings() {
         </Select>
       </div>
 
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+        <div className="min-w-0 space-y-0.5">
+          <Label htmlFor="fontSize">{t('Font size')}</Label>
+          <p className="text-sm text-muted-foreground">
+            {t('Scale text and spacing across the app')}
+          </p>
+        </div>
+        <Select
+          value={preferences?.fontSize ?? 'medium'}
+          onValueChange={(value) => {
+            const parsedFontSize = fontSizePreferenceSchema.safeParse({ fontSize: value })
+            if (parsedFontSize.success && parsedFontSize.data.fontSize) {
+              updateSettings({ fontSize: parsedFontSize.data.fontSize })
+            }
+          }}
+        >
+          <SelectTrigger id="fontSize" className="w-full shrink-0 sm:w-40">
+            <SelectValue placeholder={t('Select a font size')} />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="small">{t('Small')}</SelectItem>
+            <SelectItem value="medium">{t('Default')}</SelectItem>
+            <SelectItem value="large">{t('Large')}</SelectItem>
+            <SelectItem value="xlarge">{t('Extra large')}</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+
       <div className="space-y-2">
         <div className="space-y-0.5">
           <Label htmlFor="sessionDefaultModel">{t('Default session model')}</Label>
@@ -171,6 +227,28 @@ export function GeneralSettings() {
           <p role="alert" className="text-sm text-destructive">{t('Could not save the default session model.')}</p>
         )}
       </div>
+
+      {isMobile && (
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+          <div className="min-w-0 space-y-0.5">
+            <Label>{t('Start new sessions in')}</Label>
+            <p className="text-sm text-muted-foreground">
+              {t('Choose which project the phone home opens with')}
+            </p>
+          </div>
+          <div className="shrink-0">
+            <RadioOptionGroup
+              name="new-session-default"
+              value={newSessionDefault}
+              onChange={handleNewSessionDefault}
+              options={[
+                { value: 'recent-project', label: t('Most recent project') },
+                { value: 'default-directory', label: t('Default project') },
+              ]}
+            />
+          </div>
+        </div>
+      )}
 
       <div className="divide-y divide-border">
         <div className="flex items-start justify-between gap-4 py-3">
@@ -203,6 +281,33 @@ export function GeneralSettings() {
 
         {!preferences?.simpleChatMode && (
           <>
+            <div className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+              <div className="min-w-0 space-y-1">
+                <Label htmlFor="transcriptVerbosity">{t('Transcript verbosity')}</Label>
+                <p className="text-sm text-muted-foreground">
+                  {t('How much tool activity the chat shows. Low rolls tool calls into one summary line you can expand.')}
+                </p>
+              </div>
+              <Select
+                value={preferences?.transcriptVerbosity ?? DEFAULT_TRANSCRIPT_VERBOSITY}
+                onValueChange={(value) => {
+                  const parsedVerbosity = transcriptVerbosityPreferenceSchema.safeParse({ transcriptVerbosity: value })
+                  if (parsedVerbosity.success && parsedVerbosity.data.transcriptVerbosity) {
+                    updateSettings({ transcriptVerbosity: parsedVerbosity.data.transcriptVerbosity })
+                  }
+                }}
+              >
+                <SelectTrigger id="transcriptVerbosity" className="w-full shrink-0 sm:w-40">
+                  <SelectValue placeholder={t('Select a verbosity level')} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="low">{t('Low')}</SelectItem>
+                  <SelectItem value="medium">{t('Medium')}</SelectItem>
+                  <SelectItem value="high">{t('High')}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
             <div className="flex items-start justify-between gap-4 py-3">
               <div className="min-w-0 space-y-0.5">
                 <Label htmlFor="showReasoning">{t('Show reasoning')}</Label>
@@ -219,9 +324,9 @@ export function GeneralSettings() {
 
             <div className="flex items-start justify-between gap-4 py-3">
               <div className="min-w-0 space-y-0.5">
-                <Label htmlFor="groupToolCalls">{t('Group exploration')}</Label>
+                <Label htmlFor="groupToolCalls">{t('Group tool calls')}</Label>
                 <p className="text-sm text-muted-foreground">
-                  {t('Collapse consecutive reads, searches, and fetches into one summary line')}
+                  {t('Collapse tool activity into summary lines. Off shows every tool call on its own.')}
                 </p>
               </div>
               <Switch
@@ -259,6 +364,22 @@ export function GeneralSettings() {
               />
             </div>
           </>
+        )}
+
+        {isLocalServer && (
+          <button
+            type="button"
+            onClick={openAllSchedules}
+            className="flex w-full items-center justify-between gap-4 py-3 text-left"
+          >
+            <span className="min-w-0 space-y-0.5">
+              <span className="block text-sm font-medium text-foreground">{t('All schedules')}</span>
+              <span className="block text-sm text-muted-foreground">
+                {t('Manage scheduled jobs across repositories')}
+              </span>
+            </span>
+            <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+          </button>
         )}
       </div>
 

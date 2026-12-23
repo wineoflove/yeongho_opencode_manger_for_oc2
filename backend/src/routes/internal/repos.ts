@@ -1,5 +1,4 @@
 import { Hono } from 'hono'
-import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import type { Database } from 'bun:sqlite'
 import { isAbsolute } from 'path'
 import { z } from 'zod'
@@ -11,7 +10,6 @@ import { cloneRepo, initLocalRepo } from '../../services/repo'
 import { logger } from '../../utils/logger'
 import { getErrorMessage, getStatusCode } from '../../utils/error-utils'
 
-/** Rejects HTTP(S) clone URLs that embed credentials, a query or a fragment; Manager's stored credentials are used instead. */
 function hasEmbeddedSecret(repoUrl: string): boolean {
   if (!/^https?:\/\//i.test(repoUrl)) return false
   try {
@@ -29,7 +27,9 @@ const InternalRepoRequestSchema = z.union([
   z.object({ localPath: z.string().trim().min(1).refine(isAbsolute, 'localPath must be absolute') }).strict(),
 ])
 
-export function createInternalRepoRoutes(db: Database, settingsService: SettingsService, gitAuthService: GitAuthService) {
+export type InternalRepoRoutesSettings = Pick<SettingsService, 'getSettings'>
+
+export function createInternalRepoRoutes(db: Database, settingsService: InternalRepoRoutesSettings, gitAuthService: GitAuthService) {
   const app = new Hono()
 
   app.get('/', (c) => {
@@ -57,7 +57,7 @@ export function createInternalRepoRoutes(db: Database, settingsService: Settings
       return c.json(repo)
     } catch (error) {
       logger.error('Failed to clone internal repo:', error)
-      return c.json({ error: getErrorMessage(error) }, getStatusCode(error) as ContentfulStatusCode)
+      return c.json({ error: getErrorMessage(error) }, getStatusCode(error))
     }
   })
 
