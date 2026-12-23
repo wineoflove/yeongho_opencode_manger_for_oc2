@@ -2,6 +2,8 @@
 
 맥미니에서 운영 중인 OC2 환경을 다른 Mac(Apple Silicon)에 같은 구성으로 설치하는 절차입니다. 현재 설치 기준은 2026-12-23 맥미니에서 함께 동작을 확인한 OCM 1.2.0, OC2 2.6.7-ocm-pool.45, CLIProxy 8.1.36, Headroom 0.46.0입니다. **이미 설치한 Mac을 이 기준으로 올리려면 [12.0](#120-이미-설치한-mac을-현재-기준으로-올리기)을 따릅니다.** 설치한 뒤의 개발 도구·MCP·스킬 업데이트는 [OC2 Mac 도구 업데이트 가이드](oc2-mac-tool-updates.md)를 따릅니다.
 
+**Mac Studio에서 Goal을 사용할 때:** 처음 설치하는 경우에는 [4.4-A](#44-a-신규-설치)에서 설정을 가져온 뒤 [9.3](#93-내장-goal-확인)에서 확인합니다. 이미 설치한 경우에는 OCM 버전이 `1.2.0`으로 같아도 [12.1](#121-ocm-manager)의 전환 절차를 확인하세요. 버전 번호만으로는 기존 Manager 목표와 내장 Goal을 구분할 수 없습니다.
+
 설치 범위:
 
 1. OC2 커스텀(native) + OCM(Manager) 포크. 이후 업데이트할 수 있도록 각 리포지토리를 `origin`·`upstream`으로 연결합니다.
@@ -1246,6 +1248,20 @@ Assistant 세션에서 다음을 확인합니다.
 - `playwright`를 뺀 MCP 7개가 모두 connected인지 확인합니다. `playwright`는 비활성으로 보이는 것이 정상입니다. 설정 화면이나 세션의 도구 목록에서 볼 수 있습니다.
 - `ocm` 도구의 `learning_search`로 학습 저장소가 검색되는지 확인합니다. `sourceRoot`가 `$W/.opencode/learnings/entries`여야 합니다.
 
+### 9.3 내장 Goal 확인
+
+Goal 버튼, `/goal`, `ulw`는 하나의 OpenCode 세션 목표를 공유합니다. 기본 에이전트는 그대로 두며 일반 대화에서는 목표를 자동 생성하지 않습니다.
+
+1. **설치 파일**: `ultrawork` 스킬과 `sisyphus`·`hephaestus` 지침은 `ocm-workspace-config`에서 가져옵니다. `oc2-macmini-bundle.tgz`를 다시 풀어도 이 세 파일은 바뀌지 않습니다. 아래 명령은 내장 Goal 전환 당시의 세 파일을 비교합니다. 이후 변경이나 이 Mac의 수정으로 다르다면 덮어쓰지 말고 [12.5](#125-워크스페이스-설정스킬)에서 차이를 확인합니다.
+
+   ```bash
+   (cd "$W" && shasum -a 256 -c "$S/port/deploy/new-mac/goal-instructions.sha256")
+   ```
+
+2. **실행 중인 지침**: 새 Assistant 세션에서 `ultrawork` 스킬이 내장 Goal을 사용하도록 안내하는지, `get_goal`이 조회 오류 없이 현재 목표 또는 `null`을 반환하는지 확인합니다. `null`은 아직 목표가 없다는 뜻입니다. 조회에 실패한 경우에는 새 목표를 만들지 않습니다.
+3. **동작**: 실제 모델 사용이 가능한 경우에만 별도의 일반 세션에서 작은 작업을 Goal 버튼이나 `/goal <목표>` 중 하나로 시작합니다. 같은 세션의 `get_goal`과 목표 표시가 일치해야 합니다. 작업 중 `/goal pause`로 일시정지한 뒤 사용자가 원할 때만 `/goal resume`으로 재개합니다. `ulw`로 시작한 작업에 같은 `/goal`을 다시 보내지 않습니다.
+4. **완료와 자동 지속**: `update_goal`의 `complete` 요청은 강제 완료가 아닙니다. 내장 검토가 작업을 더 요구할 때 입력 없이 후속 작업이 시작되는지, 완료 판정 후 `complete`가 되는지 구분해 확인합니다. 첫 검토에서 완료되면 자동 지속은 확인하지 못한 것입니다.
+
 ---
 
 ## 10. 학습·점검 스케줄 (범위 3)
@@ -1380,6 +1396,7 @@ grep -rlI "$(jq -r .sourceHome $S/run/new-mac-meta/manifest.json)" $S/bin $U/app
 | 추론 | [ ] 프록시 계정 등록(8.3) | [ ] Assistant에서 OpenAI·Anthropic 모델이 각각 응답(8.4) |
 | MCP | [ ] `opencode.jsonc`에 8개 등록 | [ ] Assistant에서 7개 connected(`playwright`는 비활성) |
 | 스킬·에이전트 | [ ] 전역 38 + Manager 생성 5 파일 존재 | [ ] Assistant 스킬 목록에 43개, subagent 목록 표시 |
+| 내장 Goal | [ ] [9.3](#93-내장-goal-확인)의 지침 3개 대조 | [ ] 목표 조회·생성·일시정지·재개·내장 검토 결과를 각각 확인 |
 | GitHub | [ ] 터미널(3.2)과 Manager(8.5)에 같은 토큰 등록 | [ ] 두 곳의 `gh api user --jq .login` 결과가 같고 `permissions.push`가 `true` |
 | 저장소 | [ ] `port`·`oc2-custom`의 origin·upstream 연결 | — |
 | 설정 브랜치 | [ ] 로컬 HEAD와 `origin/<브랜치>`가 같음 | [ ] 미커밋 변경 없음(`status --short` 출력 없음) |
@@ -1398,7 +1415,7 @@ grep -rlI "$(jq -r .sourceHome $S/run/new-mac-meta/manifest.json)" $S/bin $U/app
 맥미니에서 검증해 게시한 버전으로 이 Mac의 OCM과 OC2를 **함께** 올리는 절차입니다. 이 Mac에서 새 버전을 직접 만들거나 병합할 필요는 없습니다.
 
 - **OCM 1.2.0은 OC2 2.6.6 이상이 필요합니다.** 이전 OC2 위에 OCM만 먼저 올리지 않습니다.
-- **Manager DB 구조가 바뀝니다.** 되돌릴 때 이전 dist만 복구하면 세션 고정 같은 기능이 오류를 냅니다. 이전 dist·`staging.env`·DB를 함께 되돌립니다.
+- **1.2.0 이전에서 올릴 때는 Manager DB 구조가 바뀝니다.** 되돌릴 때 이전 dist만 복구하면 세션 고정 같은 기능이 오류를 냅니다. 이전 dist·`staging.env`·DB를 함께 되돌립니다. 이미 1.2.0에서 내장 Goal로만 전환하는 경우에는 DB 구조나 OC2 바이너리를 바꾸지 않습니다. [12.1](#121-ocm-manager)을 따르세요.
 - 1~2단계는 운영 중에 해도 됩니다. 3단계에서 OC2가 재시작되므로 **활성 세션이 0일 때, OC2 대화가 아닌 일반 터미널(zsh)에서** 진행합니다.
 - 같은 터미널에서 이어서 실행합니다. 새 터미널을 열었다면 [1](#1-경로-규칙과-공통-변수)의 공통 변수를 설정하고 `N=<1단계에서 출력된 경로>`를 다시 지정한 뒤 `set -a; . $N/versions.env; set +a`를 실행합니다.
 
@@ -1536,6 +1553,19 @@ curl -s http://127.0.0.1:$MANAGER_PORT/api/health | jq '{status, opencodeManager
 
 ### 12.1 OCM (Manager)
 
+**기존 Mac Studio에서 내장 Goal로 전환할 때**
+
+1. 일반 터미널에서 `git -C "$S/port" status --short`가 비어 있는지 확인합니다. 기존 Manager 목표가 있으면 전환 전에 상태별 건수를 기록하고 `active` 작업은 먼저 마칩니다. `session_goals` 테이블이 없는 설치에서는 새로 만들지 않습니다.
+
+   ```bash
+   sqlite3 -readonly "$S/data/db/opencode-manager.db" "SELECT name FROM sqlite_master WHERE type='table' AND name='session_goals';"
+   # 테이블이 있을 때만 실행
+   sqlite3 -readonly "$S/data/db/opencode-manager.db" 'SELECT status, count(*) FROM session_goals GROUP BY status;'
+   ```
+
+2. [12.5](#125-워크스페이스-설정스킬)에 따라 `origin/macmini`에서 `.config/opencode/skills/ultrawork/SKILL.md`, `.config/opencode/agents/sisyphus.md`, `.config/opencode/agents/hephaestus.md`의 변경만 검토합니다. 기존 세 파일을 백업하고 이 Mac의 수정은 보존하세요. `plugins/ocm-manager.js`는 Manager가 시작할 때 생성하므로 복사하지 않습니다.
+3. 활성 세션이 없을 때 아래 절차로 OCM을 업데이트하고, 새로 작업을 시작하기 전에 세 지침도 이 Mac의 전용 브랜치에 반영합니다. [9.3](#93-내장-goal-확인)과 기존 목표 건수를 확인합니다. 이전 OCM으로 되돌릴 경우 세 지침도 함께 복구합니다.
+
 ```bash
 cd $S/port
 git status --short                       # 비어 있어야 함
@@ -1548,7 +1578,11 @@ $S/bin/deploy-oc2-code.sh                # 활성 세션 0 확인 → dist 백�
 - 이 방법은 **OC2를 바꾸지 않고 OCM 코드만 올릴 때** 씁니다. OC2 버전도 함께 올라가면 [12.0](#120-이미-설치한-mac을-현재-기준으로-올리기)을 따릅니다. 먼저 새 OCM이 요구하는 최소 버전(`shared/src/opencode/release.ts`의 `OPENCODE_MIN_VERSION`)을 확인합니다. OCM 1.2.0은 2.6.6 이상이 필요합니다.
 - `deploy-oc2-code.sh`는 실패하면 이전 dist만 되돌립니다. **Manager DB는 자동으로 되돌리지 않습니다.** 새 버전이 DB 구조를 바꿨다면 이전 dist만으로는 일부 기능이 실패하므로, 스크립트가 남긴 DB 사본(`run/oc2-backup-<시각>/db/`)도 함께 복구해야 합니다. 1.2.0이 그런 경우입니다.
 
-upstream 변경을 포크에 반영할 때는 `git fetch upstream` 후 별도 브랜치에서 병합하고, 검사(`pnpm lint`, `pnpm typecheck`, `pnpm test`)를 거친 다음 `origin/main`에 push합니다. 1.2.0부터 lint는 ESLint 대신 Oxlint입니다. upstream 1.2.0은 Manager의 목표 기능과 `session_goals` 테이블을 없앴지만 우리 포크는 유지합니다. 병합할 때 테이블을 지우는 `202610291200-drop-session-goals` 마이그레이션이 들어오지 않게 합니다.
+upstream 변경을 포크에 반영할 때는 `git fetch upstream` 후 별도 브랜치에서 병합하고, 검사(`pnpm lint`, `pnpm typecheck`, `pnpm test`)를 거친 다음 `origin/main`에 push합니다. 1.2.0부터 lint는 ESLint 대신 Oxlint입니다.
+
+Goal 버튼, `/goal`, `ulw`는 모두 OpenCode 내장 목표를 사용합니다. `ultrawork`의 `get_goal`, `create_goal`, `update_goal`은 현재 세션의 `opencode.goal` 조회와 `goal` 명령을 연결할 뿐입니다. `complete` 요청은 완료 상태를 강제로 바꾸지 않습니다. 내장 검토가 완료를 판정하며, 서버 재시작으로 일시정지된 목표는 사용자가 확인한 뒤 `/goal resume`으로 재개합니다.
+
+이전 Manager의 `session_goals` 테이블은 기록 보존용입니다. 병합할 때 `202610291200-drop-session-goals`를 적용하지 마세요. 전환 전 백업과 상태별 건수를 확인하고, 기존 실행 중 목표는 먼저 마무리합니다. 일시정지된 과거 목표는 자동으로 재개하거나 내장 목표로 복사하지 않습니다. 이어서 처리하려면 사용자가 해당 세션과 목표를 확인한 뒤 새 내장 목표를 명시적으로 시작해야 합니다. 이전 Manager 전용 감사 모델·토큰 예산·자동 복구 설정은 내장 목표에 적용되지 않습니다.
 
 ### 12.2 OC2 native
 
