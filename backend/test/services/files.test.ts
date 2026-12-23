@@ -211,6 +211,23 @@ describe('files service', () => {
   })
 
   describe('uploadFile', () => {
+    it.each([
+      ['data.json', 'application/json;charset=utf-8', 'application/json'],
+      ['data.xml', 'application/xml; charset=utf-8', 'application/xml'],
+      ['notes.txt', 'text/plain;charset=utf-8', 'text/plain'],
+    ])('accepts %s uploaded as %s', async (name, type, mimeType) => {
+      const result = await uploadFile(relativeRoot, new File(['{}'], name, { type }))
+
+      expect(result.mimeType).toBe(mimeType)
+      expect(await readLines(`${relativeRoot}/${name}`)).toBe('{}')
+    })
+
+    it('rejects a disallowed type that carries parameters', async () => {
+      const file = new File(['x'], 'data.bin', { type: 'application/x-msdownload;charset=utf-8' })
+
+      await expect(uploadFile(relativeRoot, file)).rejects.toThrow('File type not allowed')
+    })
+
     it('writes a file and returns its metadata', async () => {
       const file = new File(['hello'], 'hello.txt', { type: 'text/plain' })
 

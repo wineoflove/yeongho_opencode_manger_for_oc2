@@ -75,7 +75,7 @@ try {
           name: 'limit.txt',
           path: 'upload/limit.txt',
           size,
-          mimeType: 'text/plain;charset=utf-8',
+          mimeType: 'text/plain',
         })
       } else {
         assert.equal(response.status, 500)

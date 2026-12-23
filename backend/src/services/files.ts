@@ -177,12 +177,16 @@ export async function getFile(
   }
 }
 
+function stripMimeParameters(mimeType: string): string {
+  return mimeType.replace(/;.*$/s, '').trim().toLowerCase()
+}
+
 export async function uploadFile(userPath: string, file: File, relativePath?: string): Promise<FileUploadResult> {
   if (file.size > FILE_LIMITS.MAX_UPLOAD_SIZE_BYTES) {
     throw new Error('File too large')
   }
   
-  const mimeType = file.type || getKnownMimeType(file.name) || 'text/plain'
+  const mimeType = stripMimeParameters(file.type) || getKnownMimeType(file.name) || 'text/plain'
   if (!ALLOWED_MIME_TYPES.some((allowed) => allowed === mimeType) && !mimeType.startsWith('text/')) {
     throw new Error('File type not allowed')
   }
