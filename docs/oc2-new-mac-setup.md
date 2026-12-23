@@ -1,6 +1,6 @@
 # OC2 새 Mac 설치 가이드
 
-맥미니에서 운영 중인 OC2 환경을 다른 Mac(Apple Silicon)에 같은 구성으로 설치하는 절차입니다. OC2와 CLIProxy의 설치 기준은 2026-12-22 맥미니에서 검증한 실행 파일과 일치합니다. 설치한 뒤의 개발 도구·MCP·스킬 업데이트는 [OC2 Mac 도구 업데이트 가이드](oc2-mac-tool-updates.md)를 따릅니다.
+맥미니에서 운영 중인 OC2 환경을 다른 Mac(Apple Silicon)에 같은 구성으로 설치하는 절차입니다. 현재 설치 기준은 2026-12-23 맥미니에서 함께 동작을 확인한 OCM 1.2.0, OC2 2.6.7-ocm-pool.45, CLIProxy 8.1.36, Headroom 0.46.0입니다. **이미 설치한 Mac을 이 기준으로 올리려면 [12.0](#120-이미-설치한-mac을-현재-기준으로-올리기)을 따릅니다.** 설치한 뒤의 개발 도구·MCP·스킬 업데이트는 [OC2 Mac 도구 업데이트 가이드](oc2-mac-tool-updates.md)를 따릅니다.
 
 설치 범위:
 
@@ -34,7 +34,7 @@ OC2 ─▶ MCP  context7 :CONTEXT7 · firecrawl :FIRECRAWL · markitdown :MARKIT
 | 구성 요소 | 버전을 정하는 곳 | 원본 |
 | --- | --- | --- |
 | OC2 native | `OC2_VERSION`, `OC2_SHA256` | `wineoflove/yeongho_opencode2` Release `v<OC2_VERSION>`(바이너리)와 같은 태그의 소스, upstream `anomalyco/opencode` |
-| OCM (Manager) | 포크 `main` 최신 커밋 | `wineoflove/yeongho_opencode_manger_for_oc2`, upstream `chriswritescode-dev/opencode-manager` |
+| OCM (Manager) | 포크 `main` 최신 커밋(현재 1.2.0, OC2 2.6.6 이상 필요) | `wineoflove/yeongho_opencode_manger_for_oc2`, upstream `chriswritescode-dev/opencode-manager` |
 | 맥미니 운영 파일 번들 | `deploy/new-mac/oc2-macmini-bundle.tgz`(`SHA256SUMS`로 검증) | 이 저장소 (비밀값 제외) |
 | 워크스페이스 설정·스킬·학습 저장소 | 처음 설치 때 `macmini` 브랜치 → 이후 이 Mac 전용 `<기기명>-<계정명>` 브랜치 | `wineoflove/ocm-workspace-config` (비공개) |
 | CLIProxyAPI | `CLIPROXY_VERSION`, `CLIPROXY_TGZ_SHA256`, `CLIPROXY_BIN_SHA256` | `router-for-me/CLIProxyAPI` GitHub Releases |
@@ -248,7 +248,7 @@ bun --version; pnpm --version; node --version; uv --version
 
 새 셸이 열렸으므로 [1](#1-경로-규칙과-공통-변수)의 공통 변수를 다시 설정합니다. `bun --version`과 `pnpm --version`이 `versions.env`의 값과 같아야 합니다.
 
-`bun` 패키지는 설치 스크립트로 네이티브 실행 파일을 연결하므로 이 명령에 `--ignore-scripts`를 붙이지 않습니다. OCM 포크와 `$T/lsp`처럼 `package.json`의 `packageManager`로 pnpm 버전을 고정한 폴더에서는, pnpm 10이 그 고정 버전을 자동으로 받아 실행합니다. 따라서 그런 폴더의 pnpm 버전은 `PNPM_VERSION`과 다를 수 있으며, 이는 정상입니다.
+`bun` 패키지는 설치 스크립트로 네이티브 실행 파일을 연결하므로 이 명령에 `--ignore-scripts`를 붙이지 않습니다. OCM 포크와 `$T/lsp`처럼 `package.json`의 `packageManager`로 pnpm 버전을 고정한 폴더에서는, pnpm이 그 고정 버전을 자동으로 받아 실행합니다. 따라서 그런 폴더의 pnpm 버전은 `PNPM_VERSION`과 다를 수 있으며, 이는 정상입니다.
 
 OC2를 소스에서 빌드할 때 쓰는 Bun은 4.3 B에서 따로 받습니다.
 
@@ -855,7 +855,9 @@ node $U/apps/mcp-shared/bin/smoke.mjs        # 도구 목록·동시 접속·Hos
 node $U/apps/mcp-shared/bin/call-smoke.mjs   # 실제 도구 호출 (Exa·Firecrawl 크레딧을 소량 사용)
 ```
 
-### 7.2 Playwright MCP (Chrome 확장 방식)
+### 7.2 Playwright MCP (Chrome 확장 방식, 선택)
+
+설치 기준에서는 `playwright`가 등록만 되어 있고 비활성(`disabled: true`)입니다. 웹 작업은 7.6의 agent-browser와 chrome-devtools를 씁니다. Playwright MCP를 직접 켜서 쓸 때만 이 절을 진행하고, 아니면 [7.3](#73-codegraph)으로 넘어갑니다.
 
 **[직접]**
 1. Chrome을 설치하고, 사용할 프로필에 **Playwright MCP Bridge** 확장을 설치합니다.
@@ -894,7 +896,7 @@ node $U/apps/mcp-shared/bin/call-smoke.mjs   # 실제 도구 호출 (Exa·Firecr
    grep -n 'user-data-dir\|profile-dir-name' $T/playwright-mcp
    ```
 
-완료 확인: 토큰 파일이 `600`인지 `stat -f '%Lp %N' $U/.local/share/opencode-manager/secrets/playwright-extension-token`으로 봅니다. 연결은 Manager를 띄운 뒤 Assistant에게 "Playwright MCP로 `about:blank`를 열고 snapshot을 찍어 줘"라고 요청해 확인합니다. 지정한 프로필의 Chrome 창에 새 탭이 열려야 합니다.
+완료 확인: 토큰 파일이 `600`인지 `stat -f '%Lp %N' $U/.local/share/opencode-manager/secrets/playwright-extension-token`으로 봅니다. 연결은 `opencode.jsonc`에서 `playwright`의 `disabled`를 `false`로 바꾸고 Manager를 띄운 뒤 Assistant에게 "Playwright MCP로 `about:blank`를 열고 snapshot을 찍어 줘"라고 요청해 확인합니다. 지정한 프로필의 Chrome 창에 새 탭이 열려야 합니다.
 
 ### 7.3 codegraph
 
@@ -1074,8 +1076,8 @@ chmod 700 $S/bin/*.sh
 plutil -lint $U/Library/LaunchAgents/io.wineoflove.ocm2.backend.plist
 launchctl bootstrap gui/$(id -u) $U/Library/LaunchAgents/io.wineoflove.ocm2.backend.plist
 $S/bin/restart.sh && $S/bin/status.sh
-curl -s http://127.0.0.1:$MANAGER_PORT/api/health | jq '{status, database, opencode, opencodeVersion, opencodeVersionSupported}'
-# opencodeVersion이 $OC2_VERSION, opencodeVersionSupported: true
+curl -s http://127.0.0.1:$MANAGER_PORT/api/health | jq '{status, database, opencode, opencodeManagerVersion, opencodeVersion, opencodeVersionSupported}'
+# opencodeManagerVersion 1.2.0, opencodeVersion이 $OC2_VERSION, opencodeVersionSupported: true
 tail -50 $S/run/backend.log
 ```
 
@@ -1083,7 +1085,7 @@ tail -50 $S/run/backend.log
 
 **[직접]**
 1. 브라우저에서 `http://<새맥IP>:<MANAGER_PORT>`에 접속해 관리자 계정으로 로그인합니다. 로그인되지 않으면 [8.6](#86-관리자-비밀번호-재설정)을 봅니다.
-2. **설정 → Providers → 프록시 계정**에서 Claude와 OpenAI 계정을 추가합니다. OAuth 페이지에서 로그인한 뒤 리디렉션 URL을 붙여 넣습니다.
+2. **설정 → 제공자 → AI 계정**에서 Claude와 OpenAI 계정을 추가합니다. OAuth 페이지에서 로그인한 뒤 리디렉션 URL을 붙여 넣습니다.
 3. 완료 확인: 계정 수가 추가한 계정 수와 같아야 합니다.
 
    ```bash
@@ -1115,7 +1117,7 @@ tail -30 $S/run/headroom/headroom.log; tail -30 $S/cliproxy/package/logs/stderr.
 [3](#3-github-토큰-새-mac-전용)에서 발급한 **이 Mac 전용 classic 토큰**을 등록합니다.
 
 **[직접]**
-1. **설정 → Git 설정 → Git 자격 증명 추가**
+1. **설정 → Git → Git 자격 증명 추가**
 2. 이름 `github-<기기명>-<계정명>`, Host `github.com`, 유형 PAT, 토큰을 입력하고 기본 자격 증명으로 지정합니다.
 
 완료 확인: Assistant 세션에서 3.2와 같은 검사를 실행합니다. 에이전트에게 "아래 명령을 실행하고 결과를 그대로 보여 줘"라고 요청해도 됩니다.
@@ -1228,7 +1230,7 @@ done
 
 ### 9.1 Manager에 리포지토리 등록
 
-이후 업데이트 작업을 Manager 세션에서 하려면 두 소스 체크아웃을 로컬 리포지토리로 등록합니다. UI의 **리포지토리 추가 → 로컬 폴더**를 쓰거나, Assistant에게 다음과 같이 요청합니다(`<S>`는 이 Mac의 `$S` 값).
+이후 업데이트 작업을 Manager 세션에서 하려면 두 소스 체크아웃을 로컬 리포지토리로 등록합니다. UI의 **저장소 추가 → 저장소 유형: 로컬**에서 절대경로를 입력하거나(휴대전화에서는 저장소 목록이 `/repos`에 있습니다), Assistant에게 다음과 같이 요청합니다(`<S>`는 이 Mac의 `$S` 값).
 
 > `ocm` request로 `POST /repos`에 `{ "localPath": "<S>/port" }`와 `{ "localPath": "<S>/data/workspace/repos/oc2-custom" }`를 등록하고, 이름을 각각 "OCM for OC2", "OC2 custom"으로 바꿔 줘.
 
@@ -1241,7 +1243,7 @@ Assistant 세션에서 다음을 확인합니다.
 - 스킬 목록에 전역 38개가 보이는지 확인합니다: `ast-grep`, `better-*` 7종, `cloudflare-tunnel-routing`, `comment-checker`, `deep-research`, `dependency-auditor`, `docx`, `gh-issues`, `github`, `hallmark-marketing`, `impeccable-review`, `indirect-prompt-injection`, `lsp`, `mcp-builder`, `mcp-dependency-review`, `mcporter`, `pdf`, `pptx`, `receiving-code-review`, `self-improvement`, `senior-architect`, `setup-writing-style`, `skill-creator`, `skill-security-auditor`, `skill-validation`, `tmux`, `typescript`, `ui-automation`, `ultrawork`, `webapp-testing`, `xlsx`.
 - Manager 생성 스킬 5개(`repo-management`, `schedule-management`, `notifications`, `manager-settings`, `session-management`)가 보이는지 확인합니다.
 - subagent 목록에 `explorer`, `librarian`, `oracle`, `metis`, `momus`, `reviewer`, `looker`, `junior-*`가 있는지 확인합니다.
-- MCP 8개가 모두 connected인지 확인합니다. 설정 화면이나 세션의 도구 목록에서 볼 수 있습니다.
+- `playwright`를 뺀 MCP 7개가 모두 connected인지 확인합니다. `playwright`는 비활성으로 보이는 것이 정상입니다. 설정 화면이나 세션의 도구 목록에서 볼 수 있습니다.
 - `ocm` 도구의 `learning_search`로 학습 저장소가 검색되는지 확인합니다. `sourceRoot`가 `$W/.opencode/learnings/entries`여야 합니다.
 
 ---
@@ -1361,7 +1363,7 @@ for l in io.wineoflove.ocm2.backend com.aion.ocm.claude-proxy io.wineoflove.ocm2
   launchctl print gui/$(id -u)/$l 2>/dev/null | awk '/^\tstate = /{s=$3} /^\tpid = /{p=$3} END{print (s ? s : "미등록") (p ? " (pid " p ")" : "")}'
 done
 bash $S/port/deploy/new-mac/check-ports.sh $S/env/ports.env
-curl -s http://127.0.0.1:$MANAGER_PORT/api/health | jq -r '.status + " " + .opencodeVersion'
+curl -s http://127.0.0.1:$MANAGER_PORT/api/health | jq -r '.status + " OCM " + .opencodeManagerVersion + " OC2 " + .opencodeVersion'
 curl -s http://127.0.0.1:$HEADROOM_PORT/health | jq -r '.status + " " + .version'
 jq -r '.mcp.servers | keys | length' $W/.config/opencode/opencode.jsonc                # 8
 git -C $S/port remote -v; git -C $W/repos/oc2-custom remote -v
@@ -1374,9 +1376,9 @@ grep -rlI "$(jq -r .sourceHome $S/run/new-mac-meta/manifest.json)" $S/bin $U/app
 | --- | --- | --- |
 | launchd 서비스 7개 | [ ] 모두 등록되어 `running` | [ ] 재부팅·로그인 후 다시 실행해도 모두 `running` |
 | 포트 9개 | [ ] `check-ports.sh`에서 모두 OC2 서비스가 대기 중 | — |
-| Manager | [ ] `/api/health`가 `healthy`, `opencodeVersion`이 `$OC2_VERSION` | [ ] 로컬·LAN(·외부) 주소에서 로그인되고 새로고침 후에도 유지(8.7) |
+| Manager | [ ] `/api/health`가 `healthy`, `opencodeManagerVersion`이 `1.2.0`, `opencodeVersion`이 `$OC2_VERSION` | [ ] 로컬·LAN(·외부) 주소에서 로그인되고 새로고침 후에도 유지(8.7) |
 | 추론 | [ ] 프록시 계정 등록(8.3) | [ ] Assistant에서 OpenAI·Anthropic 모델이 각각 응답(8.4) |
-| MCP | [ ] `opencode.jsonc`에 8개 등록 | [ ] Assistant에서 8개 모두 connected |
+| MCP | [ ] `opencode.jsonc`에 8개 등록 | [ ] Assistant에서 7개 connected(`playwright`는 비활성) |
 | 스킬·에이전트 | [ ] 전역 38 + Manager 생성 5 파일 존재 | [ ] Assistant 스킬 목록에 43개, subagent 목록 표시 |
 | GitHub | [ ] 터미널(3.2)과 Manager(8.5)에 같은 토큰 등록 | [ ] 두 곳의 `gh api user --jq .login` 결과가 같고 `permissions.push`가 `true` |
 | 저장소 | [ ] `port`·`oc2-custom`의 origin·upstream 연결 | — |
@@ -1391,6 +1393,147 @@ grep -rlI "$(jq -r .sourceHome $S/run/new-mac-meta/manifest.json)" $S/bin $U/app
 
 일일·주간 버전 점검 스케줄이 새 버전 유무를 알려 줍니다. 이 절은 핵심 4종(OCM·OC2·CLIProxy·Headroom)과 설치 기준을 다룹니다. 그 밖의 런타임·Homebrew 도구·MCP·codegraph·UI 자동화·앱·스킬은 [OC2 Mac 도구 업데이트 가이드](oc2-mac-tool-updates.md)를 따릅니다. 실제 업데이트는 영호 님이 승인한 뒤 진행합니다. 실행 중인 세션을 끊지 않도록 **활성 세션이 0일 때** 진행하고, 백업과 롤백 경로를 먼저 확보합니다. Assistant에게 "OC2/CLIProxy 업데이트 해 줘"라고 요청하면 같은 단순 절차(사전 확인 → idle 대기 → 정지 → 백업 → 교체 → 기동 → 검증 → 실패 시 복구)를 외부 1회성 launchd 작업으로 진행합니다.
 
+### 12.0 이미 설치한 Mac을 현재 기준으로 올리기
+
+맥미니에서 검증해 게시한 버전으로 이 Mac의 OCM과 OC2를 **함께** 올리는 절차입니다. 이 Mac에서 새 버전을 직접 만들거나 병합할 필요는 없습니다.
+
+- **OCM 1.2.0은 OC2 2.6.6 이상이 필요합니다.** 이전 OC2 위에 OCM만 먼저 올리지 않습니다.
+- **Manager DB 구조가 바뀝니다.** 되돌릴 때 이전 dist만 복구하면 세션 고정 같은 기능이 오류를 냅니다. 이전 dist·`staging.env`·DB를 함께 되돌립니다.
+- 1~2단계는 운영 중에 해도 됩니다. 3단계에서 OC2가 재시작되므로 **활성 세션이 0일 때, OC2 대화가 아닌 일반 터미널(zsh)에서** 진행합니다.
+- 같은 터미널에서 이어서 실행합니다. 새 터미널을 열었다면 [1](#1-경로-규칙과-공통-변수)의 공통 변수를 설정하고 `N=<1단계에서 출력된 경로>`를 다시 지정한 뒤 `set -a; . $N/versions.env; set +a`를 실행합니다.
+
+**1단계. 지금 버전과 새 기준 비교**
+
+```bash
+N=$S/run/baseline-update-$(date +%Y%m%d-%H%M%S); mkdir -p $N && chmod 700 $N; echo "N=$N"
+git -C $S/port fetch origin main
+git -C $S/port show origin/main:deploy/new-mac/versions.env > $N/versions.env
+git -C $S/port rev-parse origin/main > $N/REV
+diff $S/env/versions.env $N/versions.env                    # < 이 Mac의 기준, > 새 기준
+git -C $S/port status --short                               # 비어 있어야 함
+curl -s http://127.0.0.1:$MANAGER_PORT/api/health | jq '{opencodeManagerVersion, opencodeVersion}'
+set -a; . $N/versions.env; set +a
+```
+
+`status --short`에 이 Mac에서 고친 파일이 나오면 멈추고, 그 변경을 어떻게 할지 먼저 정합니다. 새 빌드에는 `origin/main`의 코드만 들어갑니다.
+
+**2단계. 새 버전 준비(운영에는 영향 없음)**
+
+먼저 [4.3 A](#43-oc2-커스텀-native)의 명령을 그대로 실행해 새 OC2를 `$S/opencode/$OC2_VERSION/`에 받습니다. `opencode SHA-256 OK`와 새 버전이 나와야 합니다. 이전 버전 폴더는 그대로 남습니다.
+
+이어서 새 OCM을 운영 체크아웃이 아닌 별도 작업 트리에서 빌드합니다.
+
+```bash
+git -C $S/port worktree add --detach $N/src "$(cat $N/REV)"
+(cd $N/src && env HOME=$S/home PATH="$U/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" pnpm install --frozen-lockfile)
+(cd $N/src/backend && bun build src/index.ts --outdir=$N/backend-dist --target=bun)
+(cd $N/src/frontend && pnpm exec vite build --outDir $N/frontend-dist --emptyOutDir)
+ls $N/backend-dist/index.js $N/frontend-dist/index.html $S/opencode/$OC2_VERSION/opencode
+```
+
+마지막 줄에서 세 파일이 모두 보여야 합니다.
+
+**3단계. 전환**
+
+**[확인]** OC2를 정지하고 DB·설정·이전 dist를 `$N/backup`에 보관한 뒤 새 버전으로 시작합니다. 활성 세션이 있거나 준비된 파일이 없으면 정지하기 전에 멈춥니다.
+
+```bash
+(
+  set -eu; umask 077
+  NEW=$S/opencode/$OC2_VERSION/opencode; ENVF=$S/env/staging.env
+  test -f $N/backend-dist/index.js
+  test -f $N/frontend-dist/index.html
+  test ! -e $N/backup
+  [ "$(shasum -a 256 $NEW | cut -d' ' -f1)" = "$OC2_SHA256" ]
+  [ "$(grep -c '^OPENCODE_BIN=' $ENVF)" = 1 ]
+  ACTIVE=$(bun --no-env-file $S/bin/oc2-active.mjs)
+  [ "$ACTIVE" = 0 ] || { echo "활성 세션 $ACTIVE개. 끝난 뒤 다시 실행하세요." >&2; exit 1; }
+  $S/bin/stop.sh
+  mkdir $N/backup
+  for db in $W/.opencode/state/opencode/opencode-ocm-pool.db $S/data/db/opencode-manager.db; do
+    for f in $db $db-wal $db-shm; do
+      [ -e $f ] || continue
+      cp -p $f $N/backup/
+      cmp $f $N/backup/$(basename $f)
+    done
+  done
+  cp -p $ENVF $N/backup/staging.env
+  cmp $ENVF $N/backup/staging.env
+  mv $S/port/backend/dist $N/backup/backend-dist; cp -R $N/backend-dist $S/port/backend/dist
+  mv $S/port/frontend/dist $N/backup/frontend-dist; cp -R $N/frontend-dist $S/port/frontend/dist
+  sed -i '' "s#^OPENCODE_BIN=.*#OPENCODE_BIN=$NEW#" $ENVF
+  $S/bin/start.sh
+)
+if [ $? = 0 ]; then echo "전환 완료. 4단계로 확인합니다."
+elif [ -e $N/backup ]; then echo "전환 중 실패했습니다. 아래 되돌리기를 실행하세요." >&2
+else echo "전환 전에 멈췄습니다. 바뀐 파일은 없습니다. OC2가 정지돼 있으면 $S/bin/start.sh로 다시 시작하세요." >&2; fi
+```
+
+**4단계. 확인과 마무리**
+
+```bash
+curl -s http://127.0.0.1:$MANAGER_PORT/api/health \
+  | jq '{status, database, opencode, opencodeManagerVersion, opencodeVersion, opencodeVersionSupported}'
+sqlite3 -readonly $S/data/db/opencode-manager.db 'PRAGMA quick_check'     # ok
+tail -30 $S/run/backend.log
+```
+
+`status`·`opencode`가 `healthy`, `opencodeManagerVersion`이 `1.2.0`, `opencodeVersion`이 `$OC2_VERSION`, `opencodeVersionSupported`가 `true`여야 합니다. OC2가 뜨는 데 시간이 걸리면 잠시 뒤 다시 확인합니다. 브라우저를 새로고침해 로그인·기존 대화·모델 응답도 확인합니다.
+
+모두 정상이면 소스 체크아웃과 기준 버전 파일을 맞추고 빌드용 작업 트리를 지웁니다.
+
+```bash
+git -C $S/port merge --ff-only "$(cat $N/REV)" &&
+(cd $S/port && env HOME=$S/home PATH="$U/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" pnpm install --frozen-lockfile) &&
+cp $N/versions.env $S/env/versions.env &&
+git -C $S/port worktree remove $N/src
+```
+
+**되돌리기**
+
+**[확인]** 전환 뒤 새로 생긴 대화와 변경도 DB와 함께 이전 시점으로 돌아갑니다. 전환 직후 확인에서 실패했을 때만 씁니다. 새 버전의 DB는 지우지 않고 `$N/failed`에 남깁니다.
+
+```bash
+(
+  set -eu; umask 077
+  test -f $N/backup/staging.env
+  test -f $N/backup/opencode-manager.db
+  test -f $N/backup/opencode-ocm-pool.db
+  test ! -e $N/failed
+  $S/bin/stop.sh
+  mkdir $N/failed
+  for db in $W/.opencode/state/opencode/opencode-ocm-pool.db $S/data/db/opencode-manager.db; do
+    for f in $db $db-wal $db-shm; do
+      [ ! -e $f ] || mv $f $N/failed/
+      [ ! -e $N/backup/$(basename $f) ] || cp -p $N/backup/$(basename $f) $f
+    done
+  done
+  for d in backend frontend; do
+    [ -e $N/backup/$d-dist ] || continue
+    [ ! -e $S/port/$d/dist ] || mv $S/port/$d/dist $N/failed/$d-dist
+    cp -R $N/backup/$d-dist $S/port/$d/dist
+  done
+  cp -p $N/backup/staging.env $S/env/staging.env
+  $S/bin/start.sh
+)
+curl -s http://127.0.0.1:$MANAGER_PORT/api/health | jq '{status, opencodeManagerVersion, opencodeVersion}'
+```
+
+이전 버전 번호가 나오면 복구된 것입니다. 1.2.0 이전 OCM은 `opencodeManagerVersion`이 `null`로 나올 수 있습니다. `$N/backup`에 세 파일이 모두 없으면 백업 도중 실패한 것이고 운영 파일은 바뀌지 않았으므로, `$S/bin/start.sh`로 다시 시작합니다.
+
+**나머지 도구**
+
+`diff`에서 달라진 항목만 하나씩 올립니다. `.env`의 숫자를 바꾸는 것만으로는 프로그램이 업데이트되지 않습니다.
+
+| 항목 | 절차 |
+| --- | --- |
+| `CLIPROXY_VERSION` | [12.3](#123-cliproxy). `V=$CLIPROXY_VERSION`으로 진행하고 `$CLIPROXY_BIN_SHA256`과 대조 |
+| `HEADROOM_VERSION` | [12.4](#124-headroom) |
+| `BUN_VERSION`, `PNPM_VERSION` | [업데이트 가이드 3.2](oc2-mac-tool-updates.md#32-npm으로-설치한-도구-폴더). Bun은 다음 Manager 재시작부터 반영 |
+| `CODEGRAPH_VERSION` | [업데이트 가이드 5절](oc2-mac-tool-updates.md#5-codegraph) |
+| `CUADRIVER_VERSION` | [업데이트 가이드 7절](oc2-mac-tool-updates.md#7-앱-번들-claude-desktopcua-driver) |
+| 지침·스킬·`opencode.jsonc` | [12.5](#125-워크스페이스-설정스킬). 이 Mac의 설정을 번들로 덮어쓰지 않음 |
+
 ### 12.1 OCM (Manager)
 
 ```bash
@@ -1398,11 +1541,14 @@ cd $S/port
 git status --short                       # 비어 있어야 함
 git fetch origin && git merge --ff-only origin/main
 env HOME=$S/home pnpm install --frozen-lockfile
-$S/bin/build-oc2.sh                      # 운영 dist를 건드리지 않고 run/build-<시각>에 빌드
+$S/bin/build-oc2.sh                      # 운영 dist를 건드리지 않고 별도 폴더에 빌드(지정 SSD가 없으면 run/storage-scratch)
 $S/bin/deploy-oc2-code.sh                # 활성 세션 0 확인 → dist 백업·교체 → 재시작 → 30초 안정화, 실패 시 롤백
 ```
 
-upstream 변경을 포크에 반영할 때는 `git fetch upstream` 후 별도 브랜치에서 병합하고, 테스트(`pnpm test`, `pnpm typecheck`)를 거친 다음 `origin/main`에 push합니다.
+- 이 방법은 **OC2를 바꾸지 않고 OCM 코드만 올릴 때** 씁니다. OC2 버전도 함께 올라가면 [12.0](#120-이미-설치한-mac을-현재-기준으로-올리기)을 따릅니다. 먼저 새 OCM이 요구하는 최소 버전(`shared/src/opencode/release.ts`의 `OPENCODE_MIN_VERSION`)을 확인합니다. OCM 1.2.0은 2.6.6 이상이 필요합니다.
+- `deploy-oc2-code.sh`는 실패하면 이전 dist만 되돌립니다. **Manager DB는 자동으로 되돌리지 않습니다.** 새 버전이 DB 구조를 바꿨다면 이전 dist만으로는 일부 기능이 실패하므로, 스크립트가 남긴 DB 사본(`run/oc2-backup-<시각>/db/`)도 함께 복구해야 합니다. 1.2.0이 그런 경우입니다.
+
+upstream 변경을 포크에 반영할 때는 `git fetch upstream` 후 별도 브랜치에서 병합하고, 검사(`pnpm lint`, `pnpm typecheck`, `pnpm test`)를 거친 다음 `origin/main`에 push합니다. 1.2.0부터 lint는 ESLint 대신 Oxlint입니다. upstream 1.2.0은 Manager의 목표 기능과 `session_goals` 테이블을 없앴지만 우리 포크는 유지합니다. 병합할 때 테이블을 지우는 `202610291200-drop-session-goals` 마이그레이션이 들어오지 않게 합니다.
 
 ### 12.2 OC2 native
 
@@ -1547,8 +1693,9 @@ bash $S/tmp/publish-baseline.sh; rm -f $S/tmp/publish-baseline.sh
 | 로그인 직후 다시 로그인 화면으로 돌아감 | `http://` 주소에서 `AUTH_SECURE_COOKIES=true`이면 쿠키가 저장되지 않습니다. `false`로 둡니다. `ADMIN_PASSWORD_RESET=true`를 켜 둔 채 재시작하면 매번 세션이 지워집니다(8.6) |
 | 외부 주소에서만 로그인 실패, `403 Invalid origin` | `AUTH_TRUSTED_ORIGINS`에 `https://`를 포함한 정확한 주소가 있는지 봅니다. 8.7의 `curl` 검사에서 `401`이 나와야 합니다 |
 | 4.4 확인에서 종료 코드 `128` | 인증·네트워크 오류입니다. 신규 설치로 진행하지 말고 3.2의 완료 확인(`gh api user`, `permissions.push`)부터 다시 봅니다 |
-| `opencodeVersionSupported: false` 또는 OC2 포트가 대기하지 않음 | `OPENCODE_BIN` 경로·실행 권한·quarantine 속성, `opencode --version` |
+| `opencodeVersionSupported: false` 또는 OC2 포트가 대기하지 않음 | OC2가 OCM이 요구하는 최소 버전보다 낮은지(`/api/health`의 `opencodeMinVersion`, 1.2.0은 2.6.6), `OPENCODE_BIN` 경로·실행 권한·quarantine 속성, `opencode --version` |
 | `relocate.sh`가 exit 1 | 출력된 파일에 남은 맥미니 경로를 직접 확인. 다른 계정 경로(`/Users/<이름>x`)나 문장 끝에 마침표가 붙은 경로는 일부러 바꾸지 않습니다 |
+| JSON 파일 업로드가 `File type not allowed`로 거부됨 | Bun 1.4.5와 이전 OCM 코드의 조합에서 생깁니다. `origin/main`의 `245abc95`부터 고쳐졌으므로 OCM을 업데이트합니다([원본 이슈 #533](https://github.com/chriswritescode-dev/opencode-manager/issues/533)) |
 | Anthropic 모델만 실패 | `OCM_CLAUDE_INFERENCE_*` 키 경로, Headroom 포트 상태, CLIProxy Claude 계정 |
 | OpenAI 모델만 실패 | `opencode.jsonc`의 `upstream.key` 경로, Headroom → CLIProxy 포트, Codex 계정 |
 | MCP가 disconnected | `$HOME/apps/mcp-shared/logs/<이름>.log`, 키 파일 권한(600), `node $HOME/apps/mcp-shared/bin/smoke.mjs` |

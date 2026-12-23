@@ -1,8 +1,8 @@
 # OC2 Mac 도구 업데이트 가이드
 
-[새 Mac 설치 가이드](oc2-new-mac-setup.md)로 설치한 Mac에서 개발 도구·MCP·스킬을 업데이트하는 절차입니다. 2026-12-01~02 맥미니 업데이트에서 실제로 헷갈렸던 부분을 반영했습니다.
+[새 Mac 설치 가이드](oc2-new-mac-setup.md)로 설치한 Mac에서 개발 도구·MCP·스킬을 업데이트하는 절차입니다. 2026-12-01~02와 12-23 맥미니 업데이트에서 실제로 헷갈렸던 부분을 반영했습니다.
 
-- 핵심 4종(OCM·OC2·CLIProxy·Headroom)은 설치 가이드의 [12절](oc2-new-mac-setup.md#12-업데이트-절차)을 따릅니다.
+- 핵심 4종(OCM·OC2·CLIProxy·Headroom)은 설치 가이드의 [12절](oc2-new-mac-setup.md#12-업데이트-절차)을 따릅니다. 맥미니가 게시한 최신 기준으로 OCM·OC2를 올릴 때는 [12.0](oc2-new-mac-setup.md#120-이미-설치한-mac을-현재-기준으로-올리기)부터 시작합니다.
 - 이 문서는 주간 버전 점검에 나오는 나머지 항목을 다룹니다.
 - 기존 `claude-design`을 교체하거나 Claude Artifacts MCP만 설치하려면 [10절](#10-claude-artifacts-mcp-전환)을 따릅니다.
 
@@ -19,6 +19,15 @@
 | 제외 | OpenClaw, 다른 서비스 | 이 Mac의 OC2 범위가 아닙니다 |
 
 **소스 컴파일이 필요한 업데이트는 하지 않습니다.** 공식 바이너리, Homebrew bottle, npm·PyPI 배포본만 씁니다. bottle이 없는 Homebrew 패키지처럼 소스 빌드가 필요하면 그 항목은 건너뛰고 보고합니다.
+
+### 0.1 아직 올리지 않는 버전 (2026-12-23 확인)
+
+새 버전이 나와 있어도 아래 항목은 기준 버전을 유지합니다.
+
+| 도구 | 유지 | 보류한 버전 | 이유 |
+| --- | --- | --- | --- |
+| Bun | 1.4.5 | 1.5.0 | OCM 백엔드 테스트 일부가 1.5.0에서 실패합니다. 업로드 테스트의 기대값은 고쳤지만 1.5.0으로 전체를 다시 확인하지 않았습니다 |
+| TypeScript(`$T/lsp`) | 5.9.3 | 7.1.2 | 7.x에는 `typescript-language-server`가 쓰는 `tsserver.js`가 없습니다. 프로젝트별 TypeScript 버전과는 별개입니다 |
 
 ---
 
@@ -52,10 +61,10 @@ export PATH="$U/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 | Homebrew 공용 라이브러리 | node를 올리자 `simdjson`·`openssl@4` 등도 바뀌어, 이전 node 실행 파일이 단독으로는 실행되지 않음 | 이전 keg를 지우지 않습니다(`HOMEBREW_NO_INSTALL_CLEANUP=1`). 롤백에는 이전 라이브러리 경로가 필요합니다(3.1) |
 | 서비스가 쓰는 런타임 | bun·node 파일을 바꿔도 실행 중인 서비스는 이전 버전 | 그 서비스를 재기동해야 반영됩니다. 재기동하면 그 체크아웃의 **미커밋 코드도 함께 로드**되므로 `git status`를 먼저 봅니다 |
 | root 소유 서비스 | `sudo` 없이는 재시작할 수 없음 | `brew upgrade`는 일반 사용자로, 재시작만 사용자가 `sudo`로 직접 합니다(3.6) |
-| codegraph MCP를 끊어도 남는 데몬 | MCP 연결 9개를 끊었는데 `serve --mcp --path` 데몬(PPID 1)이 인덱스를 계속 열고 있었음 | 데몬까지 정상 종료됐는지 확인한 뒤 교체합니다(5절) |
+| codegraph MCP를 끊어도 남는 데몬 | MCP 연결 9개를 끊었는데 `serve --mcp --path` 데몬(PPID 1)이 인덱스를 계속 열고 있었음. 12-23에는 OC2를 정지한 뒤에도 남아 첫 전환이 실패함 | 데몬까지 정상 종료됐는지 확인한 뒤 교체합니다(5절) |
 | codegraph 인덱스 복사 | WAL 보조 파일이 없는 DB를 SQLite 읽기 전용 모드로 열면 `unable to open database file` | 보조 파일 유무에 따라 복사 방법을 나눕니다(5절) |
 | ClawHub 스킬 새 버전 | `typescript` 1.0.5가 별도 메모리 폴더 저장·이관 지침을 추가함 | 덮어쓰지 말고 비교 후, 충돌하는 지침만 빼고 반영합니다(8절) |
-| 프로젝트의 pnpm 고정 | 전역 pnpm을 10.34.9로 올려도 OCM 포크·`$T/lsp`는 `packageManager`의 pnpm 10.28.1을 씀 | 정상입니다. pnpm 10은 고정 버전을 자동으로 받아 실행합니다. 프로젝트 pnpm 버전 변경은 프로젝트 작업입니다 |
+| 프로젝트의 pnpm 고정 | 전역 pnpm을 12.30.1로 올려도 OCM 포크·`$T/lsp`는 `packageManager`의 pnpm 10.28.1을 씀 | 정상입니다. pnpm은 고정 버전을 자동으로 받아 실행합니다. 프로젝트 pnpm 버전 변경은 프로젝트 작업입니다 |
 | Python 스크립트의 검사 | `assert`로 쓴 검사는 `python -O`에서 사라짐. 교체 중 Ctrl+C로 서비스가 내려간 채 끝날 수 있었음 | 전환 스크립트는 명시적 `if … raise`로 검사하고, 교체 중 중단 신호는 미뤘다가 복구 후 종료합니다 |
 
 ### 2.1 실행 중인 버전 확인
@@ -122,7 +131,7 @@ brew upgrade --force-bottle --formula <이름>
 
 ```bash
 D=<도구 폴더>                     # 예: $U/.local/share/ocm-toolchain
-P=<패키지>@<버전>                 # 예: pnpm@10.34.9
+P=<패키지>@<버전>                 # 예: pnpm@12.30.1
 B=$(mktemp -d $S/run/npm-update.XXXXXX)
 cp -p $D/package.json $D/package-lock.json $B/
 npm --prefix $B install --package-lock-only --save-exact --no-audit --no-fund $P
@@ -220,7 +229,7 @@ Playwright MCP(`$T/npm-mcp/playwright`)는 launchd 서비스가 아니라 OC2가
 
 ## 5. codegraph
 
-codegraph는 단순 바이너리 교체가 아닙니다. 새 버전이 처음 인덱스를 열 때 **인덱스 DB 스키마를 올립니다**(1.5.0 → 1.6.5에서 8 → 16). 이전 버전은 올라간 인덱스를 읽지 못할 수 있으므로, 롤백용으로 이전 실행 파일과 **인덱스를 함께** 보관합니다.
+codegraph는 단순 바이너리 교체가 아닙니다. 새 버전이 처음 인덱스를 열 때 **인덱스 DB 스키마를 올립니다**(1.5.0은 8, 1.6.5는 16, 1.6.7은 17). 이전 버전은 올라간 인덱스를 읽지 못할 수 있으므로, 롤백용으로 이전 실행 파일과 **인덱스를 함께** 보관합니다.
 
 ### 5.1 준비
 
@@ -236,7 +245,7 @@ find $U/apps -maxdepth 6 -name .codegraph 2>/dev/null   # 인덱스가 있는 �
   - `-wal`·`-shm`이 함께 있으면: SQLite `backup`으로 복사합니다(읽기 전용 연결).
   - 둘 다 없으면: 파일을 그대로 복사하고, 복사 전후 크기·수정 시각·SHA-256이 같은지 확인합니다. 이 경우 SQLite 읽기 전용 모드는 `unable to open database file`로 실패합니다.
   - 한쪽만 있으면: 멈춥니다.
-- 사본에서 새 버전의 DB 계층(`lib/dist/db/index.js`의 `DatabaseConnection.open`)으로 열어 마이그레이션을 미리 시험합니다. 스키마 16, `PRAGMA quick_check` = `ok`, `nodes` 수가 그대로인지 봅니다. `migrations.js`의 `runMigrations`에 `node:sqlite`의 DB 객체를 직접 넘기면 실패합니다(내부 wrapper가 필요).
+- 사본에서 새 버전의 DB 계층(`lib/dist/db/index.js`의 `DatabaseConnection.open`)으로 열어 마이그레이션을 미리 시험합니다. 스키마가 새 버전의 값(1.6.7은 17), `PRAGMA quick_check` = `ok`, `nodes` 수가 그대로인지 봅니다. `migrations.js`의 `runMigrations`에 `node:sqlite`의 DB 객체를 직접 넘기면 실패합니다(내부 wrapper가 필요).
 
 ### 5.2 전환
 
@@ -244,7 +253,7 @@ find $U/apps -maxdepth 6 -name .codegraph 2>/dev/null   # 인덱스가 있는 �
 
 1. OC2 세션이 모두 유휴인지 확인합니다.
 2. codegraph를 쓰는 **모든 디렉터리**에서 codegraph MCP 연결을 끊습니다. OC2 API: `POST /api/experimental/mcp/codegraph/disconnect?location[directory]=<디렉터리>`. 디렉터리 목록은 codegraph 프로세스의 작업 디렉터리에서 구합니다.
-3. **분리된 데몬을 확인합니다.** `codegraph daemon`(TTY가 아니면 목록만 출력)에 `serve --mcp --path <프로젝트>` 데몬이 남아 있으면, 그 PID가 프로젝트의 `.codegraph/daemon.pid`와 같고 그 인덱스를 열고 있는지 확인한 뒤 그 PID에만 `SIGTERM`을 보냅니다. 이름 패턴으로 일괄 종료하지 않습니다.
+3. **분리된 데몬을 확인합니다.** `codegraph daemon`(TTY가 아니면 목록만 출력)에 `serve --mcp --path <프로젝트>` 데몬이 남아 있으면, 그 PID가 프로젝트의 `.codegraph/daemon.pid`와 같고 그 인덱스를 열고 있는지 확인한 뒤 그 PID에만 `SIGTERM`을 보냅니다. 이름 패턴으로 일괄 종료하지 않습니다. OC2를 정지해도 이 데몬은 남을 수 있으므로, OC2를 내리고 교체하는 경우에도 이 단계를 건너뛰지 않습니다.
 4. codegraph 프로세스가 0개이고 인덱스 폴더를 연 프로세스가 없는지 확인합니다(`lsof -t +D <인덱스 폴더>` 출력 없음). 특정 PID가 인덱스를 열었는지 볼 때는 `lsof -a -p <PID> +D …` 조합이 결과를 놓칠 수 있으므로 `lsof -a -p <PID> <DB 파일 경로>`로 확인합니다.
 5. 인덱스 사본을 다시 만들고 원본과 SHA-256이 같은지 확인한 뒤, 새 버전을 설치(또는 준비한 폴더로 교체)합니다.
 6. 끊었던 디렉터리마다 `POST …/codegraph/connect`로 다시 연결하고, 모두 `connected`인지, 새 프로세스가 새 실행 파일을 쓰는지, `codegraph_explore`가 응답하는지 확인합니다.
@@ -252,7 +261,7 @@ find $U/apps -maxdepth 6 -name .codegraph 2>/dev/null   # 인덱스가 있는 �
 
 ### 5.3 전환 후
 
-새 버전은 이전 버전이 만든 인덱스에 대해 "extraction 엔진이 더 새롭다"는 경고를 냅니다. 새 엔진이 찾는 심볼과 관계까지 반영하려면 그 프로젝트에서 `codegraph index`로 다시 만들어야 합니다. 인덱싱은 사용자가 정하는 작업이며, 에이전트가 스스로 실행하지 않습니다.
+새 버전은 이전 버전이 만든 인덱스에 대해 "extraction 엔진이 더 새롭다"는 경고를 냅니다. 새 엔진이 찾는 심볼과 관계까지 반영하려면 그 프로젝트에서 `codegraph index`로 다시 만들어야 합니다. `codegraph index`는 처음부터 다시 만들며, 끝나면 `codegraph status`가 `Index is up to date`를 보여 줍니다. 인덱싱은 사용자가 정하는 작업이며, 에이전트가 스스로 실행하지 않습니다.
 
 ---
 
