@@ -3,6 +3,7 @@
 [새 Mac 설치 가이드](oc2-new-mac-setup.md)로 설치한 Mac에서 개발 도구·MCP·스킬을 업데이트하는 절차입니다. 2026-12-01~02와 12-23 맥미니 업데이트에서 실제로 헷갈렸던 부분을 반영했습니다.
 
 - 핵심 4종(OCM·OC2·CLIProxy·Headroom)은 설치 가이드의 [12절](oc2-new-mac-setup.md#12-업데이트-절차)을 따릅니다. 맥미니가 게시한 최신 기준으로 OCM·OC2를 올릴 때는 [12.0](oc2-new-mac-setup.md#120-이미-설치한-mac을-현재-기준으로-올리기)부터 시작합니다.
+- 이미 OCM 1.2.0인 Mac Studio에서 내장 Goal로 전환할 때는 스킬만 교체하지 마세요. [Manager와 지침 3개를 함께 업데이트](oc2-new-mac-setup.md#121-ocm-manager)한 뒤 [Goal 동작](oc2-new-mac-setup.md#93-내장-goal-확인)을 확인합니다.
 - 이 문서는 주간 버전 점검에 나오는 나머지 항목을 다룹니다.
 - 기존 `claude-design`을 교체하거나 Claude Artifacts MCP만 설치하려면 [10절](#10-claude-artifacts-mcp-전환)을 따릅니다.
 
