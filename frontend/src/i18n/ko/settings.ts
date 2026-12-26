@@ -1040,5 +1040,17 @@ export const settings = {
   'Download {filename}': '{filename} 다운로드',
   'Delete {filename}': '{filename} 삭제',
   'Delete uploaded file': '업로드 파일 삭제',
+  'Background session popups': '백그라운드 세션 팝업',
+  'Pop up a dialog when another session needs permission, asks a question, or finishes':
+    '다른 세션에 권한 승인이 필요하거나 질문 또는 작업 완료가 있을 때 대화상자를 표시합니다',
+  'Ignored finished sessions': '완료 팝업에서 제외할 세션',
+  '{count} rule|{count} rules': '규칙 {count}개',
+  'Hidden agents, subagents, and automated sessions are always skipped. Add custom rules separated by commas (* matches any characters).':
+    '숨겨진 에이전트, 하위 에이전트, 자동화 세션은 항상 제외됩니다. 쉼표로 구분하여 사용자 지정 규칙을 추가하세요(*는 모든 문자열과 일치합니다).',
+  'Title prefixes': '제목 접두사',
+  'Metadata keys': '메타데이터 키',
+  'Loop:, audit:, Scheduled:': '예: Loop:, audit:, Scheduled:',
+  'pmd-*, *-loop': '예: pmd-*, *-loop',
+  'projectmd.*, myplugin.*': '예: projectmd.*, myplugin.*',
   '{filename} will be permanently deleted from this server. Sessions that referenced it can no longer read it.': '{filename}이(가) 이 서버에서 영구히 삭제됩니다. 이 파일을 참조한 세션에서도 더 이상 읽을 수 없습니다.',
 } satisfies Record<string, string>

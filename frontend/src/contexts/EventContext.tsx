@@ -30,6 +30,7 @@ import {
   type EventContextValue,
   type PendingForm,
   type PendingPermission,
+  type SessionExecutionEvent,
   type SSEHealthState,
 } from '@/contexts/event-context'
 import type { FormAnswer, FormInfo, PermissionReply, PermissionRequest } from '@opencode-manager/shared/opencode'
@@ -284,10 +285,19 @@ export function EventProvider({ children }: { children: React.ReactNode }) {
   const statusPollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const subscriptionRef = useRef<ReturnType<typeof openCodeEventStream.subscribeGlobalMonitor> | null>(null)
   const reposRef = useRef<typeof repos>(null)
-  const ancestryInFlightRef = useRef<Set<string>>(new Set())
+  const ancestryInFlightRef = useRef<Map<string, Promise<void>>>(new Map())
+  const executionListenersRef = useRef(new Set<(event: SessionExecutionEvent) => void>())
+  const mountedRef = useRef(true)
   const forgottenSessionIDsRef = useRef(new Set<string>())
   const reconciledActiveDirectoriesRef = useRef(new Set<string>())
   const viewedRouteRef = useRef({ pathname: location.pathname, search: location.search })
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const { isAuthenticated } = useAuth()
   const { data: repos } = useQuery({
@@ -521,20 +531,6 @@ export function EventProvider({ children }: { children: React.ReactNode }) {
     )
   }, [rememberSessionDirectory, isRemoteServerDisabled])
 
-  useEffect(() => {
-    const permissionCount = allPermissions.length
-    if (permissionCount > prevPermissionCountRef.current && permissionCount > 0 && !showPermissionDialog) {
-      showToast.info(tn('{count} pending permission', '{count} pending permissions', permissionCount), {
-        duration: 5000,
-        action: {
-          label: t('View'),
-          onClick: () => setShowPermissionDialog(true),
-        },
-      })
-    }
-    prevPermissionCountRef.current = permissionCount
-  }, [allPermissions.length, showPermissionDialog])
-
   const replyToPermission = useCallback(async (
     permissionID: string,
     sessionID: string,
@@ -620,6 +616,32 @@ export function EventProvider({ children }: { children: React.ReactNode }) {
     if (!currentPermission) return
     navigateToSession(currentPermission.sessionID, currentPermission.serverId)
   }, [currentPermission, navigateToSession])
+
+  const navigateToCurrentPermissionRef = useRef(navigateToCurrentPermission)
+  const currentIsFromDifferentSessionRef = useRef(currentIsFromDifferentSession)
+  const viewedSessionIdRef = useRef(viewedSessionId)
+  navigateToCurrentPermissionRef.current = navigateToCurrentPermission
+  currentIsFromDifferentSessionRef.current = currentIsFromDifferentSession
+  viewedSessionIdRef.current = viewedSessionId
+
+  useEffect(() => {
+    const permissionCount = allPermissions.length
+    if (permissionCount > prevPermissionCountRef.current && permissionCount > 0 && !showPermissionDialog) {
+      showToast.info(tn('{count} pending permission', '{count} pending permissions', permissionCount), {
+        duration: 5000,
+        action: {
+          label: t('View'),
+          onClick: () => {
+            setShowPermissionDialog(true)
+            if (currentIsFromDifferentSessionRef.current || viewedSessionIdRef.current === null) {
+              navigateToCurrentPermissionRef.current()
+            }
+          },
+        },
+      })
+    }
+    prevPermissionCountRef.current = permissionCount
+  }, [allPermissions.length, showPermissionDialog])
 
   const resolveViewedRemoteDirectoryKey = useCallback((): string | null => {
     const { pathname, search } = viewedRouteRef.current
@@ -749,33 +771,73 @@ export function EventProvider({ children }: { children: React.ReactNode }) {
           currentID = parents.get(currentID) ?? null
           continue
         }
-        if (ancestryInFlightRef.current.has(currentID)) return
+
+        const inFlight = ancestryInFlightRef.current.get(currentID)
+        if (inFlight) {
+          await inFlight
+          const resolvedParents = useSessionStatus.getState().parents
+          if (!resolvedParents.has(currentID)) return
+          currentID = resolvedParents.get(currentID) ?? null
+          continue
+        }
 
         const lookupID = currentID
-        ancestryInFlightRef.current.add(lookupID)
-        try {
-          const session = await getSession(lookupID, serverId)
-          useSessionStatus.getState().setSessionParent(lookupID, session.parentID ?? null)
-          useSessionStatus.getState().setSessionServer(lookupID, serverId)
-          useSessionStatus.getState().setSessionProject(lookupID, session.projectID)
-          useSessionStatus.getState().setSessionDirectory(
-            lookupID,
-            buildServerDirectoryKey(serverId, session.location.directory),
-          )
-          currentID = session.parentID ?? null
-        } catch (error) {
-          if (import.meta.env.DEV) {
-            console.warn(`Failed to resolve session ancestry for ${lookupID}:`, error)
-          }
-          return
-        } finally {
-          ancestryInFlightRef.current.delete(lookupID)
-        }
+        const lookup = getSession(lookupID, serverId)
+          .then((session) => {
+            useSessionStatus.getState().setSessionParent(lookupID, session.parentID ?? null)
+            useSessionStatus.getState().setSessionServer(lookupID, serverId)
+            useSessionStatus.getState().setSessionProject(lookupID, session.projectID)
+            useSessionStatus.getState().setSessionDirectory(
+              lookupID,
+              buildServerDirectoryKey(serverId, session.location.directory),
+            )
+          })
+          .catch((error) => {
+            if (import.meta.env.DEV) {
+              console.warn(`Failed to resolve session ancestry for ${lookupID}:`, error)
+            }
+          })
+          .finally(() => {
+            ancestryInFlightRef.current.delete(lookupID)
+          })
+        ancestryInFlightRef.current.set(lookupID, lookup)
+        await lookup
+
+        const resolvedParents = useSessionStatus.getState().parents
+        if (!resolvedParents.has(lookupID)) return
+        currentID = resolvedParents.get(lookupID) ?? null
       }
     }
 
     await Promise.allSettled(sessionIDs.map((sessionID) => resolveUp(sessionID)))
   }, [])
+
+  const subscribeExecutionEvents = useCallback((listener: (event: SessionExecutionEvent) => void) => {
+    executionListenersRef.current.add(listener)
+    return () => {
+      executionListenersRef.current.delete(listener)
+    }
+  }, [])
+
+  const emitExecutionEvent = useCallback((event: SessionExecutionEvent) => {
+    for (const listener of [...executionListenersRef.current]) {
+      listener(event)
+    }
+  }, [])
+
+  const emitAfterAncestry = useCallback((
+    sessionID: string,
+    serverId: string,
+    event: SessionExecutionEvent,
+  ) => {
+    if (useSessionStatus.getState().parents.has(sessionID)) {
+      emitExecutionEvent(event)
+      return
+    }
+    void resolveSessionAncestry([sessionID], serverId).finally(() => {
+      if (mountedRef.current) emitExecutionEvent(event)
+    })
+  }, [emitExecutionEvent, resolveSessionAncestry])
 
   const syncRunningShells = useCallback(async (trackedDirectories: string[]) => {
     await Promise.all(filterTrackedDirectories(trackedDirectories).map(async (key) => {
@@ -1020,24 +1082,45 @@ export function EventProvider({ children }: { children: React.ReactNode }) {
           rememberSessionDirectory(event.data.sessionID, event.directory, serverId)
           useSessionStatus.getState().clearOutcome(event.data.sessionID)
           useSessionStatus.getState().setStatus(event.data.sessionID, { type: 'busy' })
+          emitExecutionEvent({
+            type: 'started',
+            sessionID: event.data.sessionID,
+            serverId,
+            directory: event.directory,
+          })
           break
         }
         case 'session.execution.succeeded': {
           useSessionStatus.getState().setSessionServer(event.data.sessionID, serverId)
           useSessionStatus.getState().setOutcome(event.data.sessionID, 'succeeded')
           useSessionStatus.getState().setStatus(event.data.sessionID, { type: 'idle' })
+          rememberSessionDirectory(event.data.sessionID, event.directory, serverId)
           const projectID = useSessionStatus.getState().sessionProjects.get(event.data.sessionID)
           invalidateSessionListCachesDebounced(queryClient, event.directory, serverId, undefined, projectID)
           queryClient.invalidateQueries({ queryKey: changeWalkthroughQueryKey(event.data.sessionID) })
+          emitAfterAncestry(event.data.sessionID, serverId, {
+            type: 'succeeded',
+            sessionID: event.data.sessionID,
+            serverId,
+            directory: event.directory,
+          })
           break
         }
         case 'session.execution.failed': {
           useSessionStatus.getState().setSessionServer(event.data.sessionID, serverId)
           useSessionStatus.getState().setOutcome(event.data.sessionID, 'failed')
           useSessionStatus.getState().setStatus(event.data.sessionID, { type: 'idle' })
+          rememberSessionDirectory(event.data.sessionID, event.directory, serverId)
           const projectID = useSessionStatus.getState().sessionProjects.get(event.data.sessionID)
           invalidateSessionListCachesDebounced(queryClient, event.directory, serverId, undefined, projectID)
           queryClient.invalidateQueries({ queryKey: changeWalkthroughQueryKey(event.data.sessionID) })
+          emitAfterAncestry(event.data.sessionID, serverId, {
+            type: 'failed',
+            sessionID: event.data.sessionID,
+            serverId,
+            directory: event.directory,
+            error: event.data.error?.message || 'Session failed',
+          })
           break
         }
         case 'session.execution.interrupted': {
@@ -1047,6 +1130,12 @@ export function EventProvider({ children }: { children: React.ReactNode }) {
           const projectID = useSessionStatus.getState().sessionProjects.get(event.data.sessionID)
           invalidateSessionListCachesDebounced(queryClient, event.directory, serverId, undefined, projectID)
           queryClient.invalidateQueries({ queryKey: changeWalkthroughQueryKey(event.data.sessionID) })
+          emitExecutionEvent({
+            type: 'interrupted',
+            sessionID: event.data.sessionID,
+            serverId,
+            directory: event.directory,
+          })
           break
         }
         case 'session.deleted': {
@@ -1054,6 +1143,11 @@ export function EventProvider({ children }: { children: React.ReactNode }) {
           useSessionStatus.getState().forgetSession(event.data.sessionID)
           forgetPendingActionsForSession(event.data.sessionID)
           invalidateSessionListCachesDebounced(queryClient, event.directory, serverId, undefined, projectID)
+          emitExecutionEvent({
+            type: 'deleted',
+            sessionID: event.data.sessionID,
+            serverId,
+          })
           break
         }
         case 'session.created': {
@@ -1248,7 +1342,7 @@ export function EventProvider({ children }: { children: React.ReactNode }) {
       subscription.dispose()
       subscriptionRef.current = null
     }
-  }, [isAuthenticated, addPermission, removePermission, addForm, removeForm, forgetPendingActionsForSession, rememberSessionDirectory, fetchInitialSessionStatuses, startStatusPoll, stopStatusPoll, queryClient, handleHealthChange, reconcilePendingActionsForDirectories, reconcilePendingActionsForServer, collectTrackedDirectories, syncRunningShells, resolveSessionAncestry, reconcileRemoteServersOnce, reconcileRemoteDirectoryActivity, invalidateRemoteStatusSyncs])
+  }, [isAuthenticated, addPermission, removePermission, addForm, removeForm, forgetPendingActionsForSession, rememberSessionDirectory, emitExecutionEvent, emitAfterAncestry, fetchInitialSessionStatuses, startStatusPoll, stopStatusPoll, queryClient, handleHealthChange, reconcilePendingActionsForDirectories, reconcilePendingActionsForServer, collectTrackedDirectories, syncRunningShells, resolveSessionAncestry, reconcileRemoteServersOnce, reconcileRemoteDirectoryActivity, invalidateRemoteStatusSyncs])
 
   useEffect(() => {
     reposRef.current = repos
@@ -1276,6 +1370,7 @@ export function EventProvider({ children }: { children: React.ReactNode }) {
       respond: respondToSSHHostKey,
     },
     permissions: {
+      items: allPermissions,
       current: currentPermission,
       pendingCount: allPermissions.length,
       pendingSessionIDs: pendingPermissionSessionIDs,
@@ -1292,6 +1387,7 @@ export function EventProvider({ children }: { children: React.ReactNode }) {
       syncForSession: syncPermissionsForSession,
     },
     forms: {
+      items: allForms,
       current: currentForm,
       pendingCount: allForms.length,
       pendingSessionIDs: pendingFormSessionIDs,
@@ -1306,11 +1402,14 @@ export function EventProvider({ children }: { children: React.ReactNode }) {
     },
     sseHealth,
     getRepoIdForSession,
+    navigateToSession,
+    getSessionDirectory: findSessionDirectory,
+    subscribeExecutionEvents,
   }), [
     sshHostKeyRequest,
     respondToSSHHostKey,
     currentPermission,
-    allPermissions.length,
+    allPermissions,
     pendingPermissionSessionIDs,
     viewedSessionId,
     currentPermissionDirectory,
@@ -1323,7 +1422,7 @@ export function EventProvider({ children }: { children: React.ReactNode }) {
     navigateToCurrentPermission,
     syncPermissionsForSession,
     currentForm,
-    allForms.length,
+    allForms,
     pendingFormSessionIDs,
     replyToForm,
     cancelPendingForm,
@@ -1335,6 +1434,9 @@ export function EventProvider({ children }: { children: React.ReactNode }) {
     forgetPendingActionsForSession,
     sseHealth,
     getRepoIdForSession,
+    navigateToSession,
+    findSessionDirectory,
+    subscribeExecutionEvents,
   ])
 
   return <EventContext.Provider value={value}>{children}</EventContext.Provider>

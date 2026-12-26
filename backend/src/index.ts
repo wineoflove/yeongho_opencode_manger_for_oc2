@@ -2,9 +2,12 @@ import { ENV } from '@opencode-manager/shared/config/env'
 import { createBackendApp, startPreviewGateway } from './backend-app'
 import { loadClaudeProxyClient } from './services/claude-proxy-config'
 import { loadClaudeInference } from './services/claude-inference-config'
+import { enforceSupportedBunRuntime } from './utils/bun-runtime'
 import { logger } from './utils/logger'
 
 const { PORT, HOST } = ENV.SERVER
+enforceSupportedBunRuntime()
+
 const claudeProxyClient = await loadClaudeProxyClient(process.env)
 const claudeInference = await loadClaudeInference(process.env)
 const backend = createBackendApp({ claudeProxyClient, claudeInference })

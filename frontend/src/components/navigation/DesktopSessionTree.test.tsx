@@ -643,7 +643,7 @@ describe('DesktopSessionTree', () => {
     expect(await screen.findByLabelText('Pending form')).toBeTruthy()
   })
 
-  it('shows a collapsible recent-across-servers section that navigates and hides while searching', async () => {
+  it('renders recent sessions across servers at the top of the list and hides them while searching', async () => {
     const user = userEvent.setup()
     const remoteServer = makeOpenCodeServer({ id: 'srv_remote', name: 'Remote' })
     const remoteProject: OpenCodeProject = {
@@ -680,18 +680,17 @@ describe('DesktopSessionTree', () => {
       ],
     })
 
-    const section = await screen.findByRole('region', { name: 'Recent across servers' })
-    await waitFor(() => {
-      expect(
-        within(section)
-          .getAllByRole('button')
-           .filter((button) => button.hasAttribute('title')),
-      ).toHaveLength(4)
-    })
+    expect(screen.queryByRole('region', { name: 'Recent across servers' })).toBeNull()
+    expect(screen.queryByText('Recent across servers')).toBeNull()
 
-    const rows = within(section)
-      .getAllByRole('button')
-      .filter((button) => button.hasAttribute('title'))
+    const section = await screen.findByRole('region', { name: 'Recent sessions' })
+    const sessionRows = () => within(section).getAllByRole('button').filter((button) => button.hasAttribute('title'))
+    await waitFor(() => {
+      expect(sessionRows()).toHaveLength(4)
+    })
+    const rows = sessionRows()
+    expect(rows.every((button) => !button.hasAttribute('aria-expanded'))).toBe(true)
+    expect(within(section).getAllByRole('button', { name: 'Session actions' })).toHaveLength(4)
     expect(rows.map((row) => row.textContent ?? '')).toEqual([
       expect.stringContaining('Session r1'),
       expect.stringContaining('Session a1'),
@@ -705,22 +704,13 @@ describe('DesktopSessionTree', () => {
     expect(within(rows[1]).getByText('Alpha')).toHaveClass('text-highlight')
     expect(within(rows[1]).getByText(`· ${LOCAL_SERVER_LABEL}`)).toHaveClass('text-muted-foreground')
 
-    const header = within(section).getByRole('button', { name: /Recent across servers/ })
-    expect(header).toHaveAttribute('aria-expanded', 'true')
-    await user.click(header)
-    expect(header).toHaveAttribute('aria-expanded', 'false')
-    expect(within(section).queryByText('Session r1')).not.toBeInTheDocument()
-    await user.click(header)
-    expect(header).toHaveAttribute('aria-expanded', 'true')
-    await waitFor(() => expect(within(section).getByText('Session r1')).toBeInTheDocument())
-
     await user.click(within(section).getByText('Session r1').closest('button')!)
     await waitFor(() => expect(capturedPathname.current).toBe('/servers/srv_remote/sessions/r1'))
 
     const input = screen.getByLabelText('Search sessions')
     await user.type(input, 'Session')
     await waitFor(() =>
-      expect(screen.queryByRole('region', { name: 'Recent across servers' })).toBeNull(),
+      expect(screen.queryByRole('region', { name: 'Recent sessions' })).toBeNull(),
     )
   })
 })

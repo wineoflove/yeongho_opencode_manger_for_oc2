@@ -92,6 +92,7 @@ describe('GeneralSettings', () => {
     expect(screen.getByLabelText('Appearance')).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Simple chat mode' })).not.toBeChecked()
     expect(screen.getByRole('switch', { name: 'Auto-scroll' })).toBeChecked()
+    expect(screen.getByRole('switch', { name: 'Background session popups' })).toBeChecked()
     expect(screen.getByRole('combobox', { name: 'Transcript verbosity' })).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Show reasoning' })).not.toBeChecked()
     expect(screen.getByRole('switch', { name: 'Group tool calls' })).toBeChecked()
@@ -115,6 +116,87 @@ describe('GeneralSettings', () => {
       { preferences: { theme: 'light' } },
       { preferences: { autoScroll: false } },
     ])
+  })
+
+  it('persists the background session popups preference', async () => {
+    const user = userEvent.setup()
+    const { fetchFake } = await renderGeneral()
+
+    await user.click(screen.getByRole('switch', { name: 'Background session popups' }))
+
+    expect(patchBodies(fetchFake)).toEqual([{ preferences: { backgroundSessionPopups: false } }])
+  })
+
+  it('persists custom background popup filters and updates the rule count', async () => {
+    const user = userEvent.setup()
+    const { fetchFake, settings } = await renderGeneral()
+
+    expect(screen.queryByText(/\d+ rules?/)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Ignored finished sessions/ }))
+    const titleInput = screen.getByLabelText('Title prefixes')
+    await user.type(titleInput, 'Loop:, loop:, audit:')
+    await user.tab()
+    await waitFor(() => expect(screen.getByText('2 rules')).toBeInTheDocument())
+    expect(titleInput).toHaveValue('Loop:, audit:')
+
+    const agentsInput = screen.getByLabelText('Agents')
+    await user.type(agentsInput, 'pmd-*, *-loop')
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(screen.getByText('4 rules')).toBeInTheDocument())
+
+    const metadataInput = screen.getByLabelText('Metadata keys')
+    await user.type(metadataInput, 'projectmd.*')
+    await user.tab()
+    await waitFor(() => expect(screen.getByText('5 rules')).toBeInTheDocument())
+
+    expect(patchBodies(fetchFake)).toEqual([
+      {
+        preferences: {
+          backgroundSessionPopupFilters: {
+            titlePrefixes: ['Loop:', 'audit:'],
+            agents: [],
+            metadataKeys: [],
+          },
+        },
+      },
+      {
+        preferences: {
+          backgroundSessionPopupFilters: {
+            titlePrefixes: ['Loop:', 'audit:'],
+            agents: ['pmd-*', '*-loop'],
+            metadataKeys: [],
+          },
+        },
+      },
+      {
+        preferences: {
+          backgroundSessionPopupFilters: {
+            titlePrefixes: ['Loop:', 'audit:'],
+            agents: ['pmd-*', '*-loop'],
+            metadataKeys: ['projectmd.*'],
+          },
+        },
+      },
+    ])
+    expect(settings.preferences().backgroundSessionPopupFilters).toEqual({
+      titlePrefixes: ['Loop:', 'audit:'],
+      agents: ['pmd-*', '*-loop'],
+      metadataKeys: ['projectmd.*'],
+    })
+  })
+
+  it('hides the popup filter section when background session popups are turned off', async () => {
+    const user = userEvent.setup()
+    await renderGeneral()
+
+    expect(screen.getByRole('button', { name: /Ignored finished sessions/ })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('switch', { name: 'Background session popups' }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /Ignored finished sessions/ })).not.toBeInTheDocument()
+    })
   })
 
   it('defaults the color theme to Manager and persists a chosen OpenCode theme', async () => {

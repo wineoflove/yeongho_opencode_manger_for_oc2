@@ -54,7 +54,7 @@ import { RestartServerDialog } from '@/components/settings/RestartServerDialog'
 import { useLocale } from '@/i18n/locale'
 import { t } from '@/i18n/translate'
 import { useLocaleSync } from '@/hooks/useLocaleSync'
-import { PermissionDialogWrapper } from '@/components/session/PermissionDialogWrapper'
+import { SessionPopupDialog } from '@/components/session/SessionPopupDialog'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -218,7 +218,7 @@ export function AppShell() {
           </div>
           <MobileTabBar />
           <PhoneCatchUpOverlay />
-          <PermissionDialogWrapper />
+          <SessionPopupDialog />
           <SSHHostKeyDialogWrapper />
           <SettingsDialog />
           <HealthMonitor />

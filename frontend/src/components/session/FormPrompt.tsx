@@ -69,7 +69,7 @@ interface FormPromptProps {
   onCancel: (formID: string) => Promise<void>
   onMinimize?: () => void
   onAskSideQuestion?: () => void
-  variant?: 'sheet' | 'dock'
+  variant?: 'sheet' | 'dock' | 'dialog'
   suspended?: boolean
 }
 
@@ -83,6 +83,7 @@ export function FormPrompt({
   suspended = false,
 }: FormPromptProps) {
   const isDock = variant === 'dock'
+  const isDialog = variant === 'dialog'
   const candidateFields = form.fields.filter(isAnswerableField)
   const [state, setState] = useState<FormDraft>(() => loadFormDraft(form.id) ?? buildInitialState(candidateFields))
   const { answer, customValues, customDrafts } = state
@@ -101,7 +102,7 @@ export function FormPrompt({
   }, [isDock, onMinimize])
 
   const { bind, swipeStyles } = useSwipeDismiss(handleMinimize, {
-    enabled: !isMinimized && !suspended,
+    enabled: !isDialog && !isMinimized && !suspended,
     threshold: 96,
     suspendsRouteSwipe: false,
   })
@@ -173,7 +174,7 @@ export function FormPrompt({
   const buildSubmission = (): FormAnswer => buildAnswer(form.fields, effectiveAnswers)
 
   useShortcutActions({
-    abort: !suspended && !isMinimized && !expandedCustom ? handleMinimize : undefined,
+    abort: !isDialog && !suspended && !isMinimized && !expandedCustom ? handleMinimize : undefined,
   })
 
   const handleSubmit = async () => {
@@ -204,6 +205,7 @@ export function FormPrompt({
   }
 
   useEffect(() => {
+    if (isDialog) return
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || suspended) return
       if (e.key === 'Escape' && !isMinimized && !expandedCustom) {
@@ -213,7 +215,7 @@ export function FormPrompt({
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isMinimized, expandedCustom, handleMinimize, suspended])
+  }, [isDialog, isMinimized, expandedCustom, handleMinimize, suspended])
 
   const renderField = (field: AnswerableFormField) => {
     const value = answer[field.key]
@@ -281,6 +283,7 @@ export function FormPrompt({
             {field.custom && (
               <CustomOption
                 fieldLabel={label}
+                allowDesktop={isDialog}
                 expanded={expandedCustom === field.key}
                 selected={customValue.trim() !== ''}
                 value={customValue}
@@ -316,6 +319,7 @@ export function FormPrompt({
             {field.custom && (
               <CustomOption
                 fieldLabel={label}
+                allowDesktop={isDialog}
                 expanded={expandedCustom === field.key}
                 selected={customValue !== ''}
                 value={customValue}
@@ -345,6 +349,7 @@ export function FormPrompt({
             className="min-h-[60px] flex-1 resize-none border-primary/30 text-[16px] focus:border-primary md:min-h-[80px] md:text-sm"
           />
           <DictationButton
+            allowDesktop={isDialog}
             onTranscribed={(text) => {
               const current = readJsonString(value) ?? ''
               setFieldAnswer(field.key, current.trim() ? `${current.trim()} ${text}` : text)
@@ -361,6 +366,35 @@ export function FormPrompt({
     ) : (
       renderField(field)
     )
+
+  if (isDialog) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col gap-3">
+        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain space-y-4 pr-1">
+          {renderFields.map(renderFieldEntry)}
+        </div>
+        <div className="flex shrink-0 flex-col-reverse gap-2 sm:flex-row sm:justify-end border-t border-border pt-3">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={handleCancel}
+            disabled={isSubmitting}
+            className="w-full sm:w-auto"
+          >
+            {t('Cancel question')}
+          </Button>
+          <Button
+            type="button"
+            onClick={handleSubmit}
+            disabled={isSubmitting || !canSubmit}
+            className="w-full sm:w-auto"
+          >
+            {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : t('Submit')}
+          </Button>
+        </div>
+      </div>
+    )
+  }
 
   if (isDock) {
     return (
@@ -647,6 +681,7 @@ function OptionButton({
 
 function CustomOption({
   fieldLabel,
+  allowDesktop,
   expanded,
   selected,
   value,
@@ -655,6 +690,7 @@ function CustomOption({
   onChange,
 }: {
   fieldLabel: string
+  allowDesktop: boolean
   expanded: boolean
   selected: boolean
   value: string
@@ -712,6 +748,7 @@ function CustomOption({
           <div className="flex items-start gap-2">
             <Textarea
               ref={textareaRef}
+              data-form-custom-input=""
               aria-label={t('Other answer for {field}', { field: fieldLabel })}
               value={value}
               onChange={(e) => onChange(e.target.value)}
@@ -723,11 +760,14 @@ function CustomOption({
                   onCollapse()
                 }
                 if (e.key === 'Escape') {
+                  e.preventDefault()
+                  e.stopPropagation()
                   onCollapse()
                 }
               }}
             />
             <DictationButton
+              allowDesktop={allowDesktop}
               onTranscribed={(text) => onChange(value.trim() ? `${value.trim()} ${text}` : text)}
             />
           </div>
