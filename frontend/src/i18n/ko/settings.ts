@@ -221,6 +221,12 @@ export const settings = {
     '모델을 따로 지정하지 않으면 모든 프로젝트에서 사용합니다. 선택한 모델을 사용할 수 없으면 기존 OpenCode 설정을 따릅니다.',
   'Use OpenCode default': 'OpenCode 기본값 사용',
   'Could not save the default session model.': '세션 기본 모델을 저장하지 못했습니다.',
+  'Individual file download limit (MiB)': '개별 파일 다운로드 한도 (MiB)',
+  'Applies to individual files in the file browser. Server default: {limit} MiB.':
+    '파일 브라우저에서 개별 파일을 다운로드할 때 적용됩니다. 서버 기본값: {limit} MiB.',
+  'Use server default': '서버 기본값 사용',
+  'Enter a positive whole number of MiB.': 'MiB 단위로 1 이상의 정수를 입력하세요.',
+  'Could not save the download limit. Try again.': '다운로드 한도를 저장하지 못했습니다. 다시 시도하세요.',
   'General Settings': '일반 설정',
   'Git Configuration': 'Git 설정',
   'Git configuration saved': 'Git 설정이 저장되었습니다',

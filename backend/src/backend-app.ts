@@ -195,7 +195,7 @@ export function createBackendApp(dependencies: BackendAppDependencies = {}): Bac
       if (trustedOrigins.includes(origin)) return origin
       return trustedOrigins[0]
     },
-    allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+    allowMethods: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
     allowHeaders: ['Content-Type', 'Authorization', 'CF-Access-Client-Id', 'CF-Access-Client-Secret'],
     credentials: true,
   }))
@@ -456,7 +456,12 @@ export function createBackendApp(dependencies: BackendAppDependencies = {}): Bac
     readAllowPrivateNetworkHttp: () =>
       settingsService.getSettings('default').preferences.devicePairing?.allowPrivateNetworkHttp === true,
   }))
-  protectedApi.route('/files', createFileRoutes(() => listRepos(database)))
+  protectedApi.route('/files', createFileRoutes(
+    undefined,
+    undefined,
+    () => listRepos(database),
+    () => settingsService.getFileDownloadLimitMiB(),
+  ))
   protectedApi.route('/filesystem', createFilesystemRoutes())
   protectedApi.route('/providers', createProvidersRoutes(openCodeClient, settingsService, {
     client: claudeProxyClient,

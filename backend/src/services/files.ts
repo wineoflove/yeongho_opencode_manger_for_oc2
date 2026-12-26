@@ -1,7 +1,9 @@
 import fs from 'fs/promises'
+import type { FileHandle } from 'node:fs/promises'
 import path from 'path'
-import { createReadStream } from 'fs'
+import { constants, createReadStream } from 'fs'
 import { createInterface } from 'readline'
+import { Readable } from 'node:stream'
 import { logger } from '../utils/logger'
 import { mkdirSafe } from '../utils/fs-safe'
 
@@ -50,6 +52,41 @@ export interface RawFileMetadata {
   size: number
   mimeType: DetectedMimeType
   lastModified: Date
+}
+
+type FileDownload =
+  | { exceedsLimit: true }
+  | { exceedsLimit: false; size: number; mimeType: DetectedMimeType; body: ReadableStream<Uint8Array> | null }
+
+export async function getFileDownload(
+  canonicalPath: string,
+  filename: string,
+  maxSizeBytes: number,
+  headersOnly: boolean,
+): Promise<FileDownload | null> {
+  try {
+    const handle = await fs.open(canonicalPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    let stream: ReadableStream<Uint8Array> | null = null
+    try {
+      const stats = await handle.stat()
+      if (stats.isDirectory()) return null
+      if (!stats.isFile()) throw new Error('Path is not a regular file')
+      if (stats.size > maxSizeBytes) return { exceedsLimit: true }
+
+      const mimeType = await detectMimeType(filename, handle)
+      if (!headersOnly && stats.size > 0) {
+        stream = Readable.toWeb(handle.createReadStream({ start: 0, end: stats.size - 1 }), {
+          strategy: { highWaterMark: 64 * 1024, size: (chunk: Uint8Array) => chunk.byteLength },
+        }) as ReadableStream<Uint8Array>
+      }
+      return { exceedsLimit: false, size: stats.size, mimeType, body: stream }
+    } finally {
+      if (!stream) await handle.close()
+    }
+  } catch (error) {
+    logger.error(`Failed to open file for download ${canonicalPath}:`, error)
+    throw { message: 'File not found or cannot be read', statusCode: 404 }
+  }
 }
 
 export async function getRawFileContent(userPath: string): Promise<Buffer> {
@@ -327,20 +364,20 @@ function getKnownMimeType(filePath: string): AllowedMimeType | undefined {
   return MIME_TYPES_BY_EXTENSION.get(path.extname(filePath).toLowerCase())
 }
 
-async function detectMimeType(filePath: string): Promise<DetectedMimeType> {
+async function detectMimeType(filePath: string, openHandle?: FileHandle): Promise<DetectedMimeType> {
   const known = getKnownMimeType(filePath)
   if (known) return known
-  return isBinaryContent(await readFilePrefix(filePath)) ? BINARY_MIME_TYPE : 'text/plain'
+  return isBinaryContent(await readFilePrefix(filePath, openHandle)) ? BINARY_MIME_TYPE : 'text/plain'
 }
 
-async function readFilePrefix(filePath: string): Promise<Buffer> {
-  const handle = await fs.open(filePath, 'r')
+async function readFilePrefix(filePath: string, openHandle?: FileHandle): Promise<Buffer> {
+  const handle = openHandle ?? await fs.open(filePath, 'r')
   try {
     const buffer = Buffer.alloc(SNIFF_BYTE_COUNT)
     const { bytesRead } = await handle.read(buffer, 0, SNIFF_BYTE_COUNT, 0)
     return buffer.subarray(0, bytesRead)
   } finally {
-    await handle.close()
+    if (!openHandle) await handle.close()
   }
 }
 

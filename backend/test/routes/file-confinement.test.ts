@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, test } from 'vitest'
-import { mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readlink, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { inflateRawSync } from 'node:zlib'
 import { Hono } from 'hono'
+import { BYTES_PER_MIB } from '@opencode-manager/shared/config/defaults'
 import { getReposPath, getWorkspacePath } from '@opencode-manager/shared/config/env'
 import { createFileRoutes } from '../../src/routes/files'
 import type { RegisteredFileRoot } from '../../src/services/file-access'
@@ -16,9 +17,10 @@ let inside = ''
 let other = ''
 let shared = ''
 let roots: RegisteredFileRoot[] = []
+let downloadLimitMiB = 1
 const app = new Hono().route(
   '/api/files',
-  createFileRoutes(() => roots),
+  createFileRoutes(undefined, undefined, () => roots, () => downloadLimitMiB),
 )
 const put = (path: string, content: string) =>
   app.request(`/api/files/ignored?path=${encodeURIComponent(path)}`, {
@@ -48,6 +50,7 @@ function zipEntries(bytes: Buffer): Map<string, Buffer> {
 }
 
 beforeEach(async () => {
+  downloadLimitMiB = 1
   await mkdir(getReposPath(), { recursive: true })
   root = await mkdtemp(join(tmpdir(), 'confinement-'))
   external = join(root, 'external')
@@ -119,6 +122,35 @@ test('downloads a PDF with a Korean filename and preserves its original bytes', 
   expect(Buffer.from(await response.arrayBuffer())).toEqual(content)
 })
 
+test('uses the current limit for download checks and sends all bytes up to and including that limit', async () => {
+  const filePath = join(getReposPath(), inside, 'large.txt')
+  const originalBytes = Buffer.from([0x61, 0xff, 0x0a])
+  await writeFile(filePath, originalBytes)
+  const size = 2 * BYTES_PER_MIB
+  await truncate(filePath, size)
+  const query = new URLSearchParams({ path: `${inside}/large.txt`, download: 'true' })
+  const url = `/api/files?${query}`
+
+  expect((await app.request(url, { method: 'HEAD' })).status).toBe(413)
+  const blocked = await app.request(url)
+  expect(blocked.status).toBe(413)
+  expect(await blocked.json()).toEqual({ error: 'File exceeds the download limit of 1 MiB' })
+
+  downloadLimitMiB = 2
+  const check = await app.request(url, { method: 'HEAD' })
+  expect(check.status).toBe(200)
+  expect(check.headers.get('content-length')).toBe(String(size))
+  expect(check.body).toBeNull()
+  const download = await app.request(url)
+  expect(download.status).toBe(200)
+  const bytes = Buffer.from(await download.arrayBuffer())
+  expect(bytes.length).toBe(size)
+  expect(bytes.subarray(0, originalBytes.length)).toEqual(originalBytes)
+
+  await truncate(filePath, size + 1)
+  expect((await app.request(url, { method: 'HEAD' })).status).toBe(413)
+})
+
 test('preserves internal symlink content edits and workspace navigation', async () => {
   expect((await put(`${inside}/internal-link.txt`, 'edited')).status).toBe(200)
   expect(await readFile(join(getReposPath(), inside, 'target.txt'), 'utf8')).toBe('edited')
@@ -131,6 +163,7 @@ test('preserves internal symlink content edits and workspace navigation', async 
 test('rejects outside and cross-repo content reads and writes without changing targets', async () => {
   for (const name of ['escape.txt', 'cross-repo.txt']) {
     expect((await raw(`${inside}/${name}`)).status).toBe(403)
+    expect((await app.request(`/api/files/${inside}/${name}?download=true`)).status).toBe(403)
     expect((await put(`${inside}/${name}`, 'bad')).status).toBe(403)
   }
   expect(await readFile(join(outside, 'sentinel.txt'), 'utf8')).toBe('OUTSIDE')

@@ -22,6 +22,7 @@ const PatchResultSchema = z.object({ success: z.boolean(), totalLines: z.number(
 
 interface FileServiceFakes {
   getFile: Mock<FileRoutesService['getFile']>
+  getFileDownload: Mock<FileRoutesService['getFileDownload']>
   getRawFileContent: Mock<FileRoutesService['getRawFileContent']>
   getRawFileMetadata: Mock<FileRoutesService['getRawFileMetadata']>
   getFileRange: Mock<FileRoutesService['getFileRange']>
@@ -62,6 +63,7 @@ vi.mock('../../src/services/file-access', () => ({
 function createFileServiceFakes(): FileServiceFakes {
   return {
     getFile: vi.fn<FileRoutesService['getFile']>(),
+    getFileDownload: vi.fn<FileRoutesService['getFileDownload']>(),
     getRawFileContent: vi.fn<FileRoutesService['getRawFileContent']>(),
     getRawFileMetadata: vi.fn<FileRoutesService['getRawFileMetadata']>(),
     getFileRange: vi.fn<FileRoutesService['getFileRange']>(),

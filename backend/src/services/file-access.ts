@@ -2,7 +2,7 @@ import { lstat, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export type RegisteredFileRoot = { readonly localPath: string; readonly sourcePath?: string }
-export type FileAccessOptions = { readonly entryOnly?: boolean; readonly scopePath?: string }
+export type FileAccessOptions = { readonly entryOnly?: boolean; readonly scopePath?: string; readonly canonical?: boolean }
 export type FileAccessPolicy = {
   readonly reposPath: string
   resolve(userPath: string, options?: FileAccessOptions): Promise<string>
@@ -150,7 +150,7 @@ export function createFileAccessPolicy(input: {
       const inspected = options.entryOnly ? dirname(target) : target
       const actual = await canonicalWithMissingLeaf(inspected)
       if (!within(allowed, actual)) throw new FileAccessDenied()
-      return target
+      return options.canonical && !options.entryOnly ? actual : target
     },
     async resolveArchive(userPath) {
       return policy.resolve(archiveUserPath(userPath))

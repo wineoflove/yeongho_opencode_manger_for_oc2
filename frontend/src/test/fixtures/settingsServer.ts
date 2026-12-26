@@ -8,6 +8,7 @@ const preferencesPatchSchema = z.object({ preferences: UserPreferencesSchema.par
 
 export interface SettingsServerOptions {
   patch?: () => FetchRouteResult | Promise<FetchRouteResult>
+  defaultFileDownloadLimitMiB?: number
 }
 
 export interface SettingsServer {
@@ -20,11 +21,15 @@ export function createSettingsServer(
   options: SettingsServerOptions = {},
 ): SettingsServer {
   let preferences = makeUserPreferences(initial)
+  const response = () => ({
+    ...makeSettingsResponse({ preferences }),
+    defaultFileDownloadLimitMiB: options.defaultFileDownloadLimitMiB,
+  })
 
   const getRoute: FetchRoute = {
     method: 'GET',
     path: '/api/settings',
-    respond: () => ({ json: makeSettingsResponse({ preferences }) }),
+    respond: () => ({ json: response() }),
   }
 
   const patchRoute: FetchRoute = {
@@ -34,7 +39,7 @@ export function createSettingsServer(
       if (options.patch) return options.patch()
       const parsed = preferencesPatchSchema.parse(request.body)
       preferences = { ...preferences, ...parsed.preferences }
-      return { json: makeSettingsResponse({ preferences }) }
+      return { json: response() }
     },
   }
 

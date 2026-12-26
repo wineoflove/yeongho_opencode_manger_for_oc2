@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { NotificationPreferencesSchema, DEFAULT_NOTIFICATION_PREFERENCES } from "./notifications";
-import { OPENCODE_CONFIG_SOURCE_NAMES } from "../config/defaults";
+import { BYTES_PER_MIB, OPENCODE_CONFIG_SOURCE_NAMES } from "../config/defaults";
 import { ColorThemeIdSchema, MANAGER_COLOR_THEME_ID } from "../themes";
 import { SessionPermissionModeSchema } from "./session-permissions";
 import { parseOpenCodeModelRef } from "../opencode/modelRef";
@@ -229,6 +229,8 @@ export const BackgroundSessionPopupFiltersSchema = z.object({
 
 export type BackgroundSessionPopupFilters = z.infer<typeof BackgroundSessionPopupFiltersSchema>;
 
+export const FileDownloadLimitMiBSchema = z.number().int().positive().max(Math.floor(Number.MAX_SAFE_INTEGER / BYTES_PER_MIB));
+
 export const UserPreferencesSchema = z.object({
   theme: z.enum(["dark", "light", "system"]),
   colorTheme: ColorThemeIdSchema.optional(),
@@ -269,6 +271,7 @@ export const UserPreferencesSchema = z.object({
     'Expected a provider/model reference',
   ).nullable().optional(),
   devicePairing: DevicePairingPreferencesSchema.optional(),
+  fileDownloadLimitMiB: FileDownloadLimitMiBSchema.nullable().optional(),
   disabledDefaultServerEnvVars: z.array(z.string()).optional(),
   locale: z.enum(['ko', 'en']).optional(),
 });
@@ -332,6 +335,7 @@ export const DEFAULT_USER_PREFERENCES = {
 export const SettingsResponseSchema = z.object({
   preferences: UserPreferencesSchema,
   updatedAt: z.number(),
+  defaultFileDownloadLimitMiB: FileDownloadLimitMiBSchema.optional(),
 });
 
 export const UpdateSettingsRequestSchema = z.object({

@@ -41,6 +41,7 @@ interface RenderOptions {
   patch?: () => FetchRouteResult | Promise<FetchRouteResult>
   width?: number
   preferences?: Partial<UserPreferences>
+  defaultFileDownloadLimitMiB?: number
 }
 
 async function renderGeneral(options: RenderOptions = {}) {
@@ -55,7 +56,7 @@ async function renderGeneral(options: RenderOptions = {}) {
       expandDiffs: true,
       ...options.preferences,
     },
-    { patch: options.patch },
+    { patch: options.patch, defaultFileDownloadLimitMiB: options.defaultFileDownloadLimitMiB },
   )
   const result = renderWithProviders(<GeneralSettings />, {
     auth: false,
@@ -364,6 +365,30 @@ describe('GeneralSettings', () => {
     await renderGeneral()
 
     expect(screen.queryByRole('button', { name: /All schedules/ })).not.toBeInTheDocument()
+  })
+
+  it('shows the server download limit and saves a valid override', async () => {
+    const user = userEvent.setup()
+    const { fetchFake } = await renderGeneral({ defaultFileDownloadLimitMiB: 80 })
+
+    const limit = screen.getByRole('spinbutton', { name: 'Individual file download limit (MiB)' })
+    const save = screen.getByRole('button', { name: 'Save', exact: true })
+    expect(limit).toHaveValue(80)
+    await user.clear(limit)
+    await user.type(limit, '0')
+    expect(save).toBeDisabled()
+    await user.clear(limit)
+    await user.type(limit, '100')
+    await user.click(save)
+    await waitFor(() => expect(patchBodies(fetchFake)).toEqual([{ preferences: { fileDownloadLimitMiB: 100 } }]))
+  })
+
+  it('clears a saved download limit override to use the server default', async () => {
+    const user = userEvent.setup()
+    const { fetchFake } = await renderGeneral({ preferences: { fileDownloadLimitMiB: 200 } })
+
+    await user.click(screen.getByRole('button', { name: 'Use server default' }))
+    await waitFor(() => expect(patchBodies(fetchFake)).toEqual([{ preferences: { fileDownloadLimitMiB: null } }]))
   })
 
   it('shows the language select with the current locale and the redraw hint', async () => {

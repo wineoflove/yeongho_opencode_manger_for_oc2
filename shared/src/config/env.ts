@@ -1,7 +1,7 @@
 import path from 'path'
 import os from 'os'
 import { randomBytes } from 'crypto'
-import { DEFAULTS } from './defaults'
+import { BYTES_PER_MIB, DEFAULTS } from './defaults'
 import { ASSISTANT_REPO_PATH, ASSISTANT_OPENCODE_DIR_NAME } from '../utils/repo'
 
 try {
@@ -109,7 +109,7 @@ export const ENV = {
   },
 
   FILE_LIMITS: {
-    MAX_SIZE_BYTES: getEnvNumber('MAX_FILE_SIZE_MB', DEFAULTS.FILE_LIMITS.MAX_SIZE_MB) * 1024 * 1024,
+    MAX_SIZE_BYTES: getEnvNumber('MAX_FILE_SIZE_MB', DEFAULTS.FILE_LIMITS.MAX_SIZE_MB) * BYTES_PER_MIB,
     MAX_UPLOAD_SIZE_BYTES: getEnvNumber('MAX_UPLOAD_SIZE_MB', DEFAULTS.FILE_LIMITS.MAX_UPLOAD_SIZE_MB) * 1024 * 1024,
   },
 
@@ -214,5 +214,9 @@ export const getApiUrl = (port: number = ENV.SERVER.PORT): string => {
 export const SERVER_CONFIG = ENV.SERVER
 export const OPENCODE_CONFIG = ENV.OPENCODE
 export const FILE_LIMITS = ENV.FILE_LIMITS
+export const DEFAULT_FILE_DOWNLOAD_LIMIT_MIB =
+  Number.isSafeInteger(FILE_LIMITS.MAX_SIZE_BYTES) && FILE_LIMITS.MAX_SIZE_BYTES > 0
+    ? FILE_LIMITS.MAX_SIZE_BYTES / BYTES_PER_MIB
+    : DEFAULTS.FILE_LIMITS.MAX_SIZE_MB
 export const TIMEOUTS = ENV.TIMEOUTS
 export const WORKSPACE = ENV.WORKSPACE

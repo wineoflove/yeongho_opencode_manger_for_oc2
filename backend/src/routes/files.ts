@@ -6,8 +6,9 @@ import * as archiveService from '../services/archive'
 import { logger } from '../utils/logger'
 import { getErrorMessage, getStatusCode } from '../utils/error-utils'
 import { contentDisposition } from '../utils/content-disposition'
-import { isAbsolute, relative, sep } from 'node:path'
-import { getReposPath, getWorkspacePath } from '@opencode-manager/shared/config/env'
+import { basename, isAbsolute, relative, sep } from 'node:path'
+import { BYTES_PER_MIB } from '@opencode-manager/shared/config/defaults'
+import { DEFAULT_FILE_DOWNLOAD_LIMIT_MIB, getReposPath, getWorkspacePath } from '@opencode-manager/shared/config/env'
 import { createFileAccessPolicy, type RegisteredFileRoot } from '../services/file-access'
 import { createPromptAttachmentRoutes } from './prompt-attachments'
 
@@ -45,6 +46,7 @@ function matchesIfNoneMatch(ifNoneMatch: string | undefined, etag: string): bool
 export type FileRoutesService = Pick<
   typeof fileService,
   | 'getFile'
+  | 'getFileDownload'
   | 'getRawFileContent'
   | 'getRawFileMetadata'
   | 'getFileRange'
@@ -68,6 +70,7 @@ export function createFileRoutes(
   filesOrRoots: FileRoutesService | (() => readonly RegisteredFileRoot[] | Promise<readonly RegisteredFileRoot[]>) = fileService,
   archives: FileArchiveRoutesService = archiveService,
   registeredRoots: () => readonly RegisteredFileRoot[] | Promise<readonly RegisteredFileRoot[]> = () => [],
+  getFileDownloadLimitMiB: () => number = () => DEFAULT_FILE_DOWNLOAD_LIMIT_MIB,
 ) {
   const files = 'getFile' in filesOrRoots ? filesOrRoots : fileService
   const getRegisteredRoots = 'getFile' in filesOrRoots ? registeredRoots : filesOrRoots
@@ -156,15 +159,40 @@ export function createFileRoutes(
     try {
       const userPath = getFilePathFromRequest(c, path.replace(/^\/api\/files\//, '') || '')
       const policy = await access()
-      const target = await policy.resolve(userPath)
-      const servicePath = isAbsolute(userPath.trim()) ? target : userPath
-      const canReadEntry = (entry: string) => policy.canRead(relative(policy.reposPath, entry))
       const download = c.req.query('download') === 'true'
       const raw = c.req.query('raw') === 'true'
       const startLineParam = c.req.query('startLine')
       const endLineParam = c.req.query('endLine')
-      
-      if (startLineParam !== undefined && endLineParam !== undefined) {
+      const hasRange = startLineParam !== undefined && endLineParam !== undefined
+
+      if (download && !raw && !hasRange) {
+        const target = await policy.resolve(userPath, { canonical: true })
+        const filename = basename(userPath.trim())
+        const limitMiB = getFileDownloadLimitMiB()
+        const result = await files.getFileDownload(target, filename, limitMiB * BYTES_PER_MIB, c.req.method === 'HEAD')
+
+        if (result?.exceedsLimit) {
+          c.header('Cache-Control', 'private, no-store')
+          return c.json({ error: `File exceeds the download limit of ${limitMiB} MiB` }, 413)
+        }
+        if (result) {
+          return new Response(result.body, {
+            headers: {
+              'Content-Type': result.mimeType,
+              'Content-Disposition': contentDisposition('attachment', filename),
+              'Content-Length': result.size.toString(),
+              'Cache-Control': 'private, no-store',
+              'X-Content-Type-Options': 'nosniff',
+            },
+          })
+        }
+      }
+
+      const target = await policy.resolve(userPath)
+      const servicePath = isAbsolute(userPath.trim()) ? target : userPath
+      const canReadEntry = (entry: string) => policy.canRead(relative(policy.reposPath, entry))
+
+      if (hasRange) {
         const startLine = parseInt(startLineParam, 10)
         const endLine = parseInt(endLineParam, 10)
         
@@ -214,20 +242,7 @@ export function createFileRoutes(
         })
       }
 
-      const result = await files.getFile(servicePath, canReadEntry)
-
-      if (download && !result.isDirectory) {
-        const content = result.content ? Buffer.from(result.content, 'base64') : Buffer.alloc(0)
-        return new Response(content, {
-          headers: {
-            'Content-Type': result.mimeType || 'application/octet-stream',
-            'Content-Disposition': contentDisposition('attachment', result.name),
-            'Content-Length': result.size.toString(),
-          }
-        })
-      }
-      
-      return c.json(result)
+      return c.json(await files.getFile(servicePath, canReadEntry))
     } catch (error: unknown) {
       logger.error('Failed to get file:', error)
       return c.json({ error: getErrorMessage(error) || 'Failed to get file' }, getStatusCode(error))

@@ -1,4 +1,4 @@
-import { fetchWrapperBlob } from '@/api/fetchWrapper'
+import { FetchError, fetchWrapperBlob, fetchWrapperVoid } from '@/api/fetchWrapper'
 import { showToast } from './toast'
 import { t } from '@/i18n/translate'
 
@@ -66,15 +66,20 @@ export async function saveFile(blob: Blob, filename: string): Promise<boolean> {
 }
 
 export async function saveFileFromUrl(url: string, filename: string): Promise<boolean> {
-  if (isIosHomeScreenApp()) {
-    try {
+  try {
+    if (isIosHomeScreenApp()) {
       return await saveFile(await fetchWrapperBlob(url), filename)
-    } catch {
-      showToast.error(t('Failed to save {filename}', { filename }))
-      return false
     }
-  }
 
-  saveViaAnchor(url, filename)
-  return true
+    await fetchWrapperVoid(url, { method: 'HEAD', cache: 'no-store' })
+    saveViaAnchor(url, filename)
+    return true
+  } catch (error) {
+    if (error instanceof FetchError && error.statusCode === 413) {
+      showToast.error(t('{filename} exceeds the download limit. Raise the limit in General Settings and try again.', { filename }))
+    } else {
+      showToast.error(t('Failed to save {filename}', { filename }))
+    }
+    return false
+  }
 }

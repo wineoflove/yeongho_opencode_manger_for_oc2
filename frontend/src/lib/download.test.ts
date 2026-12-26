@@ -99,6 +99,33 @@ describe('saveFileFromUrl', () => {
     restoreNavigator()
   })
 
+  it('checks the download before using the browser download manager', async () => {
+    const { fetchFake } = renderWithProviders(appRoot, {
+      auth: false,
+      theme: false,
+      fetchRoutes: [{ method: 'HEAD', path: '/api/files/notes.md', respond: () => ({ status: 200 }) }],
+    })
+    expect(await saveFileFromUrl('/api/files/notes.md', 'notes.md')).toBe(true)
+
+    expect(fetchFake.findRequests('HEAD', '/api/files/notes.md')).toHaveLength(1)
+    expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1)
+    expect(fetchFake.findRequests('GET', '/api/files/notes.md')).toHaveLength(0)
+  })
+
+  it('explains how to raise the limit when the download is too large', async () => {
+    renderWithProviders(appRoot, {
+      auth: false,
+      theme: false,
+      fetchRoutes: [{ method: 'HEAD', path: '/api/files/notes.md', respond: () => ({ status: 413 }) }],
+    })
+
+    expect(await saveFileFromUrl('/api/files/notes.md', 'notes.md')).toBe(false)
+    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled()
+    expect(await screen.findByText(
+      'notes.md exceeds the download limit. Raise the limit in General Settings and try again.',
+    )).toBeInTheDocument()
+  })
+
   it('reports a fetch failure and returns false in an iOS home screen app', async () => {
     setIosHomeScreenApp()
     renderWithProviders(appRoot, {

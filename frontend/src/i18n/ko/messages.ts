@@ -166,6 +166,8 @@ export const messages = {
   '{filename} cannot be saved from this device': '이 기기에서 {filename} 파일을 저장할 수 없습니다',
   'Tap Save to finish saving {filename}': '{filename} 파일 저장을 완료하려면 저장을 누르세요',
   'Failed to save {filename}': '{filename} 파일을 저장하지 못했습니다',
+  '{filename} exceeds the download limit. Raise the limit in General Settings and try again.':
+    '{filename} 파일이 다운로드 한도를 초과합니다. 일반 설정에서 한도를 높인 후 다시 시도하세요.',
   'Request timeout': '요청 시간이 초과되었습니다',
   'Invalid JSON response': 'JSON 응답이 올바르지 않습니다',
   'OpenCode URL not available': 'OpenCode URL을 사용할 수 없습니다',

@@ -4,8 +4,9 @@ import { useMobile } from '@/hooks/useMobile'
 import { useSettings } from '@/hooks/useSettings'
 import { useVersionCheck } from '@/hooks/useVersionCheck'
 import { useSidebarServerSelection } from '@/hooks/useSidebarServerSelection'
+import { DEFAULTS } from '@opencode-manager/shared/config/defaults'
 import { MANAGER_COLOR_THEME_ID, OPENCODE_THEMES, isColorThemeId } from '@opencode-manager/shared/themes'
-import { DEFAULT_TRANSCRIPT_VERBOSITY, UserPreferencesSchema, LOCAL_OPENCODE_SERVER_ID, type BackgroundSessionPopupFilters } from '@opencode-manager/shared/schemas'
+import { DEFAULT_TRANSCRIPT_VERBOSITY, FileDownloadLimitMiBSchema, UserPreferencesSchema, LOCAL_OPENCODE_SERVER_ID, type BackgroundSessionPopupFilters } from '@opencode-manager/shared/schemas'
 import { readNewSessionDefault, writeNewSessionDefault, type NewSessionDefaultMode } from '@/components/session/newSessionDefault'
 import { parsePopupFilterPatterns } from '@/lib/backgroundSessionPopupQueue'
 
@@ -29,11 +30,18 @@ import { t, tn } from '@/i18n/translate'
 import { SettingsDisclosure } from './SettingsDisclosure'
 
 export function GeneralSettings() {
-  const { preferences, isLoading, updateSettings, updateSettingsAsync, isUpdating } = useSettings()
+  const { settings, preferences, isLoading, updateSettings, updateSettingsAsync, isUpdating } = useSettings()
   const { data: versionInfo, isLoading: isVersionLoading } = useVersionCheck()
   const locale = useLocale()
   const [modelSaveFailed, setModelSaveFailed] = useState(false)
   const sessionDefaultModel = preferences?.sessionDefaultModel ?? ''
+  const [downloadLimitDraft, setDownloadLimitDraft] = useState<string | null>(null)
+  const [downloadLimitSaveFailed, setDownloadLimitSaveFailed] = useState(false)
+  const serverDownloadLimit = settings?.defaultFileDownloadLimitMiB ?? DEFAULTS.FILE_LIMITS.MAX_SIZE_MB
+  const currentDownloadLimit = preferences?.fileDownloadLimitMiB ?? serverDownloadLimit
+  const downloadLimitInput = downloadLimitDraft ?? String(currentDownloadLimit)
+  const newDownloadLimit = FileDownloadLimitMiBSchema.safeParse(Number(downloadLimitInput))
+  const invalidDownloadLimit = downloadLimitDraft !== null && !newDownloadLimit.success
 
   const changeDefaultModel = async (value: string) => {
     setModelSaveFailed(false)
@@ -41,6 +49,16 @@ export function GeneralSettings() {
       await updateSettingsAsync({ sessionDefaultModel: value || null })
     } catch {
       setModelSaveFailed(true)
+    }
+  }
+
+  const saveDownloadLimit = async (fileDownloadLimitMiB: number | null) => {
+    setDownloadLimitSaveFailed(false)
+    try {
+      await updateSettingsAsync({ fileDownloadLimitMiB })
+      setDownloadLimitDraft(null)
+    } catch {
+      setDownloadLimitSaveFailed(true)
     }
   }
 
@@ -253,6 +271,59 @@ export function GeneralSettings() {
           </div>
         </div>
       )}
+
+      <form
+        className="space-y-2"
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (preferences && !isUpdating && newDownloadLimit.success && newDownloadLimit.data !== currentDownloadLimit) {
+            void saveDownloadLimit(newDownloadLimit.data)
+          }
+        }}
+      >
+        <div className="space-y-0.5">
+          <Label htmlFor="file-download-limit">{t('Individual file download limit (MiB)')}</Label>
+          <p id="file-download-limit-hint" className="text-sm text-muted-foreground">
+            {t('Applies to individual files in the file browser. Server default: {limit} MiB.', { limit: serverDownloadLimit })}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            id="file-download-limit"
+            className="w-full sm:w-40"
+            type="number"
+            min={1}
+            step={1}
+            inputMode="numeric"
+            value={downloadLimitInput}
+            disabled={isUpdating || !preferences}
+            aria-invalid={invalidDownloadLimit}
+            aria-describedby={invalidDownloadLimit ? 'file-download-limit-hint file-download-limit-error' : 'file-download-limit-hint'}
+            onChange={(event) => {
+              setDownloadLimitDraft(event.target.value)
+              setDownloadLimitSaveFailed(false)
+            }}
+          />
+          <Button
+            type="submit"
+            size="sm"
+            disabled={isUpdating || !preferences || !newDownloadLimit.success || newDownloadLimit.data === currentDownloadLimit}
+          >
+            {t('Save')}
+          </Button>
+          {preferences?.fileDownloadLimitMiB != null && (
+            <Button type="button" variant="outline" size="sm" disabled={isUpdating} onClick={() => void saveDownloadLimit(null)}>
+              {t('Use server default')}
+            </Button>
+          )}
+        </div>
+        {invalidDownloadLimit && (
+          <p id="file-download-limit-error" className="text-sm text-destructive">{t('Enter a positive whole number of MiB.')}</p>
+        )}
+        {downloadLimitSaveFailed && (
+          <p role="alert" className="text-sm text-destructive">{t('Could not save the download limit. Try again.')}</p>
+        )}
+      </form>
 
       <div className="divide-y divide-border">
         <div className="flex items-start justify-between gap-4 py-3">

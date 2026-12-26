@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { JsonValueSchema, parseJsonObject, parseJsonc } from '@opencode-manager/shared/utils'
 import { encryptSecret } from '../utils/crypto'
 import { deleteSecret, readEncryptedSecret, writeEncryptedSecret } from '../db/secrets'
-import { ENV } from '@opencode-manager/shared/config/env'
+import { DEFAULT_FILE_DOWNLOAD_LIMIT_MIB, ENV } from '@opencode-manager/shared/config/env'
 import type {
   UserPreferences,
   SettingsResponse,
@@ -62,6 +62,10 @@ export class SettingsService {
 
   getLastKnownGoodConfig(): string | null {
     return SettingsService.lastKnownGoodConfigContent
+  }
+
+  getFileDownloadLimitMiB(): number {
+    return this.getSettings().preferences.fileDownloadLimitMiB ?? DEFAULT_FILE_DOWNLOAD_LIMIT_MIB
   }
 
   getSettings(userId: string = 'default'): SettingsResponse {

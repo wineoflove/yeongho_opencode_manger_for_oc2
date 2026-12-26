@@ -11,7 +11,7 @@ import { RemoteAccessHeadersService } from '../services/remote-access-headers'
 import { createOpenCodeConfigRoutes } from './opencode-config'
 import { createRemoteAccessHeaderRoutes } from './remote-access-headers'
 import type { OpenCodeClient } from '../services/opencode/client'
-import { getAgentsMdPath } from '@opencode-manager/shared/config/env'
+import { DEFAULT_FILE_DOWNLOAD_LIMIT_MIB, getAgentsMdPath } from '@opencode-manager/shared/config/env'
 import {
   UserPreferencesSchema,
   isValidGitIdentityEmail,
@@ -417,7 +417,7 @@ export function createSettingsRoutes(db: Database, gitAuthService: GitAuthServic
     try {
       const userId = c.req.query('userId') || 'default'
       const settings = settingsService.getSettings(userId)
-      return c.json(settings)
+      return c.json({ ...settings, defaultFileDownloadLimitMiB: DEFAULT_FILE_DOWNLOAD_LIMIT_MIB })
     } catch (error) {
       logger.error('Failed to get settings:', error)
       return c.json({ error: 'Failed to get settings' }, 500)
@@ -493,7 +493,8 @@ export function createSettingsRoutes(db: Database, gitAuthService: GitAuthServic
         deps,
       )
 
-      return c.json(restartRequired ? { ...settings, restartRequired: true } : settings)
+      const response = { ...settings, defaultFileDownloadLimitMiB: DEFAULT_FILE_DOWNLOAD_LIMIT_MIB }
+      return c.json(restartRequired ? { ...response, restartRequired: true } : response)
     } catch (error) {
       logger.error('Failed to update settings:', error)
       if (error instanceof Error && error.message.startsWith('Invalid SSH key')) {
@@ -521,7 +522,8 @@ export function createSettingsRoutes(db: Database, gitAuthService: GitAuthServic
         deps,
       )
 
-      return c.json(restartRequired ? { ...settings, restartRequired: true } : settings)
+      const response = { ...settings, defaultFileDownloadLimitMiB: DEFAULT_FILE_DOWNLOAD_LIMIT_MIB }
+      return c.json(restartRequired ? { ...response, restartRequired: true } : response)
     } catch (error) {
       logger.error('Failed to reset settings:', error)
       return c.json({ error: 'Failed to reset settings' }, 500)

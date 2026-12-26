@@ -15,6 +15,8 @@ import { createFetchStub, type FetchStub } from '../../test/helpers/fetch-stub'
 import { readJson } from '../../test/helpers/read-json'
 import { sseAggregator } from '../services/sse-aggregator'
 import type { OpenCodeRestartTarget } from '../services/opencode-restart'
+import { SettingsService } from '../services/settings'
+import { DEFAULT_FILE_DOWNLOAD_LIMIT_MIB } from '@opencode-manager/shared/config/env'
 
 const DirectoryFileListSchema = z.array(
   z.object({ kind: z.string(), name: z.string(), relativePath: z.string() }),
@@ -79,6 +81,37 @@ function createTestApp(
   app.route('/settings', createSettingsRoutes(db, new GitAuthService(), createStubOpenCodeClient(), openCodeSupervisor, deps))
   return app
 }
+
+describe('settings routes — individual file download limit', () => {
+  it('persists a valid limit without requiring a restart, rejects invalid values, and restores the configured default', async () => {
+    const db = createTestDatabase()
+    try {
+      const app = createTestApp(db, createSettingsDeps())
+      const patchLimit = (fileDownloadLimitMiB: unknown) => app.request('/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ preferences: { fileDownloadLimitMiB } }),
+      })
+
+      const initial = await app.request('/settings')
+      expect(await initial.json()).toMatchObject({ defaultFileDownloadLimitMiB: DEFAULT_FILE_DOWNLOAD_LIMIT_MIB })
+      const response = await patchLimit(100)
+      expect(response.status).toBe(200)
+      const saved: unknown = await response.json()
+      expect(saved).toMatchObject({ preferences: { fileDownloadLimitMiB: 100 } })
+      expect(saved).not.toHaveProperty('restartRequired')
+      expect(new SettingsService(db).getFileDownloadLimitMiB()).toBe(100)
+      expect((await patchLimit(0)).status).toBe(400)
+      expect((await patchLimit(1.5)).status).toBe(400)
+      expect(new SettingsService(db).getFileDownloadLimitMiB()).toBe(100)
+
+      expect((await patchLimit(null)).status).toBe(200)
+      expect(new SettingsService(db).getFileDownloadLimitMiB()).toBe(DEFAULT_FILE_DOWNLOAD_LIMIT_MIB)
+    } finally {
+      db.close()
+    }
+  })
+})
 
 describe('settings routes — serverEnvVars', () => {
   let db: Database
