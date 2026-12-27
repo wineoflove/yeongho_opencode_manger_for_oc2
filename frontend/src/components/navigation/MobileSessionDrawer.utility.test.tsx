@@ -45,4 +45,13 @@ describe('MobileSessionDrawer utility navigation', () => {
     await waitFor(() => expect(capturedPathname.current).toBe('/system'))
     expect(capturedSearch.current).not.toContain('mobileTab')
   })
+
+  it('opens the project list and leaves the drawer when tapping the header title', async () => {
+    const { user, capturedPathname, capturedSearch } = renderDrawer('/repos/1/sessions/ses_1?mobileTab=drawer')
+
+    await user.click(await screen.findByRole('link', { name: 'OC Manager: Projects' }))
+
+    await waitFor(() => expect(capturedPathname.current).toBe('/repos'))
+    expect(capturedSearch.current).not.toContain('mobileTab')
+  })
 })

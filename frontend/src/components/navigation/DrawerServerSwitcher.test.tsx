@@ -90,10 +90,10 @@ function serverTrigger(): HTMLElement {
 }
 
 describe('DrawerServerSwitcher', () => {
-  it('shows a plain label when only the local server exists', async () => {
+  it('shows the project link without a switch button when only the local server exists', async () => {
     renderDrawer()
 
-    expect(await screen.findByText(LOCAL_SERVER_LABEL)).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: `${LOCAL_SERVER_LABEL}: Projects` })).toHaveAttribute('href', '/repos')
     expect(screen.queryByRole('button', { name: /Switch server/ })).not.toBeInTheDocument()
   })
 
@@ -105,7 +105,11 @@ describe('DrawerServerSwitcher', () => {
       statuses: [status('srv_alpha', true), status('srv_zulu', false, '401 Unauthorized')],
     })
 
-    await user.click(await screen.findByRole('button', { name: `Switch server, current: ${LOCAL_SERVER_LABEL}` }))
+    const trigger = await screen.findByRole('button', { name: `Switch server, current: ${LOCAL_SERVER_LABEL}` })
+    const projects = screen.getByRole('link', { name: `${LOCAL_SERVER_LABEL}: Projects` })
+    expect(projects).not.toContainElement(trigger)
+    expect(trigger).not.toContainElement(projects)
+    await user.click(trigger)
 
     const items = await screen.findAllByRole('menuitem')
     expect(items[0].textContent).toContain(LOCAL_SERVER_LABEL)

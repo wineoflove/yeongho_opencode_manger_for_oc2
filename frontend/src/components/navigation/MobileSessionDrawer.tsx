@@ -95,7 +95,7 @@ export function MobileSessionDrawer({ isOpen, progress, onClose, isDragging = fa
       <div className="flex-1 touch-pan-y overflow-y-auto min-h-0">
         <div
           data-drawer-gesture={isSearching ? 'ignore' : undefined}
-          className="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-background/90 px-3 py-2 backdrop-blur-sm"
+          className="sticky top-0 z-10 flex items-center gap-1 border-b border-border bg-background/90 px-2 py-2 backdrop-blur-sm"
         >
           {!isSearching && (
             <div className="min-w-0 flex-1">

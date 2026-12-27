@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Check, ChevronDown, Laptop, Pencil, RefreshCw, Server, Settings2 } from 'lucide-react'
 import {
   LOCAL_OPENCODE_SERVER_ID,
@@ -16,6 +17,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
+import { t } from '@/i18n/translate'
 import {
   LOCAL_SERVER_LABEL,
   LocalActivityIndicator,
@@ -92,85 +94,88 @@ export function DrawerServerSwitcher({ switchState, onSelect }: DrawerServerSwit
     localStatusHasOutage(localStatus) ||
     enabledServers.some((server) => statusById[server.id]?.connected === false)
   const isSwitching = switchState.status === 'switching'
-
-  if (isLoading || (enabledServers.length === 0 && localHealthy)) {
-    return <span className="truncate text-base font-semibold text-foreground">{LOCAL_SERVER_LABEL}</span>
-  }
+  const showSwitcher = !isLoading && (enabledServers.length > 0 || !localHealthy)
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          aria-label={`Switch server, current: ${selectedName}`}
-          className={cn(
-            'relative flex h-11 w-full min-w-0 items-center gap-2 rounded-full px-2 text-left text-sm text-foreground',
-            'transition-colors hover:bg-accent/50',
-            'focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-          )}
-        >
-          <span className="relative flex shrink-0">
-            {selectedServer ? (
-              <Server className="size-4 shrink-0" aria-hidden="true" />
-            ) : (
-              <Laptop className="size-4 shrink-0" aria-hidden="true" />
-            )}
-            <OtherServersAttention servers={enabledServers} selectedServerId={effectiveSelectedServerId} />
-          </span>
-          <span className="min-w-0 flex-1 truncate text-base font-semibold">{selectedName}</span>
-          {selectedServer ? (
-            <ServerActivityIndicator serverId={selectedServer.id} />
-          ) : (
-            <LocalActivityIndicator />
-          )}
-          <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          {isSwitching && (
-            <span
-              data-switching-underline=""
-              aria-hidden="true"
-              className="absolute inset-x-2 bottom-1 h-0.5 animate-pulse rounded-full bg-foreground/30"
+    <div className="relative flex min-w-0 items-center">
+      <Link
+        to="/repos"
+        replace
+        aria-label={`${selectedName}: ${t('Projects')}`}
+        className="flex h-11 min-w-0 flex-1 items-center rounded-full pl-1 text-sm font-semibold text-foreground transition-colors hover:bg-accent/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+      >
+        <span className="truncate">{selectedName}</span>
+      </Link>
+      {showSwitcher && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label={`Switch server, current: ${selectedName}`}
+              className={cn(
+                'flex size-11 shrink-0 items-center justify-center gap-1 rounded-full text-foreground',
+                'transition-colors hover:bg-accent/50',
+                'focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+              )}
+            >
+              {selectedServer ? (
+                <ServerActivityIndicator serverId={selectedServer.id} />
+              ) : (
+                <LocalActivityIndicator />
+              )}
+              <span className="relative flex shrink-0">
+                <ChevronDown className="size-4 text-muted-foreground" aria-hidden="true" />
+                <OtherServersAttention servers={enabledServers} selectedServerId={effectiveSelectedServerId} />
+              </span>
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="z-[300] w-64">
+            <ServerMenuItem
+              name={LOCAL_SERVER_LABEL}
+              serverId={LOCAL_OPENCODE_SERVER_ID}
+              status={localStatusLabel}
+              active={effectiveSelectedServerId === LOCAL_OPENCODE_SERVER_ID}
+              local
+              onSelect={() => onSelect(LOCAL_OPENCODE_SERVER_ID)}
             />
-          )}
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="z-[300] w-64">
-        <ServerMenuItem
-          name={LOCAL_SERVER_LABEL}
-          serverId={LOCAL_OPENCODE_SERVER_ID}
-          status={localStatusLabel}
-          active={effectiveSelectedServerId === LOCAL_OPENCODE_SERVER_ID}
-          local
-          onSelect={() => onSelect(LOCAL_OPENCODE_SERVER_ID)}
-        />
-        {enabledServers.map((server) => (
-          <ServerMenuItem
-            key={server.id}
-            name={server.name}
-            serverId={server.id}
-            status={serverStatusLabel(statusById[server.id], graceElapsed)}
-            active={effectiveSelectedServerId === server.id}
-            local={false}
-            onSelect={() => onSelect(server.id)}
-          />
-        ))}
-        <DropdownMenuSeparator />
-        {hasOutage && (
-          <>
-            <DropdownMenuItem onSelect={() => void refetch()} className="gap-2">
-              <RefreshCw className="size-4 shrink-0" />
-              <span>Try Again</span>
-            </DropdownMenuItem>
+            {enabledServers.map((server) => (
+              <ServerMenuItem
+                key={server.id}
+                name={server.name}
+                serverId={server.id}
+                status={serverStatusLabel(statusById[server.id], graceElapsed)}
+                active={effectiveSelectedServerId === server.id}
+                local={false}
+                onSelect={() => onSelect(server.id)}
+              />
+            ))}
+            <DropdownMenuSeparator />
+            {hasOutage && (
+              <>
+                <DropdownMenuItem onSelect={() => void refetch()} className="gap-2">
+                  <RefreshCw className="size-4 shrink-0" />
+                  <span>Try Again</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => openTab('servers')} className="gap-2">
+                  <Pencil className="size-4 shrink-0" />
+                  <span>Edit Server…</span>
+                </DropdownMenuItem>
+              </>
+            )}
             <DropdownMenuItem onSelect={() => openTab('servers')} className="gap-2">
-              <Pencil className="size-4 shrink-0" />
-              <span>Edit Server…</span>
+              <Settings2 className="size-4 shrink-0" />
+              <span>Manage Servers…</span>
             </DropdownMenuItem>
-          </>
-        )}
-        <DropdownMenuItem onSelect={() => openTab('servers')} className="gap-2">
-          <Settings2 className="size-4 shrink-0" />
-          <span>Manage Servers…</span>
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+      {isSwitching && (
+        <span
+          data-switching-underline=""
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-2 bottom-1 h-0.5 animate-pulse rounded-full bg-foreground/30"
+        />
+      )}
+    </div>
   )
 }
