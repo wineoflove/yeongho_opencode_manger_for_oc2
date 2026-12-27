@@ -1293,6 +1293,40 @@ describe('useSessionTranscript', () => {
     expect(result.current.hasOlder).toBe(false)
   })
 
+  it('prepends every page up to the requested message in one write', async () => {
+    server.setSnapshot({ messages: seededMessages, pending: [], status: 'idle', nextCursor: 'cursor_1' })
+    const { result } = renderHook(() => useSessionTranscript(SESSION_ID, DIRECTORY), {
+      wrapper: createWrapper(createQueryClient()),
+    })
+    await waitFor(() => expect(result.current.hasOlder).toBe(true))
+
+    const older = (id: string, created: number): SessionMessageInfo => ({
+      id,
+      type: 'synthetic',
+      text: id,
+      time: { created },
+    })
+    server.setOlderPage('cursor_1', { messages: [older('older_2', 902)], nextCursor: 'cursor_2' })
+    server.setOlderPage('cursor_2', { messages: [older('older_1', 901)], nextCursor: 'cursor_3' })
+    const onBeforePrepend = vi.fn()
+
+    await act(async () => {
+      await expect(result.current.fetchOlder({ until: 'older_1', onBeforePrepend })).resolves.toBe(true)
+    })
+
+    expect(server.cursorReads()).toEqual(['cursor_1', 'cursor_2'])
+    expect(onBeforePrepend).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(result.current.messages.map((message) => message.id)).toEqual([
+        'older_1',
+        'older_2',
+        USER_INBOX_ID,
+        ASSISTANT_MESSAGE_ID,
+      ]),
+    )
+    expect(result.current.hasOlder).toBe(true)
+  })
+
   it('batches events for one session into a single animation frame', async () => {
     const { result } = renderHook(() => useSessionTranscript(SESSION_ID, DIRECTORY), {
       wrapper: createWrapper(createQueryClient()),

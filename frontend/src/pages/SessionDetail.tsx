@@ -18,6 +18,8 @@ import { useSessionLifecycleActions } from "@/hooks/useSessionLifecycleActions";
 import { useSessionTranscript } from "@/hooks/useSessionTranscript";
 import { useMarkSessionViewedWhileOpen } from "@/hooks/useSessionViews";
 import { QuoteSelectionToolbar } from "@/components/message/QuoteSelectionToolbar";
+import { UserInputRail } from "@/components/message/UserInputRail";
+import { useUserInputs } from "@/hooks/useUserInputs";
 import { useAutoOpenWalkthrough } from "@/hooks/useAutoOpenWalkthrough";
 import { useRepoActivity } from "@/hooks/useRepoActivity";
 import { useRepoSiblings } from "@/hooks/useRepoSiblings";
@@ -117,6 +119,7 @@ const OLDER_HISTORY_SCROLL_THRESHOLD_PX = 200
 
 const PENDING_ACTION_SYNC_INTERVAL_MS = 30000
 const PROMPT_OVERLAY_CLEARANCE_PX = 16
+const MIN_USER_INPUTS_FOR_RAIL = 2
 
 async function fetchCompleteSessionHistory(sessionID: string, serverId?: string): Promise<SessionMessageInfo[]> {
   const pagesNewestFirst: SessionMessageInfo[][] = []
@@ -330,6 +333,9 @@ export function SessionDetail() {
     () => ({ messages, pending: pendingPrompts, status: transcriptStatus }),
     [messages, pendingPrompts, transcriptStatus],
   );
+
+  const userInputs = useUserInputs({ sessionID: sessionId, messages, hasOlder, enabled: !isMobile });
+  const showUserInputRail = !isMobile && userInputs.length >= MIN_USER_INPUTS_FOR_RAIL;
 
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -642,9 +648,7 @@ export function SessionDetail() {
 
   const openTimelinePicker = useCallback(() => setMessagePickerMode('timeline'), []);
 
-  const handleJumpToMessage = useCallback((messageID?: string) => {
-    setMessagePickerMode(null);
-    if (!messageID) return;
+  const scrollToMessage = useCallback((messageID: string, behavior: ScrollBehavior) => {
     const container = messageContainerRef.current;
     if (!container) return;
     const target = Array.from(
@@ -659,8 +663,42 @@ export function SessionDetail() {
         disengageAutoScroll();
       }
     }
-    target?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    target?.scrollIntoView({ block: 'start', behavior });
   }, [disengageAutoScroll]);
+
+  const handleJumpToMessage = useCallback((messageID?: string) => {
+    setMessagePickerMode(null);
+    if (messageID) scrollToMessage(messageID, 'smooth');
+  }, [scrollToMessage]);
+
+  const pendingJumpRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    pendingJumpRef.current = null;
+  }, [sessionId]);
+
+  useEffect(() => {
+    const messageID = pendingJumpRef.current;
+    if (!messageID || !messages.some((message) => message.id === messageID)) return;
+    pendingJumpRef.current = null;
+    scrollToMessage(messageID, 'instant');
+  }, [messages, scrollToMessage]);
+
+  const handleJumpToUserInput = useCallback(async (messageID: string) => {
+    if (pendingJumpRef.current === messageID) return;
+    cancelOlderHistoryAnchor();
+    if (messagesRef.current.some((message) => message.id === messageID)) {
+      pendingJumpRef.current = null;
+      scrollToMessage(messageID, 'instant');
+      return;
+    }
+    pendingJumpRef.current = messageID;
+    disengageAutoScroll();
+    const loaded = await fetchOlder({ until: messageID }).catch(() => false);
+    if (loaded || pendingJumpRef.current !== messageID) return;
+    pendingJumpRef.current = null;
+    showToast.error(t("Failed to load messages"));
+  }, [cancelOlderHistoryAnchor, disengageAutoScroll, fetchOlder, scrollToMessage]);
 
   const handleCloseSession = useCallback(() => {
     if (isRemoteServer) {
@@ -1140,6 +1178,7 @@ export function SessionDetail() {
           isMobile
             ? "[mask-image:linear-gradient(to_bottom,transparent_var(--safe-area-top),black_calc(var(--safe-area-top)_+_16px),black)] pt-[calc(var(--safe-area-top)_+_3.25rem)]"
             : "[mask-image:linear-gradient(to_bottom,transparent,black_16px,black)]",
+          showUserInputRail && "pl-4",
         )} style={{ paddingBottom: promptOverlayHeight + inputBottomOffset + PROMPT_OVERLAY_CLEARANCE_PX }}>
           {isTranscriptLoading ? (
             <MessageSkeleton />
@@ -1160,6 +1199,15 @@ export function SessionDetail() {
             />
           ) : null}
         </div>
+        {showUserInputRail && (
+          <UserInputRail
+            key={`rail-${sessionId}`}
+            inputs={userInputs}
+            container={messageContainer}
+            bottomInset={promptOverlayHeight + inputBottomOffset + PROMPT_OVERLAY_CLEARANCE_PX}
+            onJump={handleJumpToUserInput}
+          />
+        )}
         {sessionId && <QuoteSelectionToolbar sessionID={sessionId} container={messageContainer} />}
         {sessionDirectory && !isEditingMessage && (
           <div

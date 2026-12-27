@@ -282,6 +282,8 @@ export const messages = {
   'Has comment': '코멘트 있음',
   'Remove quote': '인용 삭제',
   'Jump to source': '원문으로 이동',
+  'My inputs': '내가 입력한 메시지',
+  'Attachment only': '첨부 파일만 보냄',
   'Steer now': '지금 반영',
   'Back to queue': '대기로 되돌리기',
   Steer: '즉시 반영',

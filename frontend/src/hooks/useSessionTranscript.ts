@@ -2,7 +2,7 @@ import { reconcileConfirmedPrompt } from '@/lib/sendErrorReconcile'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { FetchError } from '@opencode-manager/shared'
-import { sessionIDFromEvent, type V2Event } from '@opencode-manager/shared/opencode'
+import { sessionIDFromEvent, type SessionMessageInfo, type V2Event } from '@opencode-manager/shared/opencode'
 import {
   buildServerDirectoryKey,
   LOCAL_OPENCODE_SERVER_ID,
@@ -29,10 +29,12 @@ interface NewestPageRead {
 }
 
 const TRANSCRIPT_FALLBACK_POLL_INTERVAL_MS = 5000
+const JUMP_PAGE_LIMIT = 200
 
 export interface FetchOlderOptions {
   /** Called synchronously with the page's `olderPageCommit` just before an older page is prepended to the cache. */
   onBeforePrepend?: (olderPageCommit: number) => void
+  until?: string
 }
 
 export function useSessionTranscript(sessionID: string, directory: string) {
@@ -114,28 +116,40 @@ export function useSessionTranscript(sessionID: string, directory: string) {
   })
 
   const fetchOlder = useCallback(
-    async ({ onBeforePrepend }: FetchOlderOptions = {}): Promise<boolean> => {
-      const cursor = queryClient.getQueryData<TranscriptCache>(queryKey)?.nextCursor
-      if (!cursor || fetchingOlderRef.current) return false
+    async ({ onBeforePrepend, until }: FetchOlderOptions = {}): Promise<boolean> => {
+      let cursor = queryClient.getQueryData<TranscriptCache>(queryKey)?.nextCursor
+      if (!cursor || (fetchingOlderRef.current && !until)) return false
       const token = {}
       fetchingOlderRef.current = token
       const generation = cursorGenerationRef.current
       try {
-        const page = await listSessionMessages(sessionID, { cursor }, serverId)
-        if (fetchingOlderRef.current !== token || cursorGenerationRef.current !== generation) return false
+        const pagesNewestFirst: SessionMessageInfo[][] = []
+        let reachedTarget = false
+        do {
+          const page = await listSessionMessages(
+            sessionID,
+            until ? { cursor, limit: JUMP_PAGE_LIMIT } : { cursor },
+            serverId,
+          )
+          if (fetchingOlderRef.current !== token || cursorGenerationRef.current !== generation) return false
+          pagesNewestFirst.push(page.messages)
+          reachedTarget = page.messages.some((message) => message.id === until)
+          cursor = page.nextCursor
+        } while (until && cursor && !reachedTarget)
+        const fetched = pagesNewestFirst.reverse().flat()
         const current = queryClient.getQueryData<TranscriptCache>(queryKey)
         if (!current) return false
         const known = new Set(current.transcript.messages.map((message) => message.id))
-        const older = page.messages.filter((message) => !known.has(message.id))
+        const older = fetched.filter((message) => !known.has(message.id))
         if (older.length === 0) {
-          queryClient.setQueryData<TranscriptCache>(queryKey, { ...current, nextCursor: page.nextCursor })
+          queryClient.setQueryData<TranscriptCache>(queryKey, { ...current, nextCursor: cursor })
           return false
         }
         const olderPageCommit = (olderPageCommitRef.current += 1)
         onBeforePrepend?.(olderPageCommit)
         queryClient.setQueryData<TranscriptCache>(queryKey, {
           transcript: { ...current.transcript, messages: [...older, ...current.transcript.messages] },
-          nextCursor: page.nextCursor,
+          nextCursor: cursor,
           olderPageCommit,
         })
         return true

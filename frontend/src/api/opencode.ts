@@ -175,6 +175,7 @@ export interface SessionMessagesPage {
 export interface SessionMessagesInput {
   cursor?: string
   limit?: number
+  type?: SessionMessageInfo['type']
 }
 
 export interface SendPromptInput {
@@ -567,6 +568,7 @@ export async function listSessionMessages(
         limit: input.limit,
         cursor: input.cursor,
         order: input.cursor === undefined ? 'desc' : undefined,
+        type: input.type,
       }),
     serverId,
   )

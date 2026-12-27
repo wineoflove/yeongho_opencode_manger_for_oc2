@@ -549,7 +549,7 @@ const MessageRow = memo(function MessageRow({
       return null;
 
     return (
-      <div className="group py-2" data-message-id={message.id}>
+      <div className="group scroll-mt-3 py-2" data-message-id={message.id} data-user-input={message.id}>
         <div
           className={cn(
             "border-l-[3px] bg-muted px-4 py-3",
