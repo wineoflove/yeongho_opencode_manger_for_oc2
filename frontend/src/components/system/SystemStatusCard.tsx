@@ -66,6 +66,8 @@ export function SystemStatusCard({
   readonly compact?: boolean
 }) {
   const { cpu, memory, disk, browsers } = data
+  const cpuUsage = cpu.usedPercent ?? null
+  const cpuLevel = cpuUsage === null ? 'unknown' : cpu.level
   return (
     <section className="min-w-0 rounded-lg border border-border bg-card p-4 shadow-sm">
       <header className="mb-5 flex flex-wrap items-center justify-between gap-2">
@@ -92,20 +94,11 @@ export function SystemStatusCard({
         <section className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
             <span className="flex items-center gap-2 font-medium">
-              {t('CPU')}
-              <Level level={cpu.level} />
-            </span>
-            <span className="tabular-nums">
-              {t('{load} / {cores} cores', { load: systemNumber(cpu.load1, 2), cores: systemNumber(cpu.cores) })}
+              {t('CPU usage')}
+              <Level level={cpuLevel} />
             </span>
           </div>
-          <SegmentedMeter value={cpu.ratio} label={t('CPU')} level={cpu.level} />
-          <p className="text-xs text-muted-foreground tabular-nums">
-            {t('Load 5m {load5} · 15m {load15}', {
-              load5: systemNumber(cpu.load5, 2),
-              load15: systemNumber(cpu.load15, 2),
-            })}
-          </p>
+          <SegmentedMeter value={cpuUsage === null ? null : cpuUsage / 100} label={t('CPU usage')} level={cpuLevel} />
         </section>
         <section className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-1 text-xs">

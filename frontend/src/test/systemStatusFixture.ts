@@ -5,7 +5,7 @@ export const systemStatusFixture: SystemStatusResponse = {
   platform: 'darwin',
   intervalSeconds: 30,
   overall: 'warning',
-  cpu: { level: 'normal', cores: 18, load1: 12.59, load5: 13.9, load15: 10.58, ratio: 12.59 / 18 },
+  cpu: { level: 'normal', cores: 18, load1: 22, load5: 21, load15: 20, ratio: 1.222, usedPercent: 38 },
   memory: {
     level: 'warning',
     totalBytes: 32 * 1024 ** 3,

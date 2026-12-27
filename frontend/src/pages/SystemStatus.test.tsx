@@ -30,7 +30,9 @@ describe('SystemStatus', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    expect(await screen.findByText('12.59 / 18 cores')).toBeInTheDocument()
+    expect(await screen.findByRole('meter', { name: 'CPU usage' })).toHaveAttribute('aria-valuenow', '38')
+    expect(screen.getByText('1-minute load per core').nextElementSibling?.textContent).toBe('1.22')
+    expect(screen.getByText('Load 1 / 5 / 15 minutes').nextElementSibling?.textContent).toBe('22.00 / 21.00 / 20.00')
     expect(screen.getByRole('heading', { name: 'System status' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Disk' })).toBeInTheDocument()
     expect(screen.getByText('313.6 GB / 146.8 GB')).toBeInTheDocument()

@@ -1,5 +1,6 @@
 import { cpus, loadavg, totalmem } from 'node:os'
 import { readFile, statfs } from 'node:fs/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import type {
   SystemBrowsers,
   SystemCpu,
@@ -11,8 +12,8 @@ import type {
 import { executeCommand } from '../utils/process'
 
 export const SYSTEM_STATUS_THRESHOLDS = {
-  cpuWarnRatio: 0.8,
-  cpuCritRatio: 1.2,
+  cpuWarnUsedPercent: 80,
+  cpuCritUsedPercent: 95,
   memWarnFreePercent: 25,
   memCritFreePercent: 10,
   diskWarnUsedPercent: 85,
@@ -26,11 +27,12 @@ export const SYSTEM_STATUS_THRESHOLDS = {
 
 interface SystemStatusOptions {
   readonly platform?: string
-  readonly run?: (args: string[], options: { timeout: number }) => Promise<string>
+  readonly run?: (args: string[], options: { timeout: number; env?: Record<string, string> }) => Promise<string>
   readonly os?: { cpus: () => readonly unknown[]; loadavg: () => readonly number[]; totalmem: () => number }
   readonly readFile?: (path: string, encoding: 'utf8') => Promise<string>
   readonly statfs?: (path: string) => Promise<DiskStats>
   readonly now?: () => number
+  readonly wait?: (milliseconds: number) => Promise<void>
 }
 
 interface DiskStats {
@@ -70,6 +72,28 @@ const emptyBrowsers = (): SystemBrowsers => ({
 })
 const nonnegative = (value: number | undefined): number | null =>
   value !== undefined && Number.isFinite(value) && value >= 0 ? value : null
+const percent = (value: number): number | null =>
+  Number.isFinite(value) && value >= 0 && value <= 100 ? Math.round(value) : null
+
+function parseDarwinCpu(output: string): number | null {
+  const samples = output.match(/^CPU usage:.*$/gm)
+  const idle = samples?.[1]?.match(/(\d+(?:\.\d+)?)% idle\s*$/)?.[1]
+  return idle === undefined ? null : percent(100 - Number(idle))
+}
+
+interface CpuTicks {
+  readonly total: number
+  readonly idle: number
+}
+
+function parseLinuxCpu(output: string): CpuTicks | null {
+  const fields = output.match(/^cpu[ \t]+([^\r\n]+)/m)?.[1]?.trim().split(/\s+/).slice(0, 8)
+  if (!fields || fields.length !== 8 || fields.some((value) => !/^\d+$/.test(value))) return null
+  const ticks = fields.map(Number)
+  const total = ticks.reduce((sum, value) => sum + value, 0)
+  return Number.isSafeInteger(total) ? { total, idle: Number(fields[3]) + Number(fields[4]) } : null
+}
+
 const memoryLevel = (memory: SystemMemory): SystemLevel =>
   memory.pressure ??
   (memory.freePercent === null
@@ -104,17 +128,19 @@ export class SystemStatusService {
   private readonly readFile: NonNullable<SystemStatusOptions['readFile']>
   private readonly statfs: NonNullable<SystemStatusOptions['statfs']>
   private readonly now: () => number
+  private readonly wait: NonNullable<SystemStatusOptions['wait']>
   private cached: SystemStatusResponse | undefined
   private pending: Promise<SystemStatusResponse> | undefined
 
   constructor(options: SystemStatusOptions = {}) {
     const platform = options.platform ?? process.platform
     this.platform = platform === 'darwin' || platform === 'linux' ? platform : 'other'
-    this.run = options.run ?? ((args, { timeout }) => executeCommand(args, { silent: true, timeout }))
+    this.run = options.run ?? ((args, { timeout, env }) => executeCommand(args, { silent: true, timeout, env }))
     this.os = options.os ?? { cpus, loadavg, totalmem }
     this.readFile = options.readFile ?? readFile
     this.statfs = options.statfs ?? statfs
     this.now = options.now ?? Date.now
+    this.wait = options.wait ?? delay
   }
 
   getStatus(): Promise<SystemStatusResponse> {
@@ -137,25 +163,31 @@ export class SystemStatusService {
     const loads = this.platform === 'other' ? [] : this.os.loadavg()
     const load1 = nonnegative(loads[0])
     const ratio = load1 !== null && cores !== null ? Math.round((load1 / cores) * 1000) / 1000 : null
+    const [usedPercent, memory, disk, browsers] =
+      this.platform === 'other'
+        ? [null, emptyMemory(), emptyDisk(), emptyBrowsers()] satisfies [null, SystemMemory, SystemDisk, SystemBrowsers]
+        : await Promise.all([
+            this.collectCpuUsage(errors),
+            this.collectMemory(errors),
+            this.collectDisk(errors),
+            this.collectBrowsers(errors),
+          ])
     const cpu: SystemCpu = {
       cores,
       load1,
       load5: nonnegative(loads[1]),
       load15: nonnegative(loads[2]),
       ratio,
+      usedPercent,
       level:
-        ratio === null
+        usedPercent === null
           ? 'unknown'
-          : ratio < thresholds.cpuWarnRatio
+          : usedPercent < thresholds.cpuWarnUsedPercent
             ? 'normal'
-            : ratio < thresholds.cpuCritRatio
+            : usedPercent < thresholds.cpuCritUsedPercent
               ? 'warning'
               : 'critical',
     }
-    const [memory, disk, browsers] =
-      this.platform === 'other'
-        ? [emptyMemory(), emptyDisk(), emptyBrowsers()]
-        : await Promise.all([this.collectMemory(errors), this.collectDisk(errors), this.collectBrowsers(errors)])
     if (this.platform === 'other') errors.push('UNSUPPORTED_PLATFORM')
     const levels = [cpu.level, memory.level, disk.level, browsers.level]
     const overall = (['critical', 'warning', 'normal'] as const).find((level) => levels.includes(level)) ?? 'unknown'
@@ -170,6 +202,32 @@ export class SystemStatusService {
       browsers,
       errors,
     }
+  }
+
+  private collectCpuUsage(errors: string[]): Promise<number | null> {
+    if (this.platform === 'darwin') {
+      return collectValue(
+        () => this.run(['/usr/bin/top', '-l', '2', '-s', '1', '-n', '0'], { timeout: 4000, env: { LC_ALL: 'C' } }),
+        parseDarwinCpu,
+        'CPU_SAMPLE_FAILED',
+        errors,
+      )
+    }
+    return collectValue(
+      async () => {
+        const before = parseLinuxCpu(await this.readFile('/proc/stat', 'utf8'))
+        if (!before) return null
+        await this.wait(1000)
+        const after = parseLinuxCpu(await this.readFile('/proc/stat', 'utf8'))
+        if (!after) return null
+        const total = after.total - before.total
+        const idle = after.idle - before.idle
+        return total > 0 ? percent(100 * (total - idle) / total) : null
+      },
+      (value) => value,
+      'CPU_SAMPLE_FAILED',
+      errors,
+    )
   }
 
   private async collectDisk(errors: string[]): Promise<SystemDisk> {

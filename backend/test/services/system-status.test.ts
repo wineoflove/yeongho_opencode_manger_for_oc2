@@ -19,14 +19,21 @@ const outputs: Record<string, string> = {
   'kern.memorystatus_vm_pressure_level': '1',
   'vm.swapusage': 'total = 16384.00M  used = 10342.25M  free = 6041.75M',
 }
-const runner = (processes = ps) =>
-  vi.fn(async (args: string[]) => (args[0] === 'ps' ? processes : (outputs[args[2] ?? ''] ?? '')))
+const topSamples = (idle = 62.2) => `CPU usage: 98.0% user, 1.0% sys, 1.0% idle
+CPU usage: 0.0% user, ${100 - idle}% sys, ${idle}% idle`
+const runner = (processes = ps, top = topSamples()) =>
+  vi.fn(async (args: string[]) => {
+    if (args[0] === 'ps') return processes
+    if (args[0] === '/usr/bin/top') return top
+    return outputs[args[2] ?? ''] ?? ''
+  })
 const readFile = vi.fn(async (path: string) =>
   path === '/proc/meminfo'
     ? 'MemTotal: 1000 kB\nMemAvailable: 300 kB\nSwapTotal: 200 kB\nSwapFree: 50 kB\n'
     : 'some avg10=12.00 avg60=1.00 avg300=0.00 total=10\nfull avg10=80.0',
 )
 const statfs = vi.fn(async () => ({ bsize: 4096, blocks: 1000, bfree: 400, bavail: 400 }))
+const wait = vi.fn(async (_milliseconds: number) => {})
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -41,7 +48,7 @@ describe('SystemStatusService', () => {
       intervalSeconds: 30,
       overall: 'normal',
       errors: [],
-      cpu: { cores: 18, ratio: 0.699, level: 'normal' },
+      cpu: { cores: 18, ratio: 0.699, usedPercent: 38, level: 'normal' },
       memory: { freePercent: 63, usedPercent: 37, level: 'normal', swapUsedBytes: 10342.25 * 1024 ** 2 },
       disk: {
         level: 'normal',
@@ -67,7 +74,15 @@ describe('SystemStatusService', () => {
 
   it('collects linux available memory, swap and first-line PSI', async () => {
     const run = runner('')
-    const status = await new SystemStatusService({ platform: 'linux', run, os, statfs, readFile }).getStatus()
+    const samples = [
+      'cpu 100 10 20 500 5 2 3 1 30 2\ncpu0 1 2 3 4 5 6 7 8',
+      'cpu 135 10 25 555 10 2 3 1 50 2\ncpu0 1 2 3 4 5 6 7 8',
+    ]
+    const read = vi.fn(async (path: string) => path === '/proc/stat' ? (samples.shift() ?? '') : readFile(path))
+    const status = await new SystemStatusService({ platform: 'linux', run, os, statfs, readFile: read, wait }).getStatus()
+    expect(status.cpu).toMatchObject({ usedPercent: 40, level: 'normal' })
+    expect(read.mock.calls.filter(([path]) => path === '/proc/stat')).toHaveLength(2)
+    expect(wait).toHaveBeenCalledWith(1000)
     expect(status.memory).toEqual({
       level: 'warning',
       totalBytes: 1024000,
@@ -142,18 +157,34 @@ describe('SystemStatusService', () => {
   })
 
   it.each([
-    [0.8, 'warning'],
-    [1.2, 'critical'],
+    [79, 'normal'],
+    [80, 'warning'],
+    [95, 'critical'],
+    [100, 'critical'],
     [0, 'normal'],
-  ] as const)('applies CPU ratio boundary %s', async (ratio, level) => {
+  ] as const)('applies CPU usage boundary %s independently of load', async (usedPercent, level) => {
     const status = await new SystemStatusService({
       platform: 'darwin',
-      run: runner(''),
-      os: { ...os, loadavg: () => [ratio * 18, 0, 0] },
+      run: runner('', topSamples(100 - usedPercent)),
+      os: { ...os, loadavg: () => [22, 0, 0] },
       statfs,
       readFile,
     }).getStatus()
-    expect(status.cpu.level).toBe(level)
+    expect(status.cpu).toMatchObject({ level, usedPercent, ratio: 1.222 })
+    expect(status.overall).toBe(level)
+  })
+
+  it.each([
+    ['darwin', async (): Promise<string> => '', 'CPU usage: 0% user, 0% sys, 100% idle'],
+    ['linux', async (): Promise<string> => 'cpu 100 0 0 500 0 0 0 0', ''],
+    ['linux', async (): Promise<string> => { throw new Error(secret) }, ''],
+  ] as const)('reports missing %s CPU samples without falling back to load', async (platform, read, top) => {
+    const status = await new SystemStatusService({
+      platform, run: runner('', top), os, statfs, readFile: read, wait,
+    }).getStatus()
+    expect(status.cpu).toMatchObject({ usedPercent: null, level: 'unknown', ratio: 0.699 })
+    expect(status.errors).toContain('CPU_SAMPLE_FAILED')
+    expect(JSON.stringify(status)).not.toContain(secret)
   })
 
   it.each([
@@ -194,7 +225,7 @@ describe('SystemStatusService', () => {
     const status = await new SystemStatusService({ platform: 'linux', run: runner(''), os, statfs, readFile: read }).getStatus()
     expect(status.memory.level).toBe(level)
     expect(status.memory.pressure).toBeNull()
-    expect(status.errors).toEqual(['PROC_READ_FAILED: pressure'])
+    expect(status.errors).toEqual(expect.arrayContaining(['CPU_SAMPLE_FAILED', 'PROC_READ_FAILED: pressure']))
   })
 
   it('returns unknown memory when both proc reads fail', async () => {
@@ -275,7 +306,7 @@ describe('SystemStatusService', () => {
     expect(status.cpu).toMatchObject({ cores: null, ratio: null, level: 'unknown' })
     expect(status.memory).toMatchObject({ level: 'unknown', freePercent: null, pressure: null, swapUsedBytes: null })
     expect(status.overall).toBe('normal')
-    expect(status.errors).toHaveLength(3)
+    expect(status.errors).toHaveLength(4)
     expect(JSON.stringify(status)).not.toMatch(/SECRET123|\/Users\//)
   })
 

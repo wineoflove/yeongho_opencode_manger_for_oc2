@@ -72,7 +72,7 @@ export function SystemStatus() {
                         .map((value) => systemNumber(value, 2))
                         .join(' / '),
                     ],
-                    [t('Load per core'), systemNumber(data.cpu.ratio, 2)],
+                    [t('1-minute load per core'), systemNumber(data.cpu.ratio, 2)],
                   ]}
                 />
                 <DetailList
@@ -121,7 +121,7 @@ export function SystemStatus() {
           )}
           <p className="break-keep text-xs leading-relaxed text-muted-foreground">
             {t(
-              'CPU: warning at 0.8 load/core, critical at 1.2. Memory: warning below 25% free, critical below 10%; reported pressure takes precedence. Linux PSI: warning at 10, critical at 40. Disk: warning at 85% used, critical at 95%. Browsers: warning at 2 GB or 80 processes, critical at 4 GB.',
+              'CPU usage: warning at 80%, critical at 95%. Memory: warning below 25% free, critical below 10%; reported pressure takes precedence. Linux PSI: warning at 10, critical at 40. Disk: warning at 85% used, critical at 95%. Browsers: warning at 2 GB or 80 processes, critical at 4 GB.',
             )}
           </p>
           <p className="text-xs text-muted-foreground">{t('Read-only. OCM does not stop or restart processes.')}</p>

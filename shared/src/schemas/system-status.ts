@@ -8,6 +8,7 @@ export const SystemCpuSchema = z.object({
   load5: z.number().nonnegative().nullable(),
   load15: z.number().nonnegative().nullable(),
   ratio: z.number().nonnegative().nullable(),
+  usedPercent: z.number().min(0).max(100).nullable().default(null),
 })
 export const SystemMemorySchema = z.object({
   level: SystemLevelSchema,

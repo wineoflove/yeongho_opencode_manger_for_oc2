@@ -18,4 +18,11 @@ describe('fetchSystemStatus', () => {
     vi.mocked(fetchWrapper).mockResolvedValue({ ...systemStatusFixture, intervalSeconds: 5 })
     await expect(fetchSystemStatus()).rejects.toThrow()
   })
+
+  it('treats CPU usage as unavailable on an older backend and rejects an out-of-range reading', async () => {
+    vi.mocked(fetchWrapper).mockResolvedValue({ ...systemStatusFixture, cpu: { ...systemStatusFixture.cpu, usedPercent: undefined } })
+    expect((await fetchSystemStatus()).cpu.usedPercent).toBeNull()
+    vi.mocked(fetchWrapper).mockResolvedValue({ ...systemStatusFixture, cpu: { ...systemStatusFixture.cpu, usedPercent: 122 } })
+    await expect(fetchSystemStatus()).rejects.toThrow()
+  })
 })
