@@ -26,7 +26,7 @@
 
 OC2 ─▶ MCP  context7 :CONTEXT7 · firecrawl :FIRECRAWL · markitdown :MARKITDOWN · exa :EXA   (launchd 공용 서버, ~/apps/mcp-shared)
             ref (원격 https://ref.theseeker.io/mcp)
-            playwright · codegraph · claude-artifacts   (OC2가 띄우는 로컬 프로세스)
+            claude-artifacts   (OC2 내부에서 프로젝트 간 공유하는 로컬 프로세스 1개)
 ```
 
 포트는 이 Mac에 맞게 정합니다([1.1](#11-포트-정하기)). 맥미니 기본값은 Manager `5106`, OC2 `5107`, preview `5108`, CLIProxy `5117`, Headroom `18788`, MCP `5121`~`5124`입니다.
@@ -43,7 +43,7 @@ OC2 ─▶ MCP  context7 :CONTEXT7 · firecrawl :FIRECRAWL · markitdown :MARKIT
 | Headroom | `HEADROOM_VERSION`(Python 3.12, 의존성은 번들의 `headroom-requirements.txt`) | PyPI |
 | Bun / pnpm | `BUN_VERSION`, `PNPM_VERSION`(런타임). OC2 소스 빌드용 Bun은 `yeongho_opencode2`의 `packageManager` | npm `bun` / `oven-sh/bun` Releases |
 | Node / uv | Homebrew 최신 | |
-| MCP | npm lock·`markitdown-requirements.txt`(번들), `CODEGRAPH_VERSION`, `claude-artifacts`(자체) | |
+| MCP | npm lock·`markitdown-requirements.txt`(번들), `claude-artifacts`(공용 stdio) | |
 | UI 자동화 | agent-browser·agent-desktop은 번들의 `ui-automation/package-lock.json`, Cua Driver는 `CUADRIVER_VERSION` | npm / `trycua/cua` GitHub Releases |
 | 스킬 | 전역 38개 + Manager 생성 5개 | `ocm-workspace-config` |
 
@@ -74,7 +74,6 @@ $HOME/apps/ocm-v2-staging/          ($S)
     repos/oc2-custom/               OC2 포크 소스 (업데이트용)
 $HOME/apps/mcp-shared/              공용 MCP 서버 스크립트·로그
 $HOME/apps/ocm-workspace-config.git 워크스페이스 설정 백업 저장소의 git dir (작업 트리 밖, $G)
-$HOME/.codegraph/                   codegraph 실행 파일
 ```
 
 맥미니에서 가져온 지침·스크립트·plist·스케줄 프롬프트에는 맥미니 HOME(`/Users/yeonghokim`)이 절대경로로 들어 있습니다. [4.5](#45-맥미니-번들-풀기와-경로-변환)의 `relocate.sh`가 이 값을 새 Mac의 HOME으로 한 번에 바꿉니다. 같은 사용자명이면 아무것도 바꾸지 않습니다.
@@ -569,6 +568,7 @@ fi
 - `relocate.sh`는 브랜치 파일에서 바꿀 경로를 찾지 못하면 그대로 둡니다. 새로 채운 파일만 바뀝니다.
 - `git status`에 바뀐 파일이 나오면 이 Mac의 사용자명이나 포트가 브랜치를 만들 때와 달라진 것입니다. 내용을 확인하고 4.7과 같은 방식으로 커밋해 push합니다.
 - 스케줄과 보고 세션 ID는 새 Manager DB에 맞춰 [10](#10-학습점검-스케줄-범위-3)에서 다시 연결합니다. 브랜치의 `schedule-reports.json`에 있는 예전 ID는 그때 바뀝니다.
+- 구형 브랜치를 복원했으면 번들이 그 전역 설정을 덮어쓰지 않습니다. 7.1에서 Context7을 준비한 다음 [도구 업데이트 가이드 10절](oc2-mac-tool-updates.md#10-claude-artifacts-mcp-전환)에 따라 기존 MCP 등록을 확인하고 전환합니다.
 
 그다음은 [5](#5-cliproxy-범위-2)부터 진행합니다.
 
@@ -580,8 +580,8 @@ fi
 | --- | --- |
 | `home/apps/ocm-v2-staging/bin/` | `launchd-backend.sh`, `start/stop/restart/status.sh`, `build-oc2.sh`, `deploy-oc2-code.sh`, `oc2-active.mjs`, `cleanup-rr-sessions.mjs` |
 | `home/apps/mcp-shared/` | 공용 MCP 서버 스크립트(`write-plists.py`, `exa-proxy.mjs`, `firecrawl.sh`, `loopback-guard.mjs`, smoke 테스트) |
-| `home/…/.config/opencode/opencode.jsonc` | OC2 전역 설정. CLIProxy 키 경로는 `cliproxy/package`, codegraph는 `~/.codegraph`로 이미 맞춰져 있음 |
-| `home/…/.opencode/tooling/` | claude-artifacts-mcp 소스, playwright·ui-automation wrapper, MCP npm `package.json`·lock |
+| `home/…/.config/opencode/opencode.jsonc` | OC2 전역 설정. CLIProxy 키 경로는 `cliproxy/package`, Claude Artifacts는 공용 연결로 설정 |
+| `home/…/.opencode/tooling/` | Claude Artifacts 소스·공용 진입점, UI 자동화 wrapper, MCP npm `package.json`·lock |
 | `home/…/repos/assistant/.opencode/` | `bin/schedule-report.mjs`, `schedule-reports.json`(맥미니 ID, [10](#10-학습점검-스케줄-범위-3)에서 교체) |
 | `home/Library/LaunchAgents/` | Manager 백엔드·Headroom plist. Headroom은 새 venv 위치로 맞춰져 있음 |
 | `meta/` | `schedules.json`(Assistant 스케줄 정의), `headroom-requirements.txt`, `markitdown-requirements.txt`, `manifest.json`(원본 HOME·OC2 버전·해시·맥미니 포트) |
@@ -659,7 +659,7 @@ ls $W/.config/opencode $W/repos/assistant/.opencode/agents
 "apiKey": "{file:<HOME>/apps/ocm-v2-staging/cliproxy/package/keys/ingress.key}"
 ```
 
-전역 모델은 `openai/gpt-6.1-sol`입니다. MCP 7개(`ref`, `context7`, `markitdown`, `firecrawl`, `codegraph`, `claude-artifacts`, `websearch`)와 TypeScript LSP도 같은 파일에 정의되어 있습니다. `playwright`는 등록만 유지하고 비활성화합니다. 키 값은 파일에 직접 쓰지 않고 `{file:…}`로만 참조합니다.
+전역 모델은 `openai/gpt-6.1-sol`입니다. MCP 6개(`ref`, `context7`, `markitdown`, `firecrawl`, `claude-artifacts`, `websearch`)와 TypeScript LSP도 같은 파일에 정의되어 있습니다. CodeGraph와 Playwright MCP는 설치하거나 등록하지 않습니다. 키 값은 파일에 직접 쓰지 않고 `{file:…}`로만 참조합니다.
 
 ### 4.7 전용 브랜치 첫 커밋
 
@@ -820,7 +820,7 @@ plist의 핵심 인자는 맥미니와 같습니다: `proxy --host 127.0.0.1 --p
 번들에 들어 있는 lock 파일로 맥미니와 같은 버전을 설치합니다.
 
 ```bash
-for n in context7 firecrawl playwright; do npm ci --prefix $T/npm-mcp/$n; done
+for n in context7 firecrawl; do npm ci --prefix $T/npm-mcp/$n; done
 uv venv --python 3.10 $T/markitdown/.venv
 uv pip install --python $T/markitdown/.venv/bin/python -r $S/run/new-mac-meta/markitdown-requirements.txt
 ```
@@ -861,67 +861,13 @@ node $U/apps/mcp-shared/bin/smoke.mjs        # 도구 목록·동시 접속·Hos
 node $U/apps/mcp-shared/bin/call-smoke.mjs   # 실제 도구 호출 (Exa·Firecrawl 크레딧을 소량 사용)
 ```
 
-### 7.2 Playwright MCP (Chrome 확장 방식, 선택)
+### 7.2 기존 MCP 등록 제거
 
-설치 기준에서는 `playwright`가 등록만 되어 있고 비활성(`disabled: true`)입니다. 웹 작업은 7.6의 agent-browser와 chrome-devtools를 씁니다. Playwright MCP를 직접 켜서 쓸 때만 이 절을 진행하고, 아니면 [7.3](#73-codegraph)으로 넘어갑니다.
-
-**[직접]**
-1. Chrome을 설치하고, 사용할 프로필에 **Playwright MCP Bridge** 확장을 설치합니다.
-2. 확장에 표시되는 토큰을 저장합니다.
-
-   ```bash
-   read -rs "PWT?Playwright 확장 토큰: "; echo
-   (umask 077; printf '%s' "$PWT" > $U/.local/share/opencode-manager/secrets/playwright-extension-token); unset PWT
-   chmod 600 $U/.local/share/opencode-manager/secrets/playwright-extension-token
-   ```
-
-3. wrapper를 확장을 설치한 Chrome 프로필로 맞춥니다. `$T/playwright-mcp`는 맥미니 값(`--user-data-dir`은 맥미니 전용 폴더, `--profile-dir-name`은 `Profile 3`)을 가리키고 있습니다.
-   - 확장을 설치한 프로필에서 `chrome://version`을 열고 **프로필 경로**를 복사합니다.
-   - 경로의 마지막 부분이 프로필 이름(`--profile-dir-name`)이고, 그 앞부분이 사용자 데이터 폴더(`--user-data-dir`)입니다.
-
-   예: 프로필 경로가 `/Users/<계정>/Library/Application Support/Google/Chrome/Default`이면 다음과 같이 맞춥니다.
-
-   | 옵션 | 값 |
-   | --- | --- |
-   | `--user-data-dir` | `/Users/<계정>/Library/Application Support/Google/Chrome` |
-   | `--profile-dir-name` | `Default` |
-
-   ```bash
-   PROFILE_PATH="$HOME/Library/Application Support/Google/Chrome/Default"   # chrome://version의 프로필 경로를 그대로 붙여 넣기
-   PROFILE_PATH="$PROFILE_PATH" F=$T/playwright-mcp python3 - <<'EOF'
-   import os, re, shlex
-   path, profile = os.environ["F"], os.environ["PROFILE_PATH"].rstrip("/")
-   data_dir, name = os.path.dirname(profile), os.path.basename(profile)
-   text = open(path).read()
-   text, n1 = re.subn(r"--user-data-dir '[^']*'", "--user-data-dir " + shlex.quote(data_dir), text)
-   text, n2 = re.subn(r"--profile-dir-name '[^']*'", "--profile-dir-name " + shlex.quote(name), text)
-   assert n1 == 1 and n2 == 1, "wrapper 형식이 달라 직접 고쳐야 합니다"
-   open(path, "w").write(text)
-   print(f"user-data-dir={data_dir} profile={name}")
-   EOF
-   grep -n 'user-data-dir\|profile-dir-name' $T/playwright-mcp
-   ```
-
-완료 확인: 토큰 파일이 `600`인지 `stat -f '%Lp %N' $U/.local/share/opencode-manager/secrets/playwright-extension-token`으로 봅니다. 연결은 `opencode.jsonc`에서 `playwright`의 `disabled`를 `false`로 바꾸고 Manager를 띄운 뒤 Assistant에게 "Playwright MCP로 `about:blank`를 열고 snapshot을 찍어 줘"라고 요청해 확인합니다. 지정한 프로필의 Chrome 창에 새 탭이 열려야 합니다.
-
-### 7.3 codegraph
-
-공식 설치 스크립트로 맥미니와 같은 버전(`CODEGRAPH_VERSION`)을 설치합니다. Node가 번들되어 있어 Homebrew node 버전과 상관없이 동작합니다.
-
-```bash
-curl -fsSL "https://raw.githubusercontent.com/colbymchenry/codegraph/v$CODEGRAPH_VERSION/install.sh" -o $S/downloads/codegraph-install.sh
-CODEGRAPH_VERSION="v$CODEGRAPH_VERSION" sh $S/downloads/codegraph-install.sh
-$U/.codegraph/current/bin/codegraph version      # $CODEGRAPH_VERSION
-```
-
-- 설치 스크립트는 `$HOME/.codegraph/versions/v<버전>`에 풀고, `current`와 `$HOME/.local/bin/codegraph` 링크를 그 버전으로 맞춥니다.
-- 같은 스크립트를 다시 실행하면 **이전 버전 폴더를 지웁니다.** 이후 업데이트할 때는 롤백용 사본을 먼저 확보합니다([업데이트 가이드](oc2-mac-tool-updates.md#5-codegraph)).
-
-`opencode.jsonc`의 codegraph 명령은 `$HOME/.codegraph/current/bin/codegraph serve --mcp`입니다. 인덱스는 옮기지 않습니다. 필요한 프로젝트에서 직접 `codegraph init`을 실행하세요. 인덱싱은 영호 님이 결정하는 작업이며, 에이전트는 스스로 실행하지 않습니다. `codegraph install`(에이전트 자동 설정)은 실행하지 않습니다. OC2 설정은 이미 번들에 들어 있습니다.
+새 번들에는 CodeGraph와 Playwright MCP가 없습니다. 이미 설치된 Mac Studio에서는 [도구 업데이트 가이드 10절](oc2-mac-tool-updates.md#10-claude-artifacts-mcp-전환)에 따라 두 등록만 제거합니다. 기존 색인·프로젝트 Playwright 테스트·Chrome 프로필은 건드리지 않습니다. 코드 탐색은 저장소 검색과 LSP를, 웹 작업은 7.6의 `agent-browser`와 `chrome-devtools`를 사용합니다.
 
 ### 7.4 Claude Artifacts MCP
 
-소스(`$T/claude-artifacts-mcp`)와 전역 MCP 등록이 번들로 복원됩니다. Node.js 22 이상이 필요하며, 이 MCP의 로컬 ZIP·HTML 가져오기에는 `npm install`, API 키, Claude Code 로그인이 필요 없습니다.
+소스(`$T/claude-artifacts-mcp`)와 전역 MCP 등록이 번들로 복원됩니다. Node.js 22 이상과 7.1에서 설치한 Context7의 MCP Server SDK가 필요합니다. 로컬 ZIP·HTML 가져오기에 별도 npm 패키지 설치, API 키나 Claude Code 로그인은 필요 없습니다. `pool: true`, `protocol: "2026-07-28"`, 고정 `cwd`로 OC2가 프로젝트 간 프로세스 하나를 공유합니다. 별도 포트와 launchd 서비스는 없습니다.
 
 Manager를 띄운 뒤 `claude-artifacts`의 `status`를 호출합니다. Claude Artifacts에서 내보낸 테스트 ZIP·HTML을 `~/Downloads`에 둔 뒤 `artifact_import`로 가져올 수 있습니다. 기존 설치를 전환하거나 이전 MCP 등록이 남아 있다면 [도구 업데이트 가이드 10절](oc2-mac-tool-updates.md#10-claude-artifacts-mcp-전환)을 따릅니다. 새 Mac 번들은 가져오기 모드로 시작합니다. Claude Code 로그인과 전용 작업 폴더 승인이 필요한 선택 생성 기능은 [MCP README](../deploy/new-mac/claude-artifacts-mcp/README.md)를 따릅니다.
 
@@ -1249,7 +1195,7 @@ Assistant 세션에서 다음을 확인합니다.
 - 스킬 목록에 전역 38개가 보이는지 확인합니다: `ast-grep`, `better-*` 7종, `cloudflare-tunnel-routing`, `comment-checker`, `deep-research`, `dependency-auditor`, `docx`, `gh-issues`, `github`, `hallmark-marketing`, `impeccable-review`, `indirect-prompt-injection`, `lsp`, `mcp-builder`, `mcp-dependency-review`, `mcporter`, `pdf`, `pptx`, `receiving-code-review`, `self-improvement`, `senior-architect`, `setup-writing-style`, `skill-creator`, `skill-security-auditor`, `skill-validation`, `tmux`, `typescript`, `ui-automation`, `ultrawork`, `webapp-testing`, `xlsx`.
 - Manager 생성 스킬 5개(`repo-management`, `schedule-management`, `notifications`, `manager-settings`, `session-management`)가 보이는지 확인합니다.
 - subagent 목록에 `explorer`, `librarian`, `oracle`, `metis`, `momus`, `reviewer`, `looker`, `junior-*`가 있는지 확인합니다.
-- `playwright`를 뺀 MCP 7개가 모두 connected인지 확인합니다. `playwright`는 비활성으로 보이는 것이 정상입니다. 설정 화면이나 세션의 도구 목록에서 볼 수 있습니다.
+- 전역 MCP 6개가 `connected`인지 확인합니다. `codegraph`와 `playwright`는 목록에 없어야 합니다. 프로젝트 전용 MCP는 전역 개수에 포함하지 않습니다.
 - `ocm` 도구의 `learning_search`로 학습 저장소가 검색되는지 확인합니다. `sourceRoot`가 `$W/.opencode/learnings/entries`여야 합니다.
 
 ### 9.3 내장 Goal 확인
@@ -1398,7 +1344,7 @@ grep -rlI "$(jq -r .sourceHome $S/run/new-mac-meta/manifest.json)" $S/bin $U/app
 | 포트 9개 | [ ] `check-ports.sh`에서 모두 OC2 서비스가 대기 중 | — |
 | Manager | [ ] `/api/health`가 `healthy`, `opencodeManagerVersion`이 `1.2.1`, `opencodeVersion`이 `$OC2_VERSION` | [ ] 로컬·LAN(·외부) 주소에서 로그인되고 새로고침 후에도 유지(8.7) |
 | 추론 | [ ] 프록시 계정 등록(8.3) | [ ] Assistant에서 OpenAI·Anthropic 모델이 각각 응답(8.4) |
-| MCP | [ ] `opencode.jsonc`에 8개 등록 | [ ] Assistant에서 7개 connected(`playwright`는 비활성) |
+| MCP | [ ] 전역 MCP 6개, `codegraph`·`playwright` 없음 | [ ] 두 작업공간에서 Claude Artifacts `connected`, 프로세스 1개 |
 | 스킬·에이전트 | [ ] 전역 38 + Manager 생성 5 파일 존재 | [ ] Assistant 스킬 목록에 43개, subagent 목록 표시 |
 | 내장 Goal | [ ] [9.3](#93-내장-goal-확인)의 지침 3개 대조 | [ ] 목표 조회·생성·일시정지·재개·내장 검토 결과를 각각 확인 |
 | GitHub | [ ] 터미널(3.2)과 Manager(8.5)에 같은 토큰 등록 | [ ] 두 곳의 `gh api user --jq .login` 결과가 같고 `permissions.push`가 `true` |
@@ -1412,7 +1358,7 @@ grep -rlI "$(jq -r .sourceHome $S/run/new-mac-meta/manifest.json)" $S/bin $U/app
 
 ## 12. 업데이트 절차
 
-일일·주간 버전 점검 스케줄이 새 버전 유무를 알려 줍니다. 이 절은 핵심 4종(OCM·OC2·CLIProxy·Headroom)과 설치 기준을 다룹니다. 그 밖의 런타임·Homebrew 도구·MCP·codegraph·UI 자동화·앱·스킬은 [OC2 Mac 도구 업데이트 가이드](oc2-mac-tool-updates.md)를 따릅니다. 실제 업데이트는 영호 님이 승인한 뒤 진행합니다. 실행 중인 세션을 끊지 않도록 **활성 세션이 0일 때** 진행하고, 백업과 롤백 경로를 먼저 확보합니다. Assistant에게 "OC2/CLIProxy 업데이트 해 줘"라고 요청하면 같은 단순 절차(사전 확인 → idle 대기 → 정지 → 백업 → 교체 → 기동 → 검증 → 실패 시 복구)를 외부 1회성 launchd 작업으로 진행합니다.
+일일·주간 버전 점검 스케줄이 새 버전 유무를 알려 줍니다. 이 절은 핵심 4종(OCM·OC2·CLIProxy·Headroom)과 설치 기준을 다룹니다. 그 밖의 런타임·Homebrew 도구·MCP·UI 자동화·앱·스킬은 [OC2 Mac 도구 업데이트 가이드](oc2-mac-tool-updates.md)를 따릅니다. 실제 업데이트는 영호 님이 승인한 뒤 진행합니다. 실행 중인 세션을 끊지 않도록 **활성 세션이 0일 때** 진행하고, 백업과 롤백 경로를 먼저 확보합니다. Assistant에게 "OC2/CLIProxy 업데이트 해 줘"라고 요청하면 같은 단순 절차(사전 확인 → idle 대기 → 정지 → 백업 → 교체 → 기동 → 검증 → 실패 시 복구)를 외부 1회성 launchd 작업으로 진행합니다.
 
 ### 12.0 이미 설치한 Mac을 현재 기준으로 올리기
 
@@ -1596,7 +1542,6 @@ bun --version
 | `CLIPROXY_VERSION` | [12.3](#123-cliproxy). `V=$CLIPROXY_VERSION`으로 진행하고 `$CLIPROXY_BIN_SHA256`과 대조 |
 | `HEADROOM_VERSION` | [12.4](#124-headroom) |
 | `PNPM_VERSION` | [업데이트 가이드 3.2](oc2-mac-tool-updates.md#32-npm으로-설치한-도구-폴더). `BUN_VERSION`은 위 전환에서 이미 바뀜 |
-| `CODEGRAPH_VERSION` | [업데이트 가이드 5절](oc2-mac-tool-updates.md#5-codegraph) |
 | `CUADRIVER_VERSION` | [업데이트 가이드 7절](oc2-mac-tool-updates.md#7-앱-번들-claude-desktopcua-driver) |
 | 지침·스킬·`opencode.jsonc` | [12.5](#125-워크스페이스-설정스킬). 이 Mac의 설정을 번들로 덮어쓰지 않음 |
 
@@ -1717,12 +1662,13 @@ git --git-dir=$G diff --stat "$BASE" origin/macmini | tail -5
 
 일부 파일만 가져와도 기준은 그 시점의 `origin/macmini`로 갱신합니다. 가져오지 않기로 한 변경은 다음 비교에 다시 나타나지 않습니다.
 - MCP 패키지는 실행 중인 폴더에 바로 설치하지 않습니다. 별도 폴더에 설치해 검증한 뒤 교체합니다([업데이트 가이드 4절](oc2-mac-tool-updates.md#4-공용-mcp-서버-context7firecrawl)).
+- 이번 MCP 전환에서는 맥미니 브랜치에서 지침만 골라 반영합니다. 맥미니의 `opencode.jsonc`와 `repos/assistant/.opencode/bin/*artifacts*`는 맥미니 런타임 경로를 참조하므로 그대로 복사하지 않습니다. Mac Studio의 전역 설정은 [전환 절차](oc2-mac-tool-updates.md#10-claude-artifacts-mcp-전환)에서 현재 등록부터 확인하고, 필요한 경우에만 이 Mac의 경로로 바꿉니다.
 
 ### 12.6 설치 기준 갱신 (맥미니)
 
 Assistant에게 OC2 또는 CLIProxy 업데이트를 요청하면 운영 배포와 런타임 검증을 먼저 마친 뒤, 관련 커밋·푸시와 이 가이드의 설치 기준(`deploy/new-mac`) 갱신까지 이어서 진행합니다. 버전 확인이나 변경 이력 조회 요청만으로는 운영이나 설치 기준을 바꾸지 않습니다.
 
-맥미니에서 OC2·CLIProxy·Headroom·OCM을 업그레이드했거나, pnpm·codegraph·Cua Driver·MCP 패키지·UI 자동화 도구를 업데이트했거나, 운영 스크립트·`opencode.jsonc`·plist·스케줄을 바꿨다면 맥미니에서 다음을 실행합니다. 이후 이 가이드를 받는 Mac은 그 시점의 맥미니 버전으로 설치됩니다. 이미 설치한 Mac은 바뀌지 않습니다.
+맥미니에서 OC2·CLIProxy·Headroom·OCM을 업그레이드했거나, pnpm·Cua Driver·MCP 패키지·UI 자동화 도구를 업데이트했거나, 운영 스크립트·`opencode.jsonc`·plist·스케줄을 바꿨다면 맥미니에서 다음을 실행합니다. 이후 이 가이드를 받는 Mac은 그 시점의 맥미니 버전으로 설치됩니다. 이미 설치한 Mac은 바뀌지 않습니다.
 
 ```bash
 S=/Users/<맥미니 사용자>/apps/ocm-v2-staging
@@ -1786,8 +1732,7 @@ bash $S/tmp/publish-baseline.sh; rm -f $S/tmp/publish-baseline.sh
 | Anthropic 모델만 실패 | `OCM_CLAUDE_INFERENCE_*` 키 경로, Headroom 포트 상태, CLIProxy Claude 계정 |
 | OpenAI 모델만 실패 | `opencode.jsonc`의 `upstream.key` 경로, Headroom → CLIProxy 포트, Codex 계정 |
 | MCP가 disconnected | `$HOME/apps/mcp-shared/logs/<이름>.log`, 키 파일 권한(600), `node $HOME/apps/mcp-shared/bin/smoke.mjs` |
-| codegraph만 disconnected | `$HOME/.codegraph/current/bin/codegraph version`, `opencode.jsonc`의 codegraph `command` 경로 |
-| Playwright MCP 실패 | 토큰 파일 권한(0600, 심볼릭 링크 불가), Chrome 확장 설치 프로필과 wrapper의 `--user-data-dir`·`--profile-dir-name`(7.2의 `chrome://version` 프로필 경로) |
+| Claude Artifacts 미연결 또는 중복 실행 | `server-pooled.mjs`, Context7 MCP SDK, 고정 `cwd`, `pool: true`, `protocol: "2026-07-28"`, 프로젝트별 덮어쓰기 확인 |
 | cua-driver가 `screen_locked` 또는 `direct_capture_consent_required` | 화면 잠금을 풀거나, macOS의 직접 캡처 허용 창을 승인한 뒤 7.6의 확인을 다시 실행합니다 |
 | `gh`·`git push` 인증 실패, 비공개 저장소가 `Repository not found` | 터미널은 `gh auth status`, 에이전트 세션은 Manager Git 자격 증명(8.5). 다음을 확인합니다. classic 토큰인지(`ghp_`), scope `repo`가 있는지, 만료되지 않았는지, 이 계정이 그 저장소의 collaborator 초대를 수락했는지(3.0). fine-grained 토큰(`github_pat_`)은 collaborator 저장소에 접근할 수 없습니다 |
 | 스케줄이 `JOB_NOT_CONFIGURED` / `SELF_RUN_NOT_FOUND` | `schedule-reports.json`의 job ID·보고 세션 ID가 새 값인지 확인 |

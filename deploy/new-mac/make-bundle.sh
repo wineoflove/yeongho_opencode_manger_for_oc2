@@ -31,11 +31,9 @@ files=(
   "$REL_S/bin/build-oc2.sh" "$REL_S/bin/deploy-oc2-code.sh"
   "$REL_S/bin/oc2-active.mjs" "$REL_S/bin/cleanup-rr-sessions.mjs"
   apps/mcp-shared/README.md apps/mcp-shared/bin
-  "$REL_T/playwright-mcp"
   "$REL_T/ui-automation/package.json" "$REL_T/ui-automation/package-lock.json" "$REL_T/ui-automation/bin"
   "$REL_T/npm-mcp/context7/package.json" "$REL_T/npm-mcp/context7/package-lock.json"
   "$REL_T/npm-mcp/firecrawl/package.json" "$REL_T/npm-mcp/firecrawl/package-lock.json"
-  "$REL_T/npm-mcp/playwright/package.json" "$REL_T/npm-mcp/playwright/package-lock.json"
   "$REL_W/.config/opencode/opencode.jsonc"
   "$REL_W/repos/assistant/.opencode/bin/schedule-report.mjs"
   "$REL_W/repos/assistant/.opencode/schedule-reports.json"
@@ -47,7 +45,7 @@ files=(
 ARTIFACTS_DEST="$STAGE/home/$REL_T/claude-artifacts-mcp"
 mkdir -p "$ARTIFACTS_DEST"
 (cd "$OUT_DIR/claude-artifacts-mcp" &&
-  /usr/bin/rsync -aR README.md package.json server.mjs src test "$ARTIFACTS_DEST/")
+  /usr/bin/rsync -aR README.md package.json server.mjs server-pooled.mjs pooled.mjs src test "$ARTIFACTS_DEST/")
 find "$STAGE/home" -name .DS_Store -delete
 
 # The target Mac uses fixed locations for the parts that live in dated run/ directories here.
@@ -61,22 +59,26 @@ text = open(cfg_path).read().replace(os.environ["PROXY_NOW"], f"{S}/cliproxy/pac
 cfg = json.loads(text)
 servers = cfg["mcp"]["servers"]
 tooling = f"{W}/.opencode/tooling"
-bundled_artifacts = os.path.join(home, os.path.relpath(tooling, U), "claude-artifacts-mcp")
-with open(os.path.join(bundled_artifacts, "package.json")) as package:
-    bundled_version = json.load(package)["version"]
 command_prefix = ["/usr/bin/env", f"HOME={U}", "/opt/homebrew/bin/node"]
-expected_artifacts = command_prefix + [f"{tooling}/claude-artifacts-mcp/server.mjs"]
-versioned_artifacts = command_prefix + [f"{tooling}/claude-artifacts-mcp-{bundled_version}/server.mjs"]
+expected_artifacts = command_prefix + [f"{tooling}/claude-artifacts-mcp/server-pooled.mjs"]
+live_artifacts = command_prefix + [f"{W}/repos/assistant/.opencode/bin/start-claude-artifacts-pooled.mjs"]
 artifacts = servers.get("claude-artifacts", {})
-if ("claude-design" in servers or "claude-design" in cfg["mcp"] or
-        artifacts.get("type") != "local" or artifacts.get("protocol") != "legacy" or
-        artifacts.get("disabled") or artifacts.get("command") not in (expected_artifacts, versioned_artifacts)):
-    sys.exit("Claude Artifacts MCP does not match the install baseline")
+retired = {"claude-design", "codegraph", "playwright"}
+if retired.intersection(servers) or retired.intersection(cfg["mcp"]):
+    sys.exit("Retired MCP registration remains in the source configuration")
+if (artifacts.get("type") != "local" or artifacts.get("protocol") != "2026-07-28" or
+        artifacts.get("pool") is not True or artifacts.get("disabled") or
+        artifacts.get("command") not in (expected_artifacts, live_artifacts) or
+        artifacts.get("cwd") not in (f"{W}/repos/assistant", f"{tooling}/claude-artifacts-mcp")):
+    sys.exit("Claude Artifacts MCP does not match the pooled install baseline")
 artifacts["command"] = expected_artifacts
+artifacts["cwd"] = f"{tooling}/claude-artifacts-mcp"
 artifacts["environment"] = {"NODE_OPTIONS": ""}
-codegraph = servers["codegraph"]
-codegraph["command"] = [f"{U}/.codegraph/current/bin/codegraph", "serve", "--mcp"]
-codegraph["environment"]["CODEGRAPH_INSTALL_DIR"] = f"{U}/.codegraph"
+lock_path = os.path.join(home, os.path.relpath(tooling, U), "npm-mcp/context7/package-lock.json")
+with open(lock_path) as lock:
+    sdk = json.load(lock)["packages"].get("node_modules/@modelcontextprotocol/server", {})
+if sdk.get("version") != "2.4.0":
+    sys.exit("Claude Artifacts pool requires the tested MCP Server SDK 2.4.0 in the Context7 lock")
 open(cfg_path, "w").write(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
 
 plist_path = os.path.join(home, "Library/LaunchAgents/io.wineoflove.ocm2.headroom.plist")
@@ -188,7 +190,6 @@ def first(pattern, path):
     raise SystemExit(f"version not found in {path}: {pattern}")
 
 toolchain = json.load(open(f"{U}/.local/share/ocm-toolchain/package.json"))["dependencies"]
-codegraph = json.load(open(f"{U}/.omo/codegraph/lib/package.json"))["version"]
 meta = os.path.join(os.environ["STAGE"], "meta")
 versions = {
     "OC2_VERSION": os.environ["OC_VERSION"],
@@ -199,7 +200,6 @@ versions = {
     "MARKITDOWN_MCP_VERSION": first(r"^markitdown-mcp==(\S+)$", f"{meta}/markitdown-requirements.txt"),
     "BUN_VERSION": toolchain["bun"],
     "PNPM_VERSION": toolchain["pnpm"],
-    "CODEGRAPH_VERSION": codegraph,
     "CUADRIVER_VERSION": os.environ["CUA_VERSION"],
 }
 for key, value in versions.items():

@@ -13,8 +13,8 @@
 
 | 구분 | 대상 | 이 문서에서 |
 | --- | --- | --- |
-| 업데이트함 | Homebrew 도구, bun·pnpm, uv Python, 공용 MCP, codegraph, UI 자동화 도구, TypeScript LSP, Claude Desktop·Cua Driver 앱, 스킬 | 아래 절차 |
-| 전환 | Claude Artifacts 로컬 MCP | 10절 |
+| 업데이트함 | Homebrew 도구, bun·pnpm, uv Python, 공용 MCP, UI 자동화 도구, TypeScript LSP, Claude Desktop·Cua Driver 앱, 스킬 | 아래 절차 |
+| 전환 | Claude Artifacts 공용 stdio, CodeGraph·Playwright MCP 등록 제거 | 10절 |
 | 제외 | **Google Chrome 브라우저** | 사용자가 직접 업데이트합니다. 주간 점검에서도 뺍니다 |
 | 제외 | **프로젝트별 의존성**(각 저장소의 `package.json`·lockfile·`node_modules`) | 저장소마다 그 프로젝트 작업으로 업데이트합니다 |
 | 제외 | OpenClaw, 다른 서비스 | 이 Mac의 OC2 범위가 아닙니다 |
@@ -68,8 +68,6 @@ export PATH="$U/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 | Homebrew 공용 라이브러리 | node를 올리자 `simdjson`·`openssl@4` 등도 바뀌어, 이전 node 실행 파일이 단독으로는 실행되지 않음 | 이전 keg를 지우지 않습니다(`HOMEBREW_NO_INSTALL_CLEANUP=1`). 롤백에는 이전 라이브러리 경로가 필요합니다(3.1) |
 | 서비스가 쓰는 런타임 | bun·node 파일을 바꿔도 실행 중인 서비스는 이전 버전 | 그 서비스를 재기동해야 반영됩니다. 재기동하면 그 체크아웃의 **미커밋 코드도 함께 로드**되므로 `git status`를 먼저 봅니다 |
 | root 소유 서비스 | `sudo` 없이는 재시작할 수 없음 | `brew upgrade`는 일반 사용자로, 재시작만 사용자가 `sudo`로 직접 합니다(3.6) |
-| codegraph MCP를 끊어도 남는 데몬 | MCP 연결 9개를 끊었는데 `serve --mcp --path` 데몬(PPID 1)이 인덱스를 계속 열고 있었음. 12-23에는 OC2를 정지한 뒤에도 남아 첫 전환이 실패함 | 데몬까지 정상 종료됐는지 확인한 뒤 교체합니다(5절) |
-| codegraph 인덱스 복사 | WAL 보조 파일이 없는 DB를 SQLite 읽기 전용 모드로 열면 `unable to open database file` | 보조 파일 유무에 따라 복사 방법을 나눕니다(5절) |
 | ClawHub 스킬 새 버전 | `typescript` 1.0.5가 별도 메모리 폴더 저장·이관 지침을 추가함 | 덮어쓰지 말고 비교 후, 충돌하는 지침만 빼고 반영합니다(8절) |
 | 프로젝트의 pnpm 고정 | 전역 pnpm을 12.30.1로 올려도 OCM 포크·`$T/lsp`는 `packageManager`의 pnpm 10.28.1을 씀 | 정상입니다. pnpm은 고정 버전을 자동으로 받아 실행합니다. 프로젝트 pnpm 버전 변경은 프로젝트 작업입니다 |
 | Python 스크립트의 검사 | `assert`로 쓴 검사는 `python -O`에서 사라짐. 교체 중 Ctrl+C로 서비스가 내려간 채 끝날 수 있었음 | 전환 스크립트는 명시적 `if … raise`로 검사하고, 교체 중 중단 신호는 미뤘다가 복구 후 종료합니다 |
@@ -110,7 +108,6 @@ lsof -nP -iTCP:<포트> -sTCP:LISTEN
 | Python venv 패키지 | PDF 도구 등 | 3.4 |
 | 단일 바이너리 | gog 같은 독립 실행 파일 | 3.5 |
 | 공용 MCP | context7, firecrawl | 4 |
-| codegraph | | 5 |
 | Node 런타임을 쓰는 launchd 서비스 | Ollama 같은 사용자 서비스 | 6 |
 | 앱 번들 | Claude Desktop, Cua Driver | 7 |
 | root LaunchDaemon | cloudflared 터널 | 3.6 |
@@ -242,45 +239,13 @@ curl -sI https://<터널 주소>/ | head -1
 
 맥미니에서는 이 절차를 스크립트로 실행했고, Ctrl+C·검증 실패·예상 밖 파일 상황을 모의로 시험했습니다. 두 MCP를 한 명령에 `&&`로 이어 실행하면 첫 번째가 실패할 때 두 번째는 실행되지 않으므로, 결과를 보고 하나씩 진행해도 됩니다.
 
-Playwright MCP(`$T/npm-mcp/playwright`)는 launchd 서비스가 아니라 OC2가 필요할 때 띄웁니다. 폴더를 같은 방식으로 교체하고, 임시 HOME에서 `--headless --isolated`로 `initialize`·`tools/list`만 확인합니다. 응답의 `serverInfo.version`은 MCP 패키지 버전이 아니라 내부 Playwright 버전입니다. 패키지 버전은 `node_modules/@playwright/mcp/package.json`에서 봅니다. 실제 Chrome 프로필 연결은 사용자가 Chrome에서 확인합니다.
+Claude Artifacts도 Context7 설치 트리의 MCP Server SDK를 사용합니다. Context7을 교체하기 전에 후보 lock과 실제 모듈을 확인하고, 교체 후 공용 Claude Artifacts의 `status`와 두 작업공간에서 프로세스 하나를 공유하는지 별도로 확인합니다. 현재 설치 번들의 검증 버전은 SDK 2.4.0입니다.
 
 ---
 
-## 5. codegraph
+## 5. 제거된 MCP: CodeGraph와 Playwright
 
-codegraph는 단순 바이너리 교체가 아닙니다. 새 버전이 처음 인덱스를 열 때 **인덱스 DB 스키마를 올립니다**(1.5.0은 8, 1.6.5는 16, 1.6.7은 17). 이전 버전은 올라간 인덱스를 읽지 못할 수 있으므로, 롤백용으로 이전 실행 파일과 **인덱스를 함께** 보관합니다.
-
-### 5.1 준비
-
-```bash
-CG=$U/.codegraph                                    # 설치 가이드 기준 위치
-$CG/current/bin/codegraph version
-ls -la $CG/versions $CG/current
-find $U/apps -maxdepth 6 -name .codegraph 2>/dev/null   # 인덱스가 있는 프로젝트
-```
-
-- 공식 `install.sh`는 **이전 버전 폴더를 지웁니다.** 실행하기 전에 `ditto $CG/versions/<이전 버전> $S/run/codegraph-rollback/<이전 버전>`처럼 사본을 만듭니다.
-- 각 프로젝트의 `.codegraph/codegraph.db`(와 `-wal`·`-shm`) 사본을 만듭니다.
-  - `-wal`·`-shm`이 함께 있으면: SQLite `backup`으로 복사합니다(읽기 전용 연결).
-  - 둘 다 없으면: 파일을 그대로 복사하고, 복사 전후 크기·수정 시각·SHA-256이 같은지 확인합니다. 이 경우 SQLite 읽기 전용 모드는 `unable to open database file`로 실패합니다.
-  - 한쪽만 있으면: 멈춥니다.
-- 사본에서 새 버전의 DB 계층(`lib/dist/db/index.js`의 `DatabaseConnection.open`)으로 열어 마이그레이션을 미리 시험합니다. 스키마가 새 버전의 값(1.6.7은 17), `PRAGMA quick_check` = `ok`, `nodes` 수가 그대로인지 봅니다. `migrations.js`의 `runMigrations`에 `node:sqlite`의 DB 객체를 직접 넘기면 실패합니다(내부 wrapper가 필요).
-
-### 5.2 전환
-
-전환하는 동안 어떤 프로세스도 인덱스를 열고 있으면 안 됩니다.
-
-1. OC2 세션이 모두 유휴인지 확인합니다.
-2. codegraph를 쓰는 **모든 디렉터리**에서 codegraph MCP 연결을 끊습니다. OC2 API: `POST /api/experimental/mcp/codegraph/disconnect?location[directory]=<디렉터리>`. 디렉터리 목록은 codegraph 프로세스의 작업 디렉터리에서 구합니다.
-3. **분리된 데몬을 확인합니다.** `codegraph daemon`(TTY가 아니면 목록만 출력)에 `serve --mcp --path <프로젝트>` 데몬이 남아 있으면, 그 PID가 프로젝트의 `.codegraph/daemon.pid`와 같고 그 인덱스를 열고 있는지 확인한 뒤 그 PID에만 `SIGTERM`을 보냅니다. 이름 패턴으로 일괄 종료하지 않습니다. OC2를 정지해도 이 데몬은 남을 수 있으므로, OC2를 내리고 교체하는 경우에도 이 단계를 건너뛰지 않습니다.
-4. codegraph 프로세스가 0개이고 인덱스 폴더를 연 프로세스가 없는지 확인합니다(`lsof -t +D <인덱스 폴더>` 출력 없음). 특정 PID가 인덱스를 열었는지 볼 때는 `lsof -a -p <PID> +D …` 조합이 결과를 놓칠 수 있으므로 `lsof -a -p <PID> <DB 파일 경로>`로 확인합니다.
-5. 인덱스 사본을 다시 만들고 원본과 SHA-256이 같은지 확인한 뒤, 새 버전을 설치(또는 준비한 폴더로 교체)합니다.
-6. 끊었던 디렉터리마다 `POST …/codegraph/connect`로 다시 연결하고, 모두 `connected`인지, 새 프로세스가 새 실행 파일을 쓰는지, `codegraph_explore`가 응답하는지 확인합니다.
-7. 실패하면 새 연결을 끊고 실행 파일과 인덱스를 백업으로 되돌린 뒤 다시 연결합니다.
-
-### 5.3 전환 후
-
-새 버전은 이전 버전이 만든 인덱스에 대해 "extraction 엔진이 더 새롭다"는 경고를 냅니다. 새 엔진이 찾는 심볼과 관계까지 반영하려면 그 프로젝트에서 `codegraph index`로 다시 만들어야 합니다. `codegraph index`는 처음부터 다시 만들며, 끝나면 `codegraph status`가 `Index is up to date`를 보여 줍니다. 인덱싱은 사용자가 정하는 작업이며, 에이전트가 스스로 실행하지 않습니다.
+현재 OC2 설치 기준에서 두 MCP는 제외합니다. 기존 설치에 남은 전역·프로젝트 등록은 [10절](#10-claude-artifacts-mcp-전환)에서 확인합니다. CodeGraph 색인이나 설치 파일, Chrome 프로필, 프로젝트의 Playwright 회귀 테스트는 이 작업으로 삭제하거나 변경하지 않습니다.
 
 ---
 
@@ -363,9 +328,20 @@ git --git-dir=$G --work-tree=$W status --short -- .config/opencode/skills    # �
 
 독립형 Claude Design 대신 Claude Artifacts를 사용합니다. 보관할 기존 디자인은 [Anthropic 이전 안내](https://support.claude.com/en/articles/17440474-move-from-standalone-claude-design-to-claude)에 따라 이전하거나 ZIP으로 내려받으세요. 새 로컬 MCP는 독립형 Design 서버에 연결하지 않습니다. ZIP·HTML 가져오기에는 로그인이 필요 없고, 선택 생성 기능은 해당 Mac의 Claude Code 로그인을 사용합니다.
 
-### 10.1 소스 설치
+**먼저 이 Mac의 전역 등록(`$W/.config/opencode/opencode.jsonc`의 `mcp.servers`)을 보고 할 일을 정합니다.** 이미 여러 작업공간이 서버 하나를 함께 쓰고 있으면 연결 방식을 바꾸지 않습니다.
 
-1절 변수를 설정한 **같은 Mac의 터미널**에서 실행합니다. Apple Silicon의 `/opt/homebrew/bin/node`가 22 이상이어야 합니다. 새 Mac 번들로 이미 설치했다면 이 단계는 건너뜁니다. 기존 디렉터리는 덮어쓰지 않습니다. `npm install`은 필요하지 않습니다.
+| `claude-artifacts` 등록 | 할 일 |
+| --- | --- |
+| `"type": "remote"`, 주소가 이 Mac의 공용 서버(`http://127.0.0.1:<포트>/mcp`) | 이미 공용입니다. 10.1과 10.2의 2번을 건너뛰고 10.2의 1·3·4번만 합니다 |
+| `"type": "local"`, `"pool": true` | 전환이 끝났습니다. 10.2의 4번으로 확인만 합니다 |
+| `"type": "local"`, `"protocol": "legacy"` | 10.1부터 진행합니다 |
+| 없음, 또는 구형 `claude-design`만 있음 | 10.1부터 진행합니다 |
+
+### 10.1 이미 설치된 Mac Studio: 소스 준비
+
+1절 변수를 설정한 **Mac Studio의 터미널**에서 실행합니다. 이 절차는 OC2 `2.6.7-ocm-pool.45`에서 검증한 연결 방식을 씁니다. 더 오래된 OC2는 [설치 가이드 12.0](oc2-new-mac-setup.md#120-이미-설치한-mac을-현재-기준으로-올리기)에서 native 버전부터 확인하세요. 새 번들은 이미 `$T/claude-artifacts-mcp/server-pooled.mjs`를 포함하므로 이 단계는 건너뜁니다.
+
+Claude Artifacts는 별도 패키지를 설치하지 않고, 같은 Mac의 `$T/npm-mcp/context7`에 설치된 MCP Server SDK를 사용합니다. 아래 검증에서 SDK 2.4.0이 없으면 [4절](#4-공용-mcp-서버-context7firecrawl) 절차로 새 번들의 Context7 manifest와 lock을 별도 폴더에서 설치·검증한 뒤 전환하세요. 이미 실행 중인 Context7 폴더에 설치 명령을 바로 실행하지 않습니다.
 
 ```bash
 (
@@ -375,18 +351,22 @@ git --git-dir=$G --work-tree=$W status --short -- .config/opencode/skills    # �
   "$NODE" -e 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'
   REPO="$S/port"
   PACKAGE=deploy/new-mac/claude-artifacts-mcp
-  DEST="$T/claude-artifacts-mcp"
+  DEST="$T/claude-artifacts-mcp-pooled"
   git -C "$REPO" fetch origin main
   REV=$(git -C "$REPO" rev-parse FETCH_HEAD)
-  git -C "$REPO" cat-file -e "$REV:$PACKAGE/server.mjs"
+  git -C "$REPO" cat-file -e "$REV:$PACKAGE/server-pooled.mjs"
+  SDK="$T/npm-mcp/context7/node_modules/@modelcontextprotocol/server/package.json"
+  "$NODE" -e 'if (require(process.argv[1]).version !== "2.4.0") process.exit(1)' "$SDK" 2>/dev/null \
+    || { echo "Context7에 MCP Server SDK 2.4.0이 없습니다. 4절부터 진행하세요: $SDK" >&2; exit 1; }
   test ! -e "$DEST" && test ! -L "$DEST" || { echo "이미 설치됨: $DEST" >&2; exit 1; }
   mkdir -p "$T"
   STAGE=$(mktemp -d "$T/.claude-artifacts-install.XXXXXX")
   set -o pipefail
   git -C "$REPO" archive "$REV" "$PACKAGE" | tar -xf - -C "$STAGE"
-  (cd "$STAGE/$PACKAGE" && "$NODE" --test test/*.test.mjs)
-  mkdir "$DEST"
-  /usr/bin/rsync -a "$STAGE/$PACKAGE/" "$DEST/"
+  ln -s "$T/npm-mcp" "$STAGE/npm-mcp"
+  mv "$STAGE/$PACKAGE" "$STAGE/claude-artifacts-mcp-pooled"
+  (cd "$STAGE/claude-artifacts-mcp-pooled" && "$NODE" --test test/*.test.mjs)
+  mv "$STAGE/claude-artifacts-mcp-pooled" "$DEST"
   printf '설치 준비 사본: %s\n' "$STAGE"
   printf '설치 소스: %s\n' "$REV"
 )
@@ -396,26 +376,28 @@ git --git-dir=$G --work-tree=$W status --short -- .config/opencode/skills    # �
 
 ### 10.2 기존 등록 제거 및 새 등록 추가
 
-1. `$W/.config/opencode/opencode.jsonc`를 비공개 위치에 백업합니다. JSONC의 `mcp.servers`에서 **`claude-design` 항목만** 제거합니다. 프로젝트별 `opencode.json(c)`나 `.opencode/opencode.json(c)`에 같은 등록이 있으면 그 항목도 제거합니다. 이전 형식의 파일에서는 `mcp` 바로 아래에 있을 수 있습니다. 다른 MCP 설정은 그대로 둡니다.
-2. 같은 전역 파일의 `mcp.servers` 안에 아래 항목을 추가합니다. `/Users/<계정>`은 1절의 `U` 값으로 바꿉니다. 기본값과 다른 경로에 설치했다면 마지막 인수도 실제 `server.mjs` 절대경로로 바꿉니다. JSONC 문자열 안에서 `$U`, `$T`, `~`는 사용하지 않습니다.
+1. Claude Artifacts 호출이 끝난 뒤, `$W/.config/opencode/opencode.jsonc`를 비공개 위치에 백업합니다. 전역 `mcp.servers`에서 `codegraph`, `playwright`, 구형 `claude-design` 등록만 제거합니다. 프로젝트별 `opencode.json(c)`·`.opencode/opencode.json(c)`에도 이 이름이나 `claude-artifacts` 중복 등록이 있는지 확인합니다. 이전 형식의 `mcp` 바로 아래 항목도 확인합니다. `disabled: true`인 등록은 프로세스를 띄우지 않으므로 급하게 지우지 않아도 됩니다. 다른 MCP·포트·키 참조·브라우저 프로필·색인은 건드리지 않습니다.
+2. 전역 `mcp.servers.claude-artifacts`만 아래처럼 설정합니다. `/Users/<계정>`은 1절의 `U` 값으로 바꿉니다. 새 번들로 설치했다면 `cwd`와 진입점의 디렉터리명은 `claude-artifacts-mcp`입니다. 고정 `cwd`를 프로젝트별 경로로 바꾸지 않습니다. 기존 Mac에서 생성 옵션·사용자 지정 가져오기 경로를 쓰고 있었다면 해당 환경 설정은 그대로 유지합니다. JSONC 문자열 안에서 `$U`, `$T`, `~`는 사용하지 않습니다.
 
    ```jsonc
    "claude-artifacts": {
      "type": "local",
-     "protocol": "legacy",
+     "protocol": "2026-07-28",
+     "pool": true,
+     "cwd": "/Users/<계정>/apps/ocm-v2-staging/data/workspace/.opencode/tooling/claude-artifacts-mcp-pooled",
      "command": [
        "/usr/bin/env",
        "HOME=/Users/<계정>",
        "/opt/homebrew/bin/node",
-       "/Users/<계정>/apps/ocm-v2-staging/data/workspace/.opencode/tooling/claude-artifacts-mcp/server.mjs"
+       "/Users/<계정>/apps/ocm-v2-staging/data/workspace/.opencode/tooling/claude-artifacts-mcp-pooled/server-pooled.mjs"
      ],
      "environment": { "NODE_OPTIONS": "" }
    }
    ```
 
-3. `AGENTS.md`와 프로젝트 지침에 남은 `handoff_import`는 **로컬 내보내기 → `artifact_import` → `bundle_tokens`**로 바꿉니다. `design_brief`·`design_call`을 자동 호출하라는 지침은 제거합니다. `artifact_workflow`는 대화형 Claude Code의 `/design`, `/artifacts`, `/design-sync`를 안내할 뿐 실행하지 않습니다. 일반 공유 링크만 받았다면 내보낸 파일을 요청합니다.
-4. 저장한 뒤 대상 프로젝트의 MCP 목록에서 `claude-artifacts`가 `connected`이고 `claude-design`이 없는지 확인합니다. 실제 `status`를 호출하고, `~/Downloads`에 있는 테스트용 ZIP·HTML로 `artifact_import`와 `bundle_tokens`를 확인합니다. 목록이 그대로라면 설정 파일과 프로젝트별 덮어쓰기를 먼저 확인하고, 실행 중인 작업을 중단하거나 서버를 강제로 재시작하지 않습니다.
+3. [12.5](oc2-new-mac-setup.md#125-워크스페이스-설정스킬)에 따라 지침·스킬에서 구형 MCP 참조를 정리합니다. 코드 탐색은 저장소 검색·LSP, 웹 자동화는 `agent-browser`·`chrome-devtools`가 기본입니다. 기존 Playwright 회귀 테스트는 유지합니다. `artifact_workflow`는 `/design`, `/artifacts`, `/design-sync` 안내만 제공합니다. 공유 링크만 받았다면 내보낸 파일을 요청합니다.
+4. 두 작업공간에서 `claude-artifacts`가 `connected`이고 `codegraph`, `playwright`, `claude-design`이 없거나 비활성인지 봅니다. `ps -axo pid,ppid,command | grep '[s]erver-pooled.mjs'`로 OC2 자식 프로세스가 하나인지 확인합니다. `remote` 공용 서버를 쓰는 Mac은 대신 `lsof -nP -iTCP:<포트> -sTCP:LISTEN`으로 그 서버 하나만 대기 중인지 봅니다. `status`와 테스트용 ZIP 또는 HTML의 `artifact_import`·`bundle_tokens`로 확인하며, 실제 디자인 생성은 검증에 사용하지 않습니다. 중복이면 고정 `cwd`, `pool`, 프로토콜과 프로젝트별 덮어쓰기를 먼저 확인합니다.
 
-**롤백:** 새 등록에 문제가 있으면 이번에 바꾼 항목만 되돌립니다. 기존 `$T/claude-design-mcp` 코드, 번들, 로그인은 설치 과정에서 삭제하지 않습니다. 독립형 서비스가 닫힌 뒤에는 이전 등록을 복원해도 서비스가 돌아오지 않습니다.
+**롤백:** 공용 연결에 실패하면 백업에서 `claude-artifacts` 항목만 복구합니다. 제거한 MCP는 되살리지 않습니다. 기존 소스·번들·로그인·작업 ID는 유지합니다. 이 전환을 위해 OC2/Manager를 재시작하거나 별도 포트를 열지 않습니다.
 
 새 Mac의 생성 기능은 기본으로 꺼져 있습니다. [MCP README](../deploy/new-mac/claude-artifacts-mcp/README.md)대로 기기에서 준비한 경우에만 `artifact_generate`를 사용합니다. 반환된 `jobId`를 보관하고 `artifact_job_status`로 확인하며, 진행 중이거나 게시 결과가 불명확하면 중복 요청하지 않습니다.

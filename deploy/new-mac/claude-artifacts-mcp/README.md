@@ -20,7 +20,7 @@ Claude에서 내려받은 디자인을 OC2 작업에 가져오는 로컬 stdio M
 
 ## 실행과 등록 예시
 
-Node.js 22 이상과 macOS `/usr/bin/tar`(bsdtar)가 필요하다. 외부 패키지는 설치하지 않는다. 이 디렉터리에서 `npm test`로 검증하고 `npm start`로 실행할 수 있다.
+Node.js 22 이상과 macOS `/usr/bin/tar`(bsdtar)가 필요하다. OC2 설치 기준은 `server-pooled.mjs`를 실행한다. 새 포트 없이 프로젝트 간 하나의 stdio 프로세스를 공유하며, `../npm-mcp/context7`에 설치된 MCP Server SDK 2.4.0을 사용한다. 별도 npm 설치는 하지 않는다. 설치 디렉터리에서 `npm test`로 기존 동작과 공용 전송을 검증한다. `npm start`는 이전 stdio 연결을 복구할 때 사용하는 `server.mjs`를 실행한다.
 
 아래는 OC2 전역 `opencode.jsonc`에서 사용하는 V2 등록 형태다. 서버 자체는 운영 설정이나 기존 캐시를 자동으로 바꾸지 않는다.
 
@@ -30,8 +30,16 @@ Node.js 22 이상과 macOS `/usr/bin/tar`(bsdtar)가 필요하다. 외부 패키
     "servers": {
       "claude-artifacts": {
         "type": "local",
-        "protocol": "legacy",
-        "command": ["/absolute/path/to/node", "/absolute/path/to/claude-artifacts-mcp/server.mjs"]
+        "protocol": "2026-07-28",
+        "pool": true,
+        "cwd": "/absolute/path/to/tooling/claude-artifacts-mcp",
+        "command": [
+          "/usr/bin/env",
+          "HOME=/Users/<계정>",
+          "/opt/homebrew/bin/node",
+          "/absolute/path/to/tooling/claude-artifacts-mcp/server-pooled.mjs"
+        ],
+        "environment": { "NODE_OPTIONS": "" }
       }
     }
   }
