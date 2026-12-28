@@ -1,6 +1,6 @@
 # OC2 Mac 도구 업데이트 가이드
 
-[새 Mac 설치 가이드](oc2-new-mac-setup.md)로 설치한 Mac에서 개발 도구·MCP·스킬을 업데이트하는 절차입니다. 2026-12-01~02와 12-23 맥미니 업데이트에서 실제로 헷갈렸던 부분을 반영했습니다.
+[새 Mac 설치 가이드](oc2-new-mac-setup.md)로 설치한 Mac에서 개발 도구·MCP·스킬을 업데이트하는 절차입니다. 2026-12-01~02, 12-23, 12-28 맥미니 업데이트에서 실제로 헷갈렸던 부분을 반영했습니다.
 
 - 핵심 4종(OCM·OC2·CLIProxy·Headroom)은 설치 가이드의 [12절](oc2-new-mac-setup.md#12-업데이트-절차)을 따릅니다. 맥미니가 게시한 최신 기준으로 OCM·OC2를 올릴 때는 [12.0](oc2-new-mac-setup.md#120-이미-설치한-mac을-현재-기준으로-올리기)부터 시작합니다.
 - 이미 OCM 1.2.0인 Mac Studio에서 내장 Goal로 전환할 때는 스킬만 교체하지 마세요. [Manager와 지침 3개를 함께 업데이트](oc2-new-mac-setup.md#121-ocm-manager)한 뒤 [Goal 동작](oc2-new-mac-setup.md#93-내장-goal-확인)을 확인합니다.
@@ -21,14 +21,15 @@
 
 **소스 컴파일이 필요한 업데이트는 하지 않습니다.** 공식 바이너리, Homebrew bottle, npm·PyPI 배포본만 씁니다. bottle이 없는 Homebrew 패키지처럼 소스 빌드가 필요하면 그 항목은 건너뛰고 보고합니다.
 
-### 0.1 아직 올리지 않는 버전 (2026-12-23 확인)
+### 0.1 아직 올리지 않는 버전과 순서가 있는 버전 (2026-12-28 확인)
 
 새 버전이 나와 있어도 아래 항목은 기준 버전을 유지합니다.
 
 | 도구 | 유지 | 보류한 버전 | 이유 |
 | --- | --- | --- | --- |
-| Bun | 1.4.5 | 1.5.0 | OCM 백엔드 테스트 일부가 1.5.0에서 실패합니다. 업로드 테스트의 기대값은 고쳤지만 1.5.0으로 전체를 다시 확인하지 않았습니다 |
-| TypeScript(`$T/lsp`) | 5.9.3 | 7.1.2 | 7.x에는 `typescript-language-server`가 쓰는 `tsserver.js`가 없습니다. 프로젝트별 TypeScript 버전과는 별개입니다 |
+| TypeScript(`$T/lsp`) | 6.0.3 | 7.1.2 | 7.x에는 `typescript-language-server`가 쓰는 `tsserver.js`가 없습니다. 프로젝트별 TypeScript 버전과는 별개입니다 |
+
+**Bun 1.5.0은 OCM을 먼저 올린 뒤 적용합니다.** Bun 1.5.0부터 업로드한 파일의 형식이 파일 이름이 아니라 브라우저가 보낸 값으로 정해집니다. OCM이 `4c4fd115`보다 오래됐는데 Bun만 1.5.0으로 바꾸면 `Dockerfile`, `.yaml`, `.go`, `.hwp` 같은 파일의 업로드가 거부됩니다. `4c4fd115` 이상으로 빌드한 OCM을 준비하고, 백엔드 파일과 Bun을 함께 교체한 뒤 Manager를 재시작합니다.
 
 ---
 
@@ -132,7 +133,7 @@ brew upgrade --force-bottle --formula <이름>
 
 ```bash
 D=<도구 폴더>                     # 예: $U/.local/share/ocm-toolchain
-P=<패키지>@<버전>                 # 예: pnpm@12.30.1
+P=<패키지>@<버전>                 # 예: pnpm@12.31.0
 B=$(mktemp -d $S/run/npm-update.XXXXXX)
 cp -p $D/package.json $D/package-lock.json $B/
 npm --prefix $B install --package-lock-only --save-exact --no-audit --no-fund $P
@@ -141,7 +142,8 @@ diff <(jq -S . $D/package-lock.json) <(jq -S . $B/package-lock.json)    # 대상
 
 확인했으면 실제 폴더에 같은 명령을 `--package-lock-only` 없이 실행하고 버전을 확인합니다. `$B`에는 원래 `package.json`·lockfile이 남아 있어 그대로 되돌릴 수 있습니다.
 
-- **설치 스크립트**: pnpm·npm·chrome-devtools·agent-browser는 `--ignore-scripts`로 설치해도 동작했습니다. **bun은 설치 스크립트가 네이티브 실행 파일을 연결하므로 `--ignore-scripts`를 쓰지 않습니다.**
+- **설치 스크립트**: pnpm·npm·chrome-devtools·agent-browser는 `--ignore-scripts`로 설치해도 동작했습니다. **bun은 설치 스크립트가 네이티브 실행 파일을 연결하므로 `--ignore-scripts`를 쓰지 않습니다.** npm 12는 이 옵션이 없어도 설치 스크립트를 막습니다. `install scripts blocked` 경고가 나오고 `bun --revision`이 `postinstall script was not run`으로 실패하면, `(cd $D/node_modules/bun && node install.js)`를 한 번 실행한 뒤 `bun --revision`과 `codesign --verify --strict $D/node_modules/bun/bin/bun.exe`로 확인합니다.
+- **실행 중인 Bun 교체**: 위 스크립트가 끝나기 전에는 `bun` 명령이 실패합니다. 서비스가 쓰는 폴더라면 다른 폴더에서 설치와 확인을 마친 뒤 `node_modules/bun`과 `node_modules/@oven/bun-darwin-aarch64`를 이름 바꾸기로 교체하고, 이전 폴더는 롤백용으로 남깁니다. 실행 중인 서비스는 재시작할 때까지 이전 Bun을 계속 씁니다.
 - **lockfile의 `name`**: 임시 폴더 이름이 lockfile `name`에 들어가므로, 비교할 때 이 한 줄 차이는 무시합니다. 임시 폴더 이름을 원래 폴더 이름과 같게 만들면 차이가 생기지 않습니다.
 - **npm 전역 업데이트**(`/opt/homebrew/lib/node_modules`): Homebrew node를 올리면 `npm root -g`가 Cellar 아래로 바뀔 수 있습니다. 전역 패키지를 바꾸기 전에 `npm root -g`가 `/opt/homebrew/lib/node_modules`인지 확인합니다. 다르면 `/opt/homebrew/lib/node_modules/npm/npmrc`에 `prefix = /opt/homebrew`가 있는지 봅니다.
 - **실행 링크**: chrome-devtools처럼 새 버전에서 실행 파일 위치가 바뀌는 패키지가 있습니다. 교체 후 `/opt/homebrew/bin/<명령>` 링크가 새 위치를 가리키는지 확인합니다.

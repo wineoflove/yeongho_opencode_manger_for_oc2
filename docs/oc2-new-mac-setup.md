@@ -250,7 +250,7 @@ bun --version; pnpm --version; node --version; uv --version
 
 새 셸이 열렸으므로 [1](#1-경로-규칙과-공통-변수)의 공통 변수를 다시 설정합니다. `bun --version`과 `pnpm --version`이 `versions.env`의 값과 같아야 합니다.
 
-`bun` 패키지는 설치 스크립트로 네이티브 실행 파일을 연결하므로 이 명령에 `--ignore-scripts`를 붙이지 않습니다. OCM 포크와 `$T/lsp`처럼 `package.json`의 `packageManager`로 pnpm 버전을 고정한 폴더에서는, pnpm이 그 고정 버전을 자동으로 받아 실행합니다. 따라서 그런 폴더의 pnpm 버전은 `PNPM_VERSION`과 다를 수 있으며, 이는 정상입니다.
+`bun` 패키지는 설치 스크립트로 네이티브 실행 파일을 연결하므로 이 명령에 `--ignore-scripts`를 붙이지 않습니다. npm 12는 이 스크립트를 기본으로 막습니다. `bun --version`이 `postinstall script was not run`으로 실패하면 `(cd $U/.local/share/ocm-toolchain/node_modules/bun && node install.js)`를 한 번 실행하고 다시 확인합니다. OCM 포크와 `$T/lsp`처럼 `package.json`의 `packageManager`로 pnpm 버전을 고정한 폴더에서는, pnpm이 그 고정 버전을 자동으로 받아 실행합니다. 따라서 그런 폴더의 pnpm 버전은 `PNPM_VERSION`과 다를 수 있으며, 이는 정상입니다.
 
 OC2를 소스에서 빌드할 때 쓰는 Bun은 4.3 B에서 따로 받습니다.
 
@@ -1548,14 +1548,14 @@ curl -s http://127.0.0.1:$MANAGER_PORT/api/health | jq '{status, opencodeManager
 | --- | --- |
 | `CLIPROXY_VERSION` | [12.3](#123-cliproxy). `V=$CLIPROXY_VERSION`으로 진행하고 `$CLIPROXY_BIN_SHA256`과 대조 |
 | `HEADROOM_VERSION` | [12.4](#124-headroom) |
-| `BUN_VERSION`, `PNPM_VERSION` | [업데이트 가이드 3.2](oc2-mac-tool-updates.md#32-npm으로-설치한-도구-폴더). Bun은 다음 Manager 재시작부터 반영 |
+| `BUN_VERSION`, `PNPM_VERSION` | [업데이트 가이드 3.2](oc2-mac-tool-updates.md#32-npm으로-설치한-도구-폴더). Bun은 다음 Manager 재시작부터 반영. **Bun 1.5.0은 위 단계로 OCM을 올린 뒤에 적용** |
 | `CODEGRAPH_VERSION` | [업데이트 가이드 5절](oc2-mac-tool-updates.md#5-codegraph) |
 | `CUADRIVER_VERSION` | [업데이트 가이드 7절](oc2-mac-tool-updates.md#7-앱-번들-claude-desktopcua-driver) |
 | 지침·스킬·`opencode.jsonc` | [12.5](#125-워크스페이스-설정스킬). 이 Mac의 설정을 번들로 덮어쓰지 않음 |
 
 ### 12.1 OCM (Manager)
 
-**1.2.0에서 1.2.1로 업데이트할 때** Manager를 실행하는 Bun이 1.4.0 이상인지 먼저 확인하세요. 맥미니 기준은 1.4.5입니다. 이 구간에는 Manager DB 마이그레이션이 없습니다. 이미 내장 Goal을 사용하면 지침을 다시 복사하지 않고 아래 코드 업데이트만 진행합니다. 다른 세션의 권한 요청·질문·완료 팝업은 기본으로 켜집니다. 설정 → 일반 → 백그라운드 세션 팝업에서 끄거나 완료 알림 제외 규칙을 지정할 수 있습니다.
+**1.2.0에서 1.2.1로 업데이트할 때** Manager를 실행하는 Bun이 1.4.0 이상인지 먼저 확인하세요. 맥미니 기준은 1.5.0이며, Bun 1.5.0은 `4c4fd115` 이상의 OCM과 함께 써야 합니다. 이 구간에는 Manager DB 마이그레이션이 없습니다. 이미 내장 Goal을 사용하면 지침을 다시 복사하지 않고 아래 코드 업데이트만 진행합니다. 다른 세션의 권한 요청·질문·완료 팝업은 기본으로 켜집니다. 설정 → 일반 → 백그라운드 세션 팝업에서 끄거나 완료 알림 제외 규칙을 지정할 수 있습니다.
 
 **기존 Mac Studio에서 내장 Goal로 전환할 때**
 
@@ -1734,6 +1734,8 @@ bash $S/tmp/publish-baseline.sh; rm -f $S/tmp/publish-baseline.sh
 | `opencodeVersionSupported: false` 또는 OC2 포트가 대기하지 않음 | OC2가 OCM이 요구하는 최소 버전보다 낮은지(`/api/health`의 `opencodeMinVersion`, 1.2.1은 2.6.6), `OPENCODE_BIN` 경로·실행 권한·quarantine 속성, `opencode --version` |
 | `relocate.sh`가 exit 1 | 출력된 파일에 남은 맥미니 경로를 직접 확인. 다른 계정 경로(`/Users/<이름>x`)나 문장 끝에 마침표가 붙은 경로는 일부러 바꾸지 않습니다 |
 | JSON 파일 업로드가 `File type not allowed`로 거부됨 | Bun 1.4.5와 이전 OCM 코드의 조합에서 생깁니다. `origin/main`의 `245abc95`부터 고쳐졌으므로 OCM을 업데이트합니다([원본 이슈 #533](https://github.com/chriswritescode-dev/opencode-manager/issues/533)) |
+| `Dockerfile`·`.yaml`·`.go`·`.hwp` 등의 업로드가 `File type not allowed`로 거부됨 | Bun 1.5.0과 `4c4fd115` 이전 OCM의 조합에서 생깁니다. OCM을 업데이트합니다 |
+| Claude가 길게 생각한 뒤 멈췄다가 15분쯤 뒤 `Timed out waiting for response data`로 실패함 | `4c4fd115` 이전 OCM은 큰 스트리밍 이벤트가 나뉘어 오면 읽기를 멈췄습니다. OCM을 업데이트합니다 |
 | Anthropic 모델만 실패 | `OCM_CLAUDE_INFERENCE_*` 키 경로, Headroom 포트 상태, CLIProxy Claude 계정 |
 | OpenAI 모델만 실패 | `opencode.jsonc`의 `upstream.key` 경로, Headroom → CLIProxy 포트, Codex 계정 |
 | MCP가 disconnected | `$HOME/apps/mcp-shared/logs/<이름>.log`, 키 파일 권한(600), `node $HOME/apps/mcp-shared/bin/smoke.mjs` |
