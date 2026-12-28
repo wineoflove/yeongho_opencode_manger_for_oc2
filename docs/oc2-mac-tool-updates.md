@@ -29,7 +29,9 @@
 | --- | --- | --- | --- |
 | TypeScript(`$T/lsp`) | 6.0.3 | 7.1.2 | 7.x에는 `typescript-language-server`가 쓰는 `tsserver.js`가 없습니다. 프로젝트별 TypeScript 버전과는 별개입니다 |
 
-**Bun 1.5.0은 OCM을 `4c4fd115` 이상으로 올린 뒤 적용합니다.** Bun 1.5.0부터 업로드한 파일의 형식이 파일 이름이 아니라 브라우저가 보낸 값으로 정해집니다. OCM을 그대로 두고 Bun만 1.5.0으로 바꾸면 `Dockerfile`, `.yaml`, `.go`, `.hwp` 같은 파일의 업로드가 거부됩니다. 재시작을 한 번으로 줄이려면 새로 빌드한 백엔드 파일과 Bun을 함께 교체한 뒤 Manager를 재시작합니다.
+**Bun 1.5.0은 업로드 수정(`f123ca20`)이 들어간 OCM과 함께 적용합니다.** Bun 1.5.0부터 업로드한 파일의 형식이 파일 이름이 아니라 브라우저가 보낸 값으로 정해집니다. OCM을 그대로 두고 Bun만 1.5.0으로 바꾸면 `Dockerfile`, `.yaml`, `.go`, `.hwp` 같은 파일의 업로드가 거부됩니다. 설치 가이드 [12.0](oc2-new-mac-setup.md#120-이미-설치한-mac을-현재-기준으로-올리기)이 OCM·OC2·Bun을 재시작 한 번에 함께 바꾸므로 그 절차를 씁니다. OCM을 이전 버전으로 되돌릴 때도 Bun을 함께 되돌립니다.
+
+Bun으로 화면을 빌드하는 앱은 CSS도 확인합니다. Bun 1.5.0은 `light-dark()`를 이전 문법으로 바꾸지 않고 그대로 내보내므로 Safari 17.5, Chrome 123, Firefox 120보다 오래된 브라우저에서는 그 색이 적용되지 않습니다. OCM 화면은 Vite로 빌드하므로 해당하지 않습니다.
 
 ---
 
@@ -38,12 +40,15 @@
 **사람에게 줄 명령에는 `$HOME`을 쓰지 않습니다.** 에이전트 세션의 셸은 `HOME`이 Manager 전용 HOME(`$S/home`)이라서, 에이전트가 `$HOME`으로 만든 명령을 사용자 터미널에서 실행하면 엉뚱한 경로를 찾습니다. 아래처럼 macOS 계정 정보에서 실제 HOME을 구하면 어느 셸에서든 같은 값이 나옵니다.
 
 ```bash
+setopt interactivecomments
 U=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory | awk '{print $2}')
 S=$U/apps/ocm-v2-staging
 W=$S/data/workspace
 T=$W/.opencode/tooling
 export PATH="$U/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 ```
+
+첫 줄은 명령 뒤의 `# 설명`을 주석으로 처리하게 합니다. macOS 기본 zsh는 붙여 넣은 `#` 뒤의 글자도 명령에 넘기므로, 이 줄이 없으면 확인 명령의 결과가 틀릴 수 있습니다.
 
 에이전트가 사용자에게 명령을 넘길 때는 위 변수 정의를 포함하거나 절대경로로 씁니다.
 
@@ -143,7 +148,18 @@ diff <(jq -S . $D/package-lock.json) <(jq -S . $B/package-lock.json)    # 대상
 확인했으면 실제 폴더에 같은 명령을 `--package-lock-only` 없이 실행하고 버전을 확인합니다. `$B`에는 원래 `package.json`·lockfile이 남아 있어 그대로 되돌릴 수 있습니다.
 
 - **설치 스크립트**: pnpm·npm·chrome-devtools·agent-browser는 `--ignore-scripts`로 설치해도 동작했습니다. **bun은 설치 스크립트가 네이티브 실행 파일을 연결하므로 `--ignore-scripts`를 쓰지 않습니다.** npm 12는 이 옵션이 없어도 설치 스크립트를 막습니다. `install scripts blocked` 경고가 나오고 `bun --revision`이 `postinstall script was not run`으로 실패하면, `(cd $D/node_modules/bun && node install.js)`를 한 번 실행한 뒤 `bun --revision`과 `codesign --verify --strict $D/node_modules/bun/bin/bun.exe`로 확인합니다.
-- **실행 중인 Bun 교체**: 위 스크립트가 끝나기 전에는 `bun` 명령이 실패합니다. 서비스가 쓰는 폴더라면 다른 폴더에서 설치와 확인을 마친 뒤 `node_modules/bun`과 `node_modules/@oven/bun-darwin-aarch64`를 이름 바꾸기로 교체하고, 이전 폴더는 롤백용으로 남깁니다. 실행 중인 서비스는 재시작할 때까지 이전 Bun을 계속 씁니다.
+- **실행 중인 Bun 교체**: 위 스크립트가 끝나기 전에는 `bun` 명령이 실패하므로 서비스가 쓰는 폴더에 바로 설치하지 않습니다. OCM이 쓰는 Bun은 설치 가이드 [12.0](oc2-new-mac-setup.md#120-이미-설치한-mac을-현재-기준으로-올리기)으로 바꿉니다. 다른 폴더에서 설치와 확인을 마친 뒤 `node_modules/bun`, `node_modules/@oven/bun-darwin-aarch64`, `node_modules/.package-lock.json`, `package.json`, `package-lock.json`을 이름 바꾸기로 교체하고, 이전 파일은 롤백용으로 남기는 방식입니다.
+- **같은 Bun을 쓰는 다른 서비스**: 실행 중인 서비스는 재시작할 때까지 이전 Bun을 계속 씁니다. 보관한 이전 `bun.exe`를 열고 있는 프로세스를 찾으면 됩니다.
+
+  ```bash
+  OLD=<보관한 폴더>/node_modules/bun/bin/bun.exe       # 12.0에서는 $N/backup/ocm-toolchain/node_modules/bun/bin/bun.exe
+  [ -f $OLD ] || echo "파일이 없습니다: $OLD" >&2
+  for p in $(lsof -t $OLD | sort -u); do
+    echo "$p [$(launchctl list | awk -v p=$p '$1 == p {print $3}')] $(ps -o command= -p $p | cut -c1-100)"
+  done
+  ```
+
+  출력이 없으면 모두 새 Bun입니다. 대괄호 안은 launchd 라벨입니다. 비어 있으면 다른 프로세스가 띄웠거나 시스템 서비스입니다. 급하지 않으면 다음 재시작까지 그대로 둬도 됩니다. 지금 바꾸려면 진행 중인 작업과 미커밋 변경(2절)을 확인하고 `launchctl kickstart -k gui/$(id -u)/<라벨>`로 하나씩 재시작합니다. 서비스마다 응답을 확인하고, 위 목록에서 사라졌는지 봅니다.
 - **lockfile의 `name`**: 임시 폴더 이름이 lockfile `name`에 들어가므로, 비교할 때 이 한 줄 차이는 무시합니다. 임시 폴더 이름을 원래 폴더 이름과 같게 만들면 차이가 생기지 않습니다.
 - **npm 전역 업데이트**(`/opt/homebrew/lib/node_modules`): Homebrew node를 올리면 `npm root -g`가 Cellar 아래로 바뀔 수 있습니다. 전역 패키지를 바꾸기 전에 `npm root -g`가 `/opt/homebrew/lib/node_modules`인지 확인합니다. 다르면 `/opt/homebrew/lib/node_modules/npm/npmrc`에 `prefix = /opt/homebrew`가 있는지 봅니다.
 - **실행 링크**: chrome-devtools처럼 새 버전에서 실행 파일 위치가 바뀌는 패키지가 있습니다. 교체 후 `/opt/homebrew/bin/<명령>` 링크가 새 위치를 가리키는지 확인합니다.

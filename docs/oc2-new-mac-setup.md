@@ -1,6 +1,6 @@
 # OC2 새 Mac 설치 가이드
 
-맥미니에서 운영 중인 OC2 환경을 다른 Mac(Apple Silicon)에 같은 구성으로 설치하는 절차입니다. 현재 설치 기준은 2026-12-28 맥미니에서 함께 동작을 확인한 OCM 1.2.1, OC2 2.6.7-ocm-pool.45, CLIProxy 8.1.39, Headroom 0.46.0입니다. **이미 설치한 Mac을 이 기준으로 올리려면 [12.0](#120-이미-설치한-mac을-현재-기준으로-올리기)을 따릅니다.** 설치한 뒤의 개발 도구·MCP·스킬 업데이트는 [OC2 Mac 도구 업데이트 가이드](oc2-mac-tool-updates.md)를 따릅니다.
+맥미니에서 운영 중인 OC2 환경을 다른 Mac(Apple Silicon)에 같은 구성으로 설치하는 절차입니다. 현재 설치 기준은 2026-12-28 맥미니에서 함께 동작을 확인한 OCM 1.2.1, OC2 2.6.7-ocm-pool.45, CLIProxy 8.1.39, Headroom 0.46.0, Bun 1.5.0입니다. **이미 설치한 Mac을 이 기준으로 올리려면 [12.0](#120-이미-설치한-mac을-현재-기준으로-올리기)을 따릅니다. Bun만 먼저 올리지 마세요.** 설치한 뒤의 개발 도구·MCP·스킬 업데이트는 [OC2 Mac 도구 업데이트 가이드](oc2-mac-tool-updates.md)를 따릅니다.
 
 **Mac Studio에서 Goal을 사용할 때:** 처음 설치하는 경우에는 [4.4-A](#44-a-신규-설치)에서 설정을 가져온 뒤 [9.3](#93-내장-goal-확인)에서 확인합니다. 이미 설치한 경우에는 OCM 버전이 `1.2.0`으로 같아도 [12.1](#121-ocm-manager)의 전환 절차를 확인하세요. 버전 번호만으로는 기존 Manager 목표와 내장 Goal을 구분할 수 없습니다.
 
@@ -80,10 +80,12 @@ $HOME/.codegraph/                   codegraph 실행 파일
 맥미니에서 가져온 지침·스크립트·plist·스케줄 프롬프트에는 맥미니 HOME(`/Users/yeonghokim`)이 절대경로로 들어 있습니다. [4.5](#45-맥미니-번들-풀기와-경로-변환)의 `relocate.sh`가 이 값을 새 Mac의 HOME으로 한 번에 바꿉니다. 같은 사용자명이면 아무것도 바꾸지 않습니다.
 
 아래 명령은 모두 **새 Mac의 일반 터미널(zsh)** 기준입니다. 새 터미널을 열면 먼저 이 변수를 다시 설정하세요.
+- 첫 줄은 명령 뒤의 `# 설명`을 주석으로 처리하게 합니다. macOS 기본 zsh는 붙여 넣은 `#` 뒤의 글자도 명령에 넘깁니다. 이 줄이 없으면 `git status --short   # 비어 있어야 함` 같은 확인이 고친 파일이 있어도 아무것도 출력하지 않습니다.
 - `CONFIG_BRANCH`는 이 Mac 전용 설정 브랜치 이름입니다([1.2](#12-설정-브랜치-이름)).
 - 마지막 줄은 기준 버전 파일(바로 아래)과 [1.1](#11-포트-정하기)의 포트 파일을 불러옵니다. 아직 없는 파일은 건너뜁니다.
 
 ```bash
+setopt interactivecomments
 U=$HOME
 S=$U/apps/ocm-v2-staging
 W=$S/data/workspace
@@ -442,8 +444,8 @@ echo "$CONFIG_BRANCH"
 GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code https://github.com/wineoflove/ocm-workspace-config.git \
   "refs/heads/$CONFIG_BRANCH" >/dev/null
 case $? in
-  0) echo "원격에 $CONFIG_BRANCH가 있습니다 → 4.4-B 재설치" ;;
-  2) echo "원격에 $CONFIG_BRANCH가 없습니다 → 4.4-A 신규 설치" ;;
+  0) echo "원격에 ${CONFIG_BRANCH}가 있습니다 → 4.4-B 재설치" ;;
+  2) echo "원격에 ${CONFIG_BRANCH}가 없습니다 → 4.4-A 신규 설치" ;;
   *) echo "확인 실패(인증·네트워크 오류). 3.2의 완료 확인과 인터넷 연결을 점검한 뒤 다시 실행하세요." >&2 ;;
 esac
 ```
@@ -552,7 +554,7 @@ rsync -ani --ignore-existing "$B/home/" "$U/" | awk '$1 ~ /^>f/ {print "새 파�
 ```bash
 B=$S/run/new-mac-bundle
 if [ ! -f "$B/meta/manifest.json" ] || [ ! -d "$B/home" ]; then
-  echo "$B에 풀린 번들이 없습니다. 바로 위 블록부터 다시 실행하세요." >&2
+  echo "${B}에 풀린 번들이 없습니다. 바로 위 블록부터 다시 실행하세요." >&2
 else
   rsync -ai --ignore-existing "$B/home/" "$U/" | awk -v home="$U" '$1 ~ /^>f/ {print home "/" $2}' > $S/run/new-mac-added.txt
   rm -rf $S/run/new-mac-meta && cp -R $B/meta $S/run/new-mac-meta
@@ -599,7 +601,7 @@ rsync -ani "$B/home/" "$U/" | awk '$1 ~ /^>f/ { if ($1 ~ /^>f\+/) add++; else { 
 ```bash
 B=$S/run/new-mac-bundle
 if [ ! -f "$B/meta/manifest.json" ] || [ ! -d "$B/home" ]; then
-  echo "$B에 풀린 번들이 없습니다. 바로 위 블록부터 다시 실행하세요." >&2
+  echo "${B}에 풀린 번들이 없습니다. 바로 위 블록부터 다시 실행하세요." >&2
 else
   rsync -a --backup --suffix=.before-bundle "$B/home/" "$U/"      # HOME 아래 같은 상대 위치에 놓임
   rm -rf $S/run/new-mac-meta && cp -R $B/meta $S/run/new-mac-meta
@@ -1414,9 +1416,10 @@ grep -rlI "$(jq -r .sourceHome $S/run/new-mac-meta/manifest.json)" $S/bin $U/app
 
 ### 12.0 이미 설치한 Mac을 현재 기준으로 올리기
 
-맥미니에서 검증해 게시한 버전으로 이 Mac의 OCM과 OC2를 **함께** 올리는 절차입니다. 이 Mac에서 새 버전을 직접 만들거나 병합할 필요는 없습니다.
+맥미니에서 검증해 게시한 버전으로 이 Mac의 OCM·OC2·Bun을 **재시작 한 번에 함께** 올리는 절차입니다. 이 Mac에서 새 버전을 직접 만들거나 병합할 필요는 없습니다.
 
 - **OCM 1.2.1은 Bun 1.4.0 이상과 OC2 2.6.6 이상이 필요합니다.** 이전 런타임 위에 OCM만 먼저 올리지 않습니다.
+- **Bun 1.5.0에는 업로드 수정(`f123ca20`)이 들어간 OCM이 필요합니다.** Bun만 먼저 올리거나, Bun 1.5.0을 둔 채 OCM만 그 이전으로 되돌리면 `Dockerfile`·`.yaml`·`.go`·`.hwp` 같은 파일의 업로드가 거부됩니다. 아래 전환과 되돌리기는 둘을 함께 바꿉니다.
 - **1.2.0 이전에서 올릴 때는 Manager DB 구조가 바뀝니다.** 되돌릴 때 이전 dist만 복구하면 세션 고정 같은 기능이 오류를 냅니다. 이전 dist·`staging.env`·DB를 함께 되돌립니다. 이미 1.2.0에서 내장 Goal로만 전환하는 경우에는 DB 구조나 OC2 바이너리를 바꾸지 않습니다. [12.1](#121-ocm-manager)을 따르세요.
 - 1~2단계는 운영 중에 해도 됩니다. 3단계에서 OC2가 재시작되므로 **활성 세션이 0일 때, OC2 대화가 아닌 일반 터미널(zsh)에서** 진행합니다.
 - 같은 터미널에서 이어서 실행합니다. 새 터미널을 열었다면 [1](#1-경로-규칙과-공통-변수)의 공통 변수를 설정하고 `N=<1단계에서 출력된 경로>`를 다시 지정한 뒤 `set -a; . $N/versions.env; set +a`를 실행합니다.
@@ -1430,22 +1433,41 @@ git -C $S/port show origin/main:deploy/new-mac/versions.env > $N/versions.env
 git -C $S/port rev-parse origin/main > $N/REV
 diff $S/env/versions.env $N/versions.env                    # < 이 Mac의 기준, > 새 기준
 git -C $S/port status --short                               # 비어 있어야 함
+git -C $S/port log --oneline origin/main..HEAD              # 비어 있어야 함
 curl -s http://127.0.0.1:$MANAGER_PORT/api/health | jq '{opencodeManagerVersion, opencodeVersion}'
+bun --version
 set -a; . $N/versions.env; set +a
 ```
 
 `status --short`에 이 Mac에서 고친 파일이 나오면 멈추고, 그 변경을 어떻게 할지 먼저 정합니다. 새 빌드에는 `origin/main`의 코드만 들어갑니다.
 
+`log`에 나온 커밋은 이 Mac의 체크아웃에만 있는 수정입니다. 같은 수정이 `origin/main`에 없으면 먼저 반영하고, 있으면 그대로 진행합니다. 4단계에서 체크아웃을 `main`으로 바꾸며, 기존 브랜치는 지우지 않습니다.
+
+Mac Studio에서 만든 `fix/claude-sse-partial-pull`(`ad786453`)은 `main`의 `4c4fd115`와 같은 수정이므로 그대로 진행합니다. **이 브랜치에는 업로드 수정(`f123ca20`)이 없습니다.** OCM을 이 브랜치에 둔 채 Bun만 1.5.0으로 올리지 않습니다.
+
 **2단계. 새 버전 준비(운영에는 영향 없음)**
 
-먼저 [4.3 A](#43-oc2-커스텀-native)의 명령을 그대로 실행해 새 OC2를 `$S/opencode/$OC2_VERSION/`에 받습니다. `opencode SHA-256 OK`와 새 버전이 나와야 합니다. 이전 버전 폴더는 그대로 남습니다.
+먼저 [4.3 A](#43-oc2-커스텀-native)의 명령을 그대로 실행해 새 OC2를 `$S/opencode/$OC2_VERSION/`에 받습니다. `opencode SHA-256 OK`와 새 버전이 나와야 합니다. 이전 버전 폴더는 그대로 남습니다. 1단계의 `diff`에 `OC2_VERSION`이 없으면 이미 받은 버전이므로 건너뜁니다.
+
+1단계의 `bun --version`이 `$BUN_VERSION`과 다르면 새 Bun을 별도 폴더에 설치합니다. 같으면 이 블록은 건너뜁니다.
+
+```bash
+NB=$N/ocm-toolchain/node_modules/bun/bin/bun.exe
+mkdir $N/ocm-toolchain && cp -p $U/.local/share/ocm-toolchain/package{,-lock}.json $N/ocm-toolchain/
+npm install --prefix $N/ocm-toolchain --save-exact --no-audit --no-fund "bun@$BUN_VERSION"
+$NB --version >/dev/null 2>&1 || (cd $N/ocm-toolchain/node_modules/bun && node install.js)
+$NB --version; codesign --verify --strict $NB && echo "Bun 서명 OK"
+```
+
+끝에 새 Bun 버전과 `Bun 서명 OK`가 나와야 합니다. npm의 `install scripts blocked` 경고는 네 번째 줄이 처리하므로 무시해도 됩니다.
 
 이어서 새 OCM을 운영 체크아웃이 아닌 별도 작업 트리에서 빌드합니다.
 
 ```bash
+NB=$N/ocm-toolchain/node_modules/bun/bin/bun.exe; [ -x $NB ] || NB=$U/.local/bin/bun
 git -C $S/port worktree add --detach $N/src "$(cat $N/REV)"
 (cd $N/src && env HOME=$S/home PATH="$U/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" pnpm install --frozen-lockfile)
-(cd $N/src/backend && bun build src/index.ts --outdir=$N/backend-dist --target=bun)
+(cd $N/src/backend && $NB build src/index.ts --outdir=$N/backend-dist --target=bun)
 (cd $N/src/frontend && pnpm exec vite build --outDir $N/frontend-dist --emptyOutDir)
 ls $N/backend-dist/index.js $N/frontend-dist/index.html $S/opencode/$OC2_VERSION/opencode
 ```
@@ -1454,19 +1476,22 @@ ls $N/backend-dist/index.js $N/frontend-dist/index.html $S/opencode/$OC2_VERSION
 
 **3단계. 전환**
 
-**[확인]** OC2를 정지하고 DB·설정·이전 dist를 `$N/backup`에 보관한 뒤 새 버전으로 시작합니다. 활성 세션이 있거나 준비된 파일이 없으면 정지하기 전에 멈춥니다.
+**[확인]** OC2를 정지하고 DB·설정·이전 dist·이전 Bun을 `$N/backup`에 보관한 뒤 새 버전으로 시작합니다. 활성 세션이 있거나 준비된 파일이 없으면 정지하기 전에 멈춥니다.
 
 ```bash
 (
   set -eu; umask 077
   NEW=$S/opencode/$OC2_VERSION/opencode; ENVF=$S/env/staging.env
+  TC=$U/.local/share/ocm-toolchain
+  NB=$N/ocm-toolchain/node_modules/bun/bin/bun.exe; [ -x $NB ] || NB=$U/.local/bin/bun
   test -f $N/backend-dist/index.js
   test -f $N/frontend-dist/index.html
   test ! -e $N/backup
   [ "$(shasum -a 256 $NEW | cut -d' ' -f1)" = "$OC2_SHA256" ]
+  [ "$($NB --version)" = "$BUN_VERSION" ] || { echo "Bun ${BUN_VERSION}이 준비되지 않았습니다. 2단계를 먼저 실행하세요." >&2; exit 1; }
   [ "$(grep -c '^OPENCODE_BIN=' $ENVF)" = 1 ]
   ACTIVE=$(bun --no-env-file $S/bin/oc2-active.mjs)
-  [ "$ACTIVE" = 0 ] || { echo "활성 세션 $ACTIVE개. 끝난 뒤 다시 실행하세요." >&2; exit 1; }
+  [ "$ACTIVE" = 0 ] || { echo "활성 세션 ${ACTIVE}개. 끝난 뒤 다시 실행하세요." >&2; exit 1; }
   $S/bin/stop.sh
   mkdir $N/backup
   for db in $W/.opencode/state/opencode/opencode-ocm-pool.db $S/data/db/opencode-manager.db; do
@@ -1480,6 +1505,11 @@ ls $N/backend-dist/index.js $N/frontend-dist/index.html $S/opencode/$OC2_VERSION
   cmp $ENVF $N/backup/staging.env
   mv $S/port/backend/dist $N/backup/backend-dist; cp -R $N/backend-dist $S/port/backend/dist
   mv $S/port/frontend/dist $N/backup/frontend-dist; cp -R $N/frontend-dist $S/port/frontend/dist
+  for f in node_modules/bun node_modules/@oven/bun-darwin-aarch64 node_modules/.package-lock.json package.json package-lock.json; do
+    [ -e $N/ocm-toolchain/$f ] || continue
+    mkdir -p $N/backup/ocm-toolchain/$(dirname $f)
+    mv $TC/$f $N/backup/ocm-toolchain/$f; mv $N/ocm-toolchain/$f $TC/$f
+  done
   sed -i '' "s#^OPENCODE_BIN=.*#OPENCODE_BIN=$NEW#" $ENVF
   $S/bin/start.sh
 )
@@ -1494,19 +1524,28 @@ else echo "전환 전에 멈췄습니다. 바뀐 파일은 없습니다. OC2가 
 curl -s http://127.0.0.1:$MANAGER_PORT/api/health \
   | jq '{status, database, opencode, opencodeManagerVersion, opencodeVersion, opencodeVersionSupported}'
 sqlite3 -readonly $S/data/db/opencode-manager.db 'PRAGMA quick_check'     # ok
+bun --version
+lsof -a -p "$(lsof -nP -t -iTCP:$MANAGER_PORT -sTCP:LISTEN)" -d txt -Fn | grep /node_modules/bun/     # Manager가 실행 중인 Bun
 tail -30 $S/run/backend.log
 ```
 
-`status`·`opencode`가 `healthy`, `opencodeManagerVersion`이 `1.2.1`, `opencodeVersion`이 `$OC2_VERSION`, `opencodeVersionSupported`가 `true`여야 합니다. OC2가 뜨는 데 시간이 걸리면 잠시 뒤 다시 확인합니다. 브라우저를 새로고침해 로그인·기존 대화·모델 응답도 확인합니다.
+`status`·`opencode`가 `healthy`, `opencodeManagerVersion`이 `1.2.1`, `opencodeVersion`이 `$OC2_VERSION`, `opencodeVersionSupported`가 `true`여야 합니다. OC2가 뜨는 데 시간이 걸리면 잠시 뒤 다시 확인합니다.
+
+`bun --version`은 `$BUN_VERSION`이고, Manager가 실행 중인 Bun은 `$U/.local/share/ocm-toolchain/` 아래의 파일이어야 합니다. `$N/backup/` 아래의 파일이 나오면 아직 이전 Bun으로 실행 중인 것입니다.
+
+브라우저를 새로고침해 로그인·기존 대화·모델 응답을 확인하고, `Dockerfile`이나 `.yaml` 파일을 하나 올려 업로드도 확인합니다.
 
 모두 정상이면 소스 체크아웃과 기준 버전 파일을 맞추고 빌드용 작업 트리를 지웁니다.
 
 ```bash
+git -C $S/port switch main &&
 git -C $S/port merge --ff-only "$(cat $N/REV)" &&
 (cd $S/port && env HOME=$S/home PATH="$U/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" pnpm install --frozen-lockfile) &&
 cp $N/versions.env $S/env/versions.env &&
 git -C $S/port worktree remove $N/src
 ```
+
+이 Mac에 같은 Bun을 쓰는 다른 서비스가 있으면 재시작할 때까지 이전 Bun으로 계속 돕니다. [업데이트 가이드 3.2](oc2-mac-tool-updates.md#32-npm으로-설치한-도구-폴더)의 "같은 Bun을 쓰는 다른 서비스"로 확인합니다.
 
 **되돌리기**
 
@@ -1515,6 +1554,7 @@ git -C $S/port worktree remove $N/src
 ```bash
 (
   set -eu; umask 077
+  TC=$U/.local/share/ocm-toolchain
   test -f $N/backup/staging.env
   test -f $N/backup/opencode-manager.db
   test -f $N/backup/opencode-ocm-pool.db
@@ -1532,10 +1572,17 @@ git -C $S/port worktree remove $N/src
     [ ! -e $S/port/$d/dist ] || mv $S/port/$d/dist $N/failed/$d-dist
     cp -R $N/backup/$d-dist $S/port/$d/dist
   done
+  for f in node_modules/bun node_modules/@oven/bun-darwin-aarch64 node_modules/.package-lock.json package.json package-lock.json; do
+    [ -e $N/backup/ocm-toolchain/$f ] || continue
+    mkdir -p $N/failed/ocm-toolchain/$(dirname $f)
+    [ ! -e $TC/$f ] || mv $TC/$f $N/failed/ocm-toolchain/$f
+    cp -Rp $N/backup/ocm-toolchain/$f $TC/$f
+  done
   cp -p $N/backup/staging.env $S/env/staging.env
   $S/bin/start.sh
 )
 curl -s http://127.0.0.1:$MANAGER_PORT/api/health | jq '{status, opencodeManagerVersion, opencodeVersion}'
+bun --version
 ```
 
 이전 버전 번호가 나오면 복구된 것입니다. 1.2.0 이전 OCM은 `opencodeManagerVersion`이 `null`로 나올 수 있습니다. `$N/backup`에 세 파일이 모두 없으면 백업 도중 실패한 것이고 운영 파일은 바뀌지 않았으므로, `$S/bin/start.sh`로 다시 시작합니다.
@@ -1548,14 +1595,14 @@ curl -s http://127.0.0.1:$MANAGER_PORT/api/health | jq '{status, opencodeManager
 | --- | --- |
 | `CLIPROXY_VERSION` | [12.3](#123-cliproxy). `V=$CLIPROXY_VERSION`으로 진행하고 `$CLIPROXY_BIN_SHA256`과 대조 |
 | `HEADROOM_VERSION` | [12.4](#124-headroom) |
-| `BUN_VERSION`, `PNPM_VERSION` | [업데이트 가이드 3.2](oc2-mac-tool-updates.md#32-npm으로-설치한-도구-폴더). Bun은 다음 Manager 재시작부터 반영. **Bun 1.5.0은 위 단계로 OCM을 올린 뒤에 적용** |
+| `PNPM_VERSION` | [업데이트 가이드 3.2](oc2-mac-tool-updates.md#32-npm으로-설치한-도구-폴더). `BUN_VERSION`은 위 전환에서 이미 바뀜 |
 | `CODEGRAPH_VERSION` | [업데이트 가이드 5절](oc2-mac-tool-updates.md#5-codegraph) |
 | `CUADRIVER_VERSION` | [업데이트 가이드 7절](oc2-mac-tool-updates.md#7-앱-번들-claude-desktopcua-driver) |
 | 지침·스킬·`opencode.jsonc` | [12.5](#125-워크스페이스-설정스킬). 이 Mac의 설정을 번들로 덮어쓰지 않음 |
 
 ### 12.1 OCM (Manager)
 
-**1.2.0에서 1.2.1로 업데이트할 때** Manager를 실행하는 Bun이 1.4.0 이상인지 먼저 확인하세요. 맥미니 기준은 1.5.0이며, Bun 1.5.0은 `4c4fd115` 이상의 OCM과 함께 써야 합니다. 이 구간에는 Manager DB 마이그레이션이 없습니다. 이미 내장 Goal을 사용하면 지침을 다시 복사하지 않고 아래 코드 업데이트만 진행합니다. 다른 세션의 권한 요청·질문·완료 팝업은 기본으로 켜집니다. 설정 → 일반 → 백그라운드 세션 팝업에서 끄거나 완료 알림 제외 규칙을 지정할 수 있습니다.
+**1.2.0에서 1.2.1로 업데이트할 때** Manager를 실행하는 Bun이 1.4.0 이상인지 먼저 확인하세요. 맥미니 기준은 1.5.0입니다. 이 절의 스크립트는 Bun을 바꾸지 않으므로 Bun까지 올리려면 [12.0](#120-이미-설치한-mac을-현재-기준으로-올리기)을 따릅니다. 이 구간에는 Manager DB 마이그레이션이 없습니다. 이미 내장 Goal을 사용하면 지침을 다시 복사하지 않고 아래 코드 업데이트만 진행합니다. 다른 세션의 권한 요청·질문·완료 팝업은 기본으로 켜집니다. 설정 → 일반 → 백그라운드 세션 팝업에서 끄거나 완료 알림 제외 규칙을 지정할 수 있습니다.
 
 **기존 Mac Studio에서 내장 Goal로 전환할 때**
 
@@ -1579,7 +1626,7 @@ $S/bin/build-oc2.sh                      # 운영 dist를 건드리지 않고 �
 $S/bin/deploy-oc2-code.sh                # 활성 세션 0 확인 → dist 백업·교체 → 재시작 → 30초 안정화, 실패 시 롤백
 ```
 
-- 이 방법은 **OC2를 바꾸지 않고 OCM 코드만 올릴 때** 씁니다. OC2 버전도 함께 올라가면 [12.0](#120-이미-설치한-mac을-현재-기준으로-올리기)을 따릅니다. 먼저 새 OCM이 요구하는 최소 버전(`shared/src/opencode/release.ts`의 `OPENCODE_MIN_VERSION`)을 확인합니다. OCM 1.2.1은 2.6.6 이상이 필요합니다.
+- 이 방법은 **OC2를 바꾸지 않고 OCM 코드만 올릴 때** 씁니다. OC2나 Bun 버전도 함께 올라가면 [12.0](#120-이미-설치한-mac을-현재-기준으로-올리기)을 따릅니다. 먼저 새 OCM이 요구하는 최소 버전(`shared/src/opencode/release.ts`의 `OPENCODE_MIN_VERSION`)을 확인합니다. OCM 1.2.1은 2.6.6 이상이 필요합니다.
 - `deploy-oc2-code.sh`는 실패하면 이전 dist만 되돌립니다. **Manager DB는 자동으로 되돌리지 않습니다.** 새 버전이 DB 구조를 바꿨다면 이전 dist만으로는 일부 기능이 실패하므로, 스크립트가 남긴 DB 사본(`run/oc2-backup-<시각>/db/`)도 함께 복구해야 합니다. 1.2.0이 그런 경우입니다.
 
 upstream 변경을 포크에 반영할 때는 `git fetch upstream` 후 별도 브랜치에서 병합하고, 검사(`pnpm lint`, `pnpm typecheck`, `pnpm test`)를 거친 다음 `origin/main`에 push합니다. 1.2.0부터 lint는 ESLint 대신 Oxlint입니다.
@@ -1734,7 +1781,7 @@ bash $S/tmp/publish-baseline.sh; rm -f $S/tmp/publish-baseline.sh
 | `opencodeVersionSupported: false` 또는 OC2 포트가 대기하지 않음 | OC2가 OCM이 요구하는 최소 버전보다 낮은지(`/api/health`의 `opencodeMinVersion`, 1.2.1은 2.6.6), `OPENCODE_BIN` 경로·실행 권한·quarantine 속성, `opencode --version` |
 | `relocate.sh`가 exit 1 | 출력된 파일에 남은 맥미니 경로를 직접 확인. 다른 계정 경로(`/Users/<이름>x`)나 문장 끝에 마침표가 붙은 경로는 일부러 바꾸지 않습니다 |
 | JSON 파일 업로드가 `File type not allowed`로 거부됨 | Bun 1.4.5와 이전 OCM 코드의 조합에서 생깁니다. `origin/main`의 `245abc95`부터 고쳐졌으므로 OCM을 업데이트합니다([원본 이슈 #533](https://github.com/chriswritescode-dev/opencode-manager/issues/533)) |
-| `Dockerfile`·`.yaml`·`.go`·`.hwp` 등의 업로드가 `File type not allowed`로 거부됨 | Bun 1.5.0과 `4c4fd115` 이전 OCM의 조합에서 생깁니다. OCM을 업데이트합니다 |
+| `Dockerfile`·`.yaml`·`.go`·`.hwp` 등의 업로드가 `File type not allowed`로 거부됨 | Bun 1.5.0과 업로드 수정(`f123ca20`)이 없는 OCM의 조합에서 생깁니다. Mac Studio의 `fix/claude-sse-partial-pull` 브랜치도 해당합니다. [12.0](#120-이미-설치한-mac을-현재-기준으로-올리기)으로 OCM과 Bun을 함께 맞춥니다 |
 | Claude가 길게 생각한 뒤 멈췄다가 15분쯤 뒤 `Timed out waiting for response data`로 실패함 | `4c4fd115` 이전 OCM은 큰 스트리밍 이벤트가 나뉘어 오면 읽기를 멈췄습니다. OCM을 업데이트합니다 |
 | Anthropic 모델만 실패 | `OCM_CLAUDE_INFERENCE_*` 키 경로, Headroom 포트 상태, CLIProxy Claude 계정 |
 | OpenAI 모델만 실패 | `opencode.jsonc`의 `upstream.key` 경로, Headroom → CLIProxy 포트, Codex 계정 |
