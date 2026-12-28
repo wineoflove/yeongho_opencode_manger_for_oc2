@@ -218,12 +218,21 @@ function stripMimeParameters(mimeType: string): string {
   return mimeType.replace(/;.*$/s, '').trim().toLowerCase()
 }
 
+function resolveUploadMimeType(file: File): string {
+  const known = getKnownMimeType(file.name)
+  if (known) return known
+  const declared = stripMimeParameters(file.type)
+  if (declared.startsWith('text/')) return declared
+  const inferred = stripMimeParameters(Bun.file(`upload${path.extname(file.name)}`).type)
+  return inferred === BINARY_MIME_TYPE ? 'text/plain' : inferred
+}
+
 export async function uploadFile(userPath: string, file: File, relativePath?: string): Promise<FileUploadResult> {
   if (file.size > FILE_LIMITS.MAX_UPLOAD_SIZE_BYTES) {
     throw new Error('File too large')
   }
   
-  const mimeType = stripMimeParameters(file.type) || getKnownMimeType(file.name) || 'text/plain'
+  const mimeType = resolveUploadMimeType(file)
   if (!ALLOWED_MIME_TYPES.some((allowed) => allowed === mimeType) && !mimeType.startsWith('text/')) {
     throw new Error('File type not allowed')
   }

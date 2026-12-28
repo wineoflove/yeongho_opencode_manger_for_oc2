@@ -23,29 +23,29 @@ const released = Promise.withResolvers<void>()
 const completed = Promise.withResolvers<void>()
 const buffered = Promise.withResolvers<number>()
 
-test.each(['upload', 'preview'])(
-  'preserves %s body policy above 128 MiB',
-  async (scenario) => {
-    const workspace = await mkdtemp(join(tmpdir(), 'ocm-body-limit-'))
-    try {
-      await promisify(execFile)(
-        process.execPath,
-        [fileURLToPath(new URL('./http-body-fixture.ts', import.meta.url)), scenario],
-        {
-          env: {
-            ...process.env,
-            WORKSPACE_PATH: workspace,
-            MAX_UPLOAD_SIZE_MB: '128',
-          },
-          timeout: 30000,
+async function runBodyFixture(scenario: string): Promise<void> {
+  const workspace = await mkdtemp(join(tmpdir(), 'ocm-body-limit-'))
+  try {
+    await promisify(execFile)(
+      process.execPath,
+      [fileURLToPath(new URL('./http-body-fixture.ts', import.meta.url)), scenario],
+      {
+        env: {
+          ...process.env,
+          WORKSPACE_PATH: workspace,
+          MAX_UPLOAD_SIZE_MB: '128',
         },
-      )
-    } finally {
-      await rm(workspace, { recursive: true, force: true })
-    }
-  },
-  35000,
-)
+        timeout: 30000,
+      },
+    )
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+}
+
+test.each(['upload', 'preview'])('preserves %s body policy above 128 MiB', runBodyFixture, 35000)
+
+test('decides upload types from the file name instead of the browser type', () => runBodyFixture('types'), 35000)
 
 app.get(
   '/pressure',

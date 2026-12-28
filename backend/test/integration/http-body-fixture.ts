@@ -82,6 +82,35 @@ try {
         assert.deepEqual(await response.json(), { error: 'File too large' })
       }
     }
+  } else if (process.argv[2] === 'types') {
+    for (const [name, type, mimeType] of [
+      ['Dockerfile', 'application/octet-stream', 'text/plain'],
+      ['.gitignore', 'application/octet-stream', 'text/plain'],
+      ['main.go', 'application/octet-stream', 'text/plain'],
+      ['module.ts', 'video/mp2t', 'text/typescript'],
+      ['config.yaml', 'application/x-yaml', 'text/yaml'],
+      ['CONFIG.YML', 'application/yaml', 'text/yaml'],
+      ['rows.csv', 'application/vnd.ms-excel', 'text/csv'],
+      ['events.ndjson', 'application/x-ndjson', 'text/plain'],
+      ['package.tgz', 'application/gzip', 'text/plain'],
+      ['document.hwp', 'application/x-hwp', 'text/plain'],
+      ['payload.exe', 'application/octet-stream', undefined],
+      ['PAYLOAD.EXE', 'application/x-msdownload; charset=utf-8', undefined],
+      ['clip.mp4', 'video/mp4', undefined],
+      ['backup.tar.gz', 'application/gzip', undefined],
+    ] as const) {
+      const response = await fetch(`http://127.0.0.1:${server.port}/api/files/upload`, {
+        method: 'POST',
+        headers: { 'content-type': 'multipart/form-data; boundary=boundary' },
+        body: `--boundary\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: ${type}\r\n\r\nbody\r\n--boundary--\r\n`,
+        signal: AbortSignal.timeout(20000),
+      })
+      assert.equal(response.status, mimeType ? 200 : 500, `${name} sent as ${type}`)
+      const expected = mimeType
+        ? { name, path: `upload/${name}`, size: 4, mimeType }
+        : { error: 'File type not allowed' }
+      assert.deepEqual(await response.json(), expected)
+    }
   } else {
     const token = store.issueStartToken({
       port: server.port,

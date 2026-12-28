@@ -222,10 +222,16 @@ describe('files service', () => {
       expect(await readLines(`${relativeRoot}/${name}`)).toBe('{}')
     })
 
-    it('rejects a disallowed type that carries parameters', async () => {
-      const file = new File(['x'], 'data.bin', { type: 'application/x-msdownload;charset=utf-8' })
+    it.each([
+      ['tsconfig.jsonc', 'application/octet-stream', 'application/json'],
+      ['module.ts', 'video/mp2t', 'text/typescript'],
+      ['archive.zip', 'application/x-zip-compressed', 'application/zip'],
+      ['script.py', 'text/x-python-script', 'text/x-python-script'],
+    ])('accepts %s when the browser sends %s', async (name, type, mimeType) => {
+      const result = await uploadFile(relativeRoot, new File(['content'], name, { type }))
 
-      await expect(uploadFile(relativeRoot, file)).rejects.toThrow('File type not allowed')
+      expect(result.mimeType).toBe(mimeType)
+      expect(await readLines(`${relativeRoot}/${name}`)).toBe('content')
     })
 
     it('writes a file and returns its metadata', async () => {
@@ -268,12 +274,6 @@ describe('files service', () => {
       )
 
       await expect(uploadFile(relativeRoot, file)).rejects.toThrow('File too large')
-    })
-
-    it('rejects disallowed mime types', async () => {
-      const file = new File(['binary'], 'payload.exe', { type: 'application/octet-stream' })
-
-      await expect(uploadFile(relativeRoot, file)).rejects.toThrow('File type not allowed')
     })
 
     it('rejects a relative path that resolves elsewhere', async () => {
