@@ -190,15 +190,22 @@ export class ClaudeProxyTransport {
     }
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {
-        arm(streamIdleTimeoutMs, 'stream')
         try {
-          const part = await reader.read()
-          disarm()
-          if (part.done) {
-            if (await deliver(decoder.finish(), controller)) return
-            lease.release()
-            controller.close()
-          } else await deliver(decoder.push(part.value), controller)
+          for (;;) {
+            arm(streamIdleTimeoutMs, 'stream')
+            const part = await reader.read()
+            disarm()
+            if (part.done) {
+              if (await deliver(decoder.finish(), controller)) return
+              lease.release()
+              controller.close()
+              return
+            }
+            const frames = decoder.push(part.value)
+            if (frames.length === 0) continue
+            await deliver(frames, controller)
+            return
+          }
         } catch (error) {
           disarm()
           await reader.cancel().catch(() => undefined)
