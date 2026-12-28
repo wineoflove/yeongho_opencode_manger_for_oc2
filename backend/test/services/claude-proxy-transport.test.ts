@@ -190,6 +190,24 @@ describe('Claude proxy inference transport', () => {
     }
   })
 
+  it('keeps reading while one event arrives in many pieces', async () => {
+    const event = `event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'signature_delta', signature: 'x'.repeat(200) } })}\n\n`
+    const source = await fixture(async (_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      for (const piece of event.match(/[^]{1,40}/g) ?? []) {
+        response.write(piece)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      response.end()
+    })
+    try {
+      const response = await source.client.messages('{}', AbortSignal.timeout(2000))
+      expect(await response.text()).toBe(event)
+    } finally {
+      await source.close()
+    }
+  })
+
   it('blocks subsequent requests after 403, including a recreated transport', async () => {
     let calls = 0
     const source = await fixture((_request, response) => {
