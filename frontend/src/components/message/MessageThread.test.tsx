@@ -447,6 +447,16 @@ describe('MessageThread', () => {
     expect(screen.queryByText('read')).toBeNull()
   })
 
+  it('shows user messages as a warning-coloured card labelled User', () => {
+    const { container } = renderThread(
+      <MessageThread sessionID="test-session" messages={[userMessage('msg_card', 'highlight me')]} pending={[]} />,
+    )
+
+    const card = container.querySelector('[data-message-id="msg_card"] > div')
+    expect(card).toHaveClass('border-warning/60', 'bg-warning/10')
+    expect(card).toHaveTextContent(/^User.*highlight me$/)
+  })
+
   it('hides the edit action on the last user message when read only', () => {
     setupSettings({ simpleChatMode: false, showReasoning: false })
     const messages = [userMessage('1', 'Hello'), assistantMessage('2', [textPart('This is a response')])]
