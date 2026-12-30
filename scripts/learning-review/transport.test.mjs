@@ -270,6 +270,67 @@ it("rejects a prompt report whose stored text was modified", async () => {
   ).rejects.toThrow("Report ID content mismatch");
 });
 
+function noReplyApi({ rewrite = (text) => text, reportError = null } = {}) {
+  const feedback = feedbackApi();
+  const reports = [];
+  feedback.api.session.report = async (input) => {
+    reports.push(input);
+    if (reportError) throw reportError;
+    feedback.messages.set(`${input.sessionID}/${input.messageID}`, {
+      id: input.messageID,
+      type: "synthetic",
+      metadata: { source: "manager-report" },
+      text: rewrite(input.text),
+    });
+    return { messageID: input.messageID, reused: false };
+  };
+  return { ...feedback, reports };
+}
+
+it("stores a noReply report once without prompting and rejects another body under the same id", async () => {
+  const feedback = noReplyApi();
+  const settings = { delivery: "noReply", feedbackSession: "ses_feedback" };
+  const text = "ultrawork 포함 보고 원문";
+  await publishExactReport(settings, "msg_inert", text, feedback.api);
+  await publishExactReport(settings, "msg_inert", text, feedback.api);
+  await expect(
+    publishExactReport(settings, "msg_inert", "다른 본문", feedback.api),
+  ).rejects.toThrow("Report ID content mismatch");
+  expect(feedback.reports).toEqual([
+    { sessionID: "ses_feedback", messageID: "msg_inert", text },
+  ]);
+  expect(feedback.prompts).toEqual([]);
+});
+
+it("rejects a noReply report when exact readback differs and never overwrites it", async () => {
+  const feedback = noReplyApi({ rewrite: (text) => `${text}\n변형` });
+  const settings = { delivery: "noReply", feedbackSession: "ses_feedback" };
+  await expect(
+    publishExactReport(settings, "msg_rewritten", "원문", feedback.api),
+  ).rejects.toThrow("Report delivery not verified");
+  await expect(
+    publishExactReport(settings, "msg_rewritten", "원문", feedback.api),
+  ).rejects.toThrow("Report ID content mismatch");
+  expect(feedback.reports).toHaveLength(1);
+  expect(feedback.prompts).toEqual([]);
+});
+
+it("surfaces a noReply endpoint rejection without retrying or falling back to a prompt", async () => {
+  const error = new Error("NO_REPLY_DELIVERY_REJECTED");
+  const feedback = noReplyApi({ reportError: error });
+  await expect(
+    publishExactReport(
+      { delivery: "noReply", feedbackSession: "ses_feedback" },
+      "msg_rejected",
+      "원문",
+      feedback.api,
+    ),
+  ).rejects.toBe(error);
+  expect(feedback.reports).toHaveLength(1);
+  expect(feedback.prompts).toEqual([]);
+  expect(feedback.messages.size).toBe(0);
+});
+
 it("stores file reports exactly once and requires a configured delivery channel", async () => {
   const store = await mkdtemp(join(tmpdir(), "learning-delivery-"));
   try {

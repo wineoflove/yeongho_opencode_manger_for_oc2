@@ -214,6 +214,50 @@ describe('GeneralSettings', () => {
     expect(patchBodies(fetchFake)).toEqual([{ preferences: { colorTheme: 'dracula' } }])
   })
 
+  it('shows the saved mobile assistant visibility and allows restoring the full menu', async () => {
+    const user = userEvent.setup()
+    const { fetchFake, settings } = await renderGeneral({
+      preferences: { hideGrowthAgentsOnMobile: true, transcriptVerbosity: 'high' },
+    })
+
+    const toggle = screen.getByRole('switch', { name: 'Hide Reeltalk Growth assistants on mobile' })
+    expect(toggle).toBeChecked()
+    expect(toggle).toHaveAccessibleDescription('Hide mkt- assistants from the mobile chat menu. They stay available on desktop and in automations.')
+    await user.click(toggle)
+
+    expect(patchBodies(fetchFake)).toEqual([{ preferences: { hideGrowthAgentsOnMobile: false } }])
+    expect(settings.preferences()).toMatchObject({ hideGrowthAgentsOnMobile: false, transcriptVerbosity: 'high' })
+    expect(toggle).not.toBeChecked()
+  })
+
+  it('keeps mobile assistants visible on save failure and allows retrying', async () => {
+    const user = userEvent.setup()
+    let failed = true
+    const { fetchFake } = await renderGeneral({
+      patch: () => failed
+        ? { status: 500, json: { error: 'save unavailable' } }
+        : { json: makeSettingsResponse({ preferences: makeUserPreferences({ hideGrowthAgentsOnMobile: true }) }) },
+    })
+
+    const toggle = screen.getByRole('switch', { name: 'Hide Reeltalk Growth assistants on mobile' })
+    expect(toggle).not.toBeChecked()
+    await user.click(toggle)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not save assistant visibility. Try again.')
+    expect(toggle).not.toBeChecked()
+    expect(toggle).toBeEnabled()
+
+    failed = false
+    await user.click(toggle)
+
+    await waitFor(() => expect(toggle).toBeChecked())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(patchBodies(fetchFake)).toEqual([
+      { preferences: { hideGrowthAgentsOnMobile: true } },
+      { preferences: { hideGrowthAgentsOnMobile: true } },
+    ])
+  })
+
   it('defaults transcript verbosity to Medium and persists Low', async () => {
     const user = userEvent.setup()
     const { fetchFake } = await renderGeneral()

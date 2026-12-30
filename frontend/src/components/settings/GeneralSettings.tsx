@@ -34,6 +34,7 @@ export function GeneralSettings() {
   const { data: versionInfo, isLoading: isVersionLoading } = useVersionCheck()
   const locale = useLocale()
   const [modelSaveFailed, setModelSaveFailed] = useState(false)
+  const [mobileAgentVisibilitySaveFailed, setMobileAgentVisibilitySaveFailed] = useState(false)
   const sessionDefaultModel = preferences?.sessionDefaultModel ?? ''
   const [downloadLimitDraft, setDownloadLimitDraft] = useState<string | null>(null)
   const [downloadLimitSaveFailed, setDownloadLimitSaveFailed] = useState(false)
@@ -66,6 +67,14 @@ export function GeneralSettings() {
     const next: Locale = value === 'en' ? 'en' : 'ko'
     setLocale(next)
     updateSettings({ locale: next })
+  }
+
+  const changeMobileAgentVisibility = (checked: boolean) => {
+    setMobileAgentVisibilitySaveFailed(false)
+    updateSettings(
+      { hideGrowthAgentsOnMobile: checked },
+      { onError: () => setMobileAgentVisibilitySaveFailed(true) },
+    )
   }
 
   const navigate = useNavigate()
@@ -326,6 +335,27 @@ export function GeneralSettings() {
       </form>
 
       <div className="divide-y divide-border">
+        <div className="flex items-start justify-between gap-4 py-3">
+          <div className="min-w-0 space-y-0.5">
+            <Label htmlFor="hideGrowthAgentsOnMobile">{t('Hide Reeltalk Growth assistants on mobile')}</Label>
+            <p id="mobileAgentVisibilityDescription" className="text-sm text-muted-foreground">
+              {t('Hide mkt- assistants from the mobile chat menu. They stay available on desktop and in automations.')}
+            </p>
+            {mobileAgentVisibilitySaveFailed && (
+              <p role="alert" className="text-sm text-destructive">
+                {t('Could not save assistant visibility. Try again.')}
+              </p>
+            )}
+          </div>
+          <Switch
+            id="hideGrowthAgentsOnMobile"
+            aria-describedby="mobileAgentVisibilityDescription"
+            checked={preferences?.hideGrowthAgentsOnMobile ?? false}
+            disabled={isUpdating || !preferences}
+            onCheckedChange={changeMobileAgentVisibility}
+          />
+        </div>
+
         <div className="flex items-start justify-between gap-4 py-3">
           <div className="min-w-0 space-y-0.5">
             <Label htmlFor="simpleChatMode">{t('Simple chat mode')}</Label>

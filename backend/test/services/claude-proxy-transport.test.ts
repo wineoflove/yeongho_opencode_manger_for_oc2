@@ -1,4 +1,4 @@
-import { createServer, type RequestListener } from 'node:http'
+import { createServer, type RequestListener, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -52,7 +52,7 @@ describe('Claude proxy inference transport', () => {
   afterEach(() => { expect(maintenanceAdmission.status().pendingHandlers).toBe(0) })
   it.each(['close', 'error', 'cancel'] as const)('retains admission through streamed %s, allows enter followups, then seal blocks upstream', async (ending) => {
     let calls = 0
-    const upstreams: import('node:http').ServerResponse[] = []
+    const upstreams: ServerResponse[] = []
     const source = await fixture((_request, response) => {
       calls++
       upstreams.push(response)
@@ -257,6 +257,47 @@ describe('Claude proxy inference transport', () => {
     }
   })
 
+  it('relays a large split delta and the final blank line after an earlier frame', async () => {
+    const ping = 'event: ping\ndata: {"type":"ping"}\n\n'
+    const delta = { type: 'signature_delta', signature: 'x'.repeat(128 * 1024) }
+    const event = `event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta })}\n\n`
+    const stop = 'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const part of [ping, event.slice(0, 18), event.slice(18, 65536), event.slice(65536), stop.slice(0, -1), '\n']) {
+          controller.enqueue(Buffer.from(part))
+        }
+        controller.close()
+      },
+    })
+    const root = await mkdtemp(join(tmpdir(), 'proxy-split-'))
+    const upstream = vi.spyOn(globalThis, 'fetch')
+    try {
+      upstream.mockResolvedValueOnce(new Response(body, { headers: { 'content-type': 'text/event-stream' } }))
+      const gate = await ClaudeProxyGate.initialize(join(root, 'gate'))
+      const client = new ClaudeProxyTransport(gate, { baseUrl: 'http://127.0.0.1:1', apiKey: 'synthetic' })
+      const response = await client.messages('{}', AbortSignal.timeout(2000))
+      expect(await response.text()).toBe(ping + event + stop)
+      expect(upstream).toHaveBeenCalledTimes(1)
+    } finally {
+      upstream.mockRestore()
+      await rm(root, { recursive: true })
+    }
+  })
+
+  it('rejects a truncated event at EOF without exposing the partial payload', async () => {
+    const source = await fixture((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end('event: content_block_delta\ndata: {"type":"private-partial')
+    })
+    try {
+      const response = await source.client.messages('{}', AbortSignal.timeout(2000))
+      await expect(response.text()).rejects.toMatchObject({ code: 'UPSTREAM_UNAVAILABLE', message: 'UPSTREAM_UNAVAILABLE' })
+    } finally {
+      await source.close()
+    }
+  })
+
   it('keeps relaying a stream that outlives both timeouts while bytes keep arriving', async () => {
     const source = await fixture(
       (_request, response) => {
@@ -299,11 +340,13 @@ describe('Claude proxy inference transport', () => {
     }
   })
 
-  it('fails a stream that stays silent longer than the idle timeout', async () => {
+  it.each(['', 'event: content_block_delta\ndata: {'])('times out a silent stream with pending data %j', async (partial) => {
+    const upstream = Promise.withResolvers<ServerResponse>()
     const source = await fixture(
       (_request, response) => {
         response.writeHead(200, { 'content-type': 'text/event-stream' })
         response.write('event: ping\ndata: {"type":"ping"}\n\n')
+        upstream.resolve(response)
       },
       { headersTimeoutMs: 3000, streamIdleTimeoutMs: 200 },
     )
@@ -311,6 +354,7 @@ describe('Claude proxy inference transport', () => {
       const response = await source.client.messages('{}', AbortSignal.timeout(4000))
       const reader = response.body?.getReader()
       expect((await reader?.read())?.done).toBe(false)
+      if (partial) (await upstream.promise).write(partial)
       const started = performance.now()
       await expect(reader?.read()).rejects.toMatchObject({ code: 'UPSTREAM_UNAVAILABLE' })
       const elapsed = performance.now() - started

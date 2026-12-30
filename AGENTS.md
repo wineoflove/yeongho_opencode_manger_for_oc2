@@ -21,6 +21,7 @@
 - No console logs (use Bun's logger or proper error handling)
 - Strict TypeScript everywhere, proper typing required
 - Named imports only: `import { Hono } from 'hono'`, `import { useState } from 'react'`
+- Run formatters and auto-fixes only on files changed by the current task; whole-worktree rewrites require explicit approval. Immediately before an approved bulk rewrite, re-read `git status --porcelain` in the same command, exclude all pre-existing or other workers' dirty paths across the entire worktree, and preserve their contents. Do not rely on an earlier exclusion list or revert unrelated changes.
 
 ### Backend (Bun + Hono)
 
@@ -49,8 +50,8 @@
   - **Dependency Inversion**: Depend on abstractions, not concretions—inject dependencies and avoid hard-coding implementations.
 - YAGNI: Don’t build or keep code you don’t need. If you change something, remove the unused parts. use the new code or keep the old, but don’t keep both.
 - Never leave dead code: remove unused code, commented-out blocks, and unused variables/imports.
-- `temp/opencode`, when present, is a local reference clone of OpenCode 2 (gitignored, never committed); check its actual tag before relying on it, since the live OC2 runtime is newer than the old `v2.0.15` clone
+- `temp/opencode`, when present, is a gitignored reference clone of OpenCode 2 (never committed); it is absent from this checkout, so check its tag before relying on it
 - Use shared types from workspace package (@opencode-manager/shared)
-- OpenCode server runs on port 5551, backend API on port 5003
+- Code-default ports: OpenCode server 5551, backend API 5003; an installed instance's actual ports are in its `env/ports.applied.env`
 - Prefer pnpm over npm for all package management
 - Run `pnpm lint` after completing tasks to ensure code quality

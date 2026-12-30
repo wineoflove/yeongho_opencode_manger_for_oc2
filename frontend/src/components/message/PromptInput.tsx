@@ -6,6 +6,7 @@ import { useFileSearch } from '@/hooks/useFileSearch'
 import { useModelSelection } from '@/hooks/useModelSelection'
 import { useVariants } from '@/hooks/useVariants'
 import { useSessionAgent } from '@/hooks/useSessionAgent'
+import { useSettingsQuery } from '@/hooks/useSettings'
 import { useSttAvailability } from '@/hooks/useSTT'
 
 import { useUserBash } from '@/stores/userBashStore'
@@ -235,6 +236,8 @@ export const PromptInput = memo(forwardRef<PromptInputHandle, PromptInputProps>(
   const fileInputRef = useRef<HTMLInputElement>(null)
   const hasFinePointer = useMediaQuery(FINE_POINTER_MEDIA_QUERY)
   const isMobile = useMobile()
+  const { data: settings } = useSettingsQuery()
+  const hideGrowthAgents = isMobile && settings?.preferences.hideGrowthAgentsOnMobile === true
 
   useEffect(() => {
     if (!hasFinePointer) return
@@ -1454,6 +1457,10 @@ if (isIOS && isSecureContext && navigator.clipboard && navigator.clipboard.read)
   const isSubmitDisabled = isUploading || !isModelReady || !hasPromptContent || (isPromptSubmitPending && !isStreamingResponse)
   const hasComposerContent = hasPromptContent || attachedFiles.size > 0
   const primaryAgents = useMemo(() => getPrimaryAgents(agents), [agents])
+  const visiblePrimaryAgents = useMemo(
+    () => primaryAgents.filter((agent) => !hideGrowthAgents || !agent.id.toLowerCase().startsWith('mkt-')),
+    [primaryAgents, hideGrowthAgents],
+  )
   const composerAgent = primaryAgents.find((agent) => agent.id.toLowerCase() === currentMode.toLowerCase())
     ?? agents.find((agent) => agent.id.toLowerCase() === currentMode.toLowerCase())
   const composerAgentLabel = composerAgent ? capitalize(composerAgent.name) : currentMode
@@ -1808,9 +1815,14 @@ return (
                       <span className="truncate">{composerAgentLabel}</span>
                     </button>
                   </PopoverTrigger>
-                  <PopoverContent side="top" align="start" collisionPadding={8} className="w-64 max-w-[calc(100vw-1rem)] p-1">
+                  <PopoverContent
+                    side="top"
+                    align="start"
+                    collisionPadding={8}
+                    className="w-64 max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto overscroll-contain p-1"
+                  >
                     <AgentPickerList
-                      agents={primaryAgents}
+                      agents={visiblePrimaryAgents}
                       currentAgent={currentMode}
                       onSelect={(agentId) => {
                         handleAgentChange(agentId)

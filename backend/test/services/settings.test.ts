@@ -15,6 +15,16 @@ describe('SettingsService', () => {
     settingsService = new SettingsService(db)
   })
 
+  it('defaults to showing growth assistants on mobile and persists visibility changes', () => {
+    expect(settingsService.getSettings().preferences.hideGrowthAgentsOnMobile).toBe(false)
+
+    settingsService.updateSettings({ hideGrowthAgentsOnMobile: true })
+    expect(settingsService.getSettings().preferences.hideGrowthAgentsOnMobile).toBe(true)
+
+    settingsService.updateSettings({ hideGrowthAgentsOnMobile: false })
+    expect(settingsService.getSettings().preferences.hideGrowthAgentsOnMobile).toBe(false)
+  })
+
   it('recovers from a stored activityWindowMinutes outside the allowed options without losing other preferences', () => {
     db.prepare(
       `INSERT INTO user_preferences (user_id, preferences, updated_at)

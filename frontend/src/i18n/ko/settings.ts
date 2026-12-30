@@ -385,6 +385,10 @@ export const settings = {
   'Sign Out': '로그아웃',
   'Sign out of your account': '계정에서 로그아웃',
   'Simple chat mode': '간단한 채팅 모드',
+  'Hide Reeltalk Growth assistants on mobile': '모바일에서 릴톡 그로스 어시스턴트 숨기기',
+  'Hide mkt- assistants from the mobile chat menu. They stay available on desktop and in automations.':
+    '모바일 채팅의 선택 메뉴에서 mkt- 어시스턴트를 숨깁니다. 데스크톱과 자동화에서는 계속 사용할 수 있습니다.',
+  'Could not save assistant visibility. Try again.': '어시스턴트 표시 설정을 저장하지 못했습니다. 다시 시도해 주세요.',
   'Speech-to-Text': '음성 인식',
   Speed: '속도',
   System: '시스템',
