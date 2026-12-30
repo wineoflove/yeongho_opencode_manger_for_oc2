@@ -33,19 +33,26 @@ export function useVisualViewport({ enabled = true }: UseVisualViewportOptions =
       setKeyboardHeight(offset)
     }
 
+    let pendingUpdate: ReturnType<typeof setTimeout> | undefined
+    const updateAfterTap = () => {
+      clearTimeout(pendingUpdate)
+      pendingUpdate = setTimeout(update, 0)
+    }
+
     viewport.addEventListener('resize', update)
     viewport.addEventListener('scroll', update)
-    window.addEventListener('focusin', update)
-    window.addEventListener('focusout', update)
+    window.addEventListener('focusin', updateAfterTap)
+    window.addEventListener('focusout', updateAfterTap)
     window.addEventListener('pageshow', update)
     document.addEventListener('visibilitychange', update)
     update()
 
     return () => {
+      clearTimeout(pendingUpdate)
       viewport.removeEventListener('resize', update)
       viewport.removeEventListener('scroll', update)
-      window.removeEventListener('focusin', update)
-      window.removeEventListener('focusout', update)
+      window.removeEventListener('focusin', updateAfterTap)
+      window.removeEventListener('focusout', updateAfterTap)
       window.removeEventListener('pageshow', update)
       document.removeEventListener('visibilitychange', update)
     }

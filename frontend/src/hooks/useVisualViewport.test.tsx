@@ -35,6 +35,7 @@ describe('useVisualViewport', () => {
   const originalInnerHeight = window.innerHeight
 
   afterEach(() => {
+    vi.useRealTimers()
     if (originalVisualViewport) {
       Object.defineProperty(window, 'visualViewport', originalVisualViewport)
     } else {
@@ -85,7 +86,8 @@ describe('useVisualViewport', () => {
     expect(result.current.keyboardHeight).toBe(300)
   })
 
-  it('drops the keyboard inset when focus leaves all text inputs', () => {
+  it('keeps the keyboard inset until the tap that moved focus away has finished', () => {
+    vi.useFakeTimers()
     window.innerHeight = 800
     const viewport = stubVisualViewport(500)
     const input = createInput('a')
@@ -99,6 +101,11 @@ describe('useVisualViewport', () => {
 
     act(() => {
       input.blur()
+    })
+    expect(result.current.keyboardHeight).toBe(300)
+
+    act(() => {
+      vi.runAllTimers()
     })
     expect(result.current.keyboardHeight).toBe(0)
   })
