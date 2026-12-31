@@ -19,6 +19,7 @@ import { Register } from './pages/Register'
 import { Setup } from './pages/Setup'
 import { AssistantRedirect } from './pages/AssistantRedirect'
 import { SettingsDialog } from './components/settings/SettingsDialog'
+import { UsageDialog } from '@/components/usage/UsageDialog'
 import { VersionNotifier } from './components/VersionNotifier'
 import { PwaUpdatePrompt } from '@/components/PwaUpdatePrompt'
 import { MobileTabBar } from '@/components/navigation/MobileTabBar'
@@ -55,6 +56,7 @@ import { useLocale } from '@/i18n/locale'
 import { t } from '@/i18n/translate'
 import { useLocaleSync } from '@/hooks/useLocaleSync'
 import { SessionPopupDialog } from '@/components/session/SessionPopupDialog'
+import { GlobalSpeechPlayerBar } from '@/components/message/TextToSpeechMiniBar'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -84,7 +86,9 @@ function ThemedToaster() {
   return (
     <Toaster
       theme={themeMode ?? 'light'}
-      position="bottom-right"
+      position="top-center"
+      offset={{ top: 'calc(env(safe-area-inset-top) + 1.5rem)' }}
+      mobileOffset={{ top: 'var(--safe-area-top)' }}
       expand={false}
       richColors
       closeButton
@@ -219,8 +223,10 @@ export function AppShell() {
           <MobileTabBar />
           <PhoneCatchUpOverlay />
           <SessionPopupDialog />
+          <GlobalSpeechPlayerBar />
           <SSHHostKeyDialogWrapper />
           <SettingsDialog />
+          <UsageDialog />
           <HealthMonitor />
           <VersionNotifier />
         </KeyboardShortcutsProvider>

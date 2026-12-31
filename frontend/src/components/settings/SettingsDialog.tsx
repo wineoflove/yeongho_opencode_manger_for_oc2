@@ -162,6 +162,7 @@ export function SettingsDialog() {
          <DialogContent
           className="inset-0 w-full h-full max-w-none max-h-none p-0 rounded-none bg-background border-border overflow-hidden !flex !flex-col !gap-0"
           fullscreen
+          disableSpeech
           canSwipeBack={() => mobileView !== 'menu'}
           onSwipeBack={handleSettingsBack}
           onInteractOutside={(e) => e.preventDefault()}

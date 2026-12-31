@@ -1,5 +1,7 @@
-import { useState, useCallback, useRef, useEffect, memo } from 'react'
+import { useState, useCallback, useId, useRef, useEffect, memo } from 'react'
 import { Button } from '@/components/ui/button'
+import { SpeechToggleButton } from '@/components/message/SpeechToggleButton'
+import { useSpeechSurface, useSpeechSurfaceStore } from '@/stores/speechSurfaceStore'
 import { Download, X, Edit3, Save, X as XIcon, WrapText, Eye, Code, ExternalLink, Maximize2 } from 'lucide-react'
 import type { FileInfo } from '@/types/files'
 import { getFileApiUrl } from '@/api/files'
@@ -67,9 +69,23 @@ export const FilePreview = memo(function FilePreview({
   const virtualizedRef = useRef<VirtualizedTextViewHandle>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const highlightedLineRef = useRef<HTMLSpanElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
   const isMobilePreview = isMobileModal || Boolean(onCloseModal)
   const [isFullscreen, setIsFullscreen] = useState(isMobilePreview)
   const isDesktopFullscreen = isFullscreen && !isMobilePreview
+  const isOverlayPreview = isMobilePreview || isDesktopFullscreen
+  const speechSurfaceId = `file-preview-${useId()}`
+  const inSession = useSpeechSurfaceStore((state) => state.inSessionCount > 0)
+
+  useSpeechSurface({
+    id: speechSurfaceId,
+    getElement: () => rootRef.current,
+    mode: 'overlay',
+    priority: 90,
+    modal: true,
+    enabled: isOverlayPreview && viewMode !== 'edit' && inSession,
+  })
+
   const shouldVirtualize = !readOnly && file.size > VIRTUALIZATION_THRESHOLD_BYTES && !file.mimeType?.startsWith('image/')
   const isMarkdownTooLarge = file.size > MARKDOWN_PREVIEW_SIZE_LIMIT
   const showHtmlPreview = isHtmlFile && renderedPreview && viewMode !== 'edit'
@@ -480,7 +496,7 @@ export const FilePreview = memo(function FilePreview({
   const showCancelButton = viewMode === 'edit'
 
   return (
-    <div className={`${isDesktopFullscreen ? 'fixed inset-0 z-50' : 'h-full'} relative flex flex-col bg-background`}>
+    <div ref={rootRef} className={`${isDesktopFullscreen ? 'fixed inset-0 z-50' : 'h-full'} relative flex flex-col bg-background`}>
       {!hideHeader && !isDesktopFullscreen && (
         <>
           <div
@@ -643,6 +659,15 @@ export const FilePreview = memo(function FilePreview({
                 </Button>
               )}
 
+              {viewMode !== 'edit' && isOverlayPreview && (
+                <SpeechToggleButton
+                  surfaceId={speechSurfaceId}
+                  getContainer={() => rootRef.current}
+                  mode="overlay"
+                  className="h-7 w-7"
+                  iconClassName="w-3.5 h-3.5"
+                />
+              )}
               {viewMode !== 'edit' && isMobileModal && onCloseModal && (
                 <Button
                   variant="ghost"
@@ -664,23 +689,32 @@ export const FilePreview = memo(function FilePreview({
       )}
 
       {isFullscreen && (isDesktopFullscreen || hideHeader) && (
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={(e) => {
-            e.stopPropagation()
-            e.preventDefault()
-            if (isMobilePreview) {
-              onCloseModal?.()
-            } else {
-              setIsFullscreen(false)
-            }
-          }}
-          className="absolute top-2 right-2 z-[60] h-6 w-6 p-0 rounded-full bg-background/80 text-muted-foreground shadow-sm backdrop-blur-sm hover:bg-muted hover:text-foreground"
-          title={isMobilePreview ? t('Close preview') : t('Exit fullscreen')}
-        >
-          <X className="w-3.5 h-3.5" />
-        </Button>
+        <div className="absolute top-2 right-2 z-[60] flex items-center gap-1">
+          <SpeechToggleButton
+            surfaceId={speechSurfaceId}
+            getContainer={() => rootRef.current}
+            mode="overlay"
+            className="h-6 w-6 rounded-full bg-background/80 shadow-sm backdrop-blur-sm"
+            iconClassName="w-3.5 h-3.5"
+          />
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={(e) => {
+              e.stopPropagation()
+              e.preventDefault()
+              if (isMobilePreview) {
+                onCloseModal?.()
+              } else {
+                setIsFullscreen(false)
+              }
+            }}
+            className="h-6 w-6 p-0 rounded-full bg-background/80 text-muted-foreground shadow-sm backdrop-blur-sm hover:bg-muted hover:text-foreground"
+            title={isMobilePreview ? t('Close preview') : t('Exit fullscreen')}
+          >
+            <X className="w-3.5 h-3.5" />
+          </Button>
+        </div>
       )}
 
       <div

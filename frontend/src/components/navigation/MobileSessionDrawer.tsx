@@ -1,8 +1,9 @@
 import { useEffect, useReducer, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { Phone, Settings, X } from 'lucide-react'
+import { ChartColumn, Phone, Settings, X } from 'lucide-react'
 import { useSessionPickerNavigation } from '@/hooks/useSessionPickerNavigation'
 import { useSettingsDialog } from '@/hooks/useSettingsDialog'
+import { useUsageDialog } from '@/hooks/useUsageDialog'
 import { useSidebarServerSelection } from '@/hooks/useSidebarServerSelection'
 import { useSttAvailability } from '@/hooks/useSTT'
 import { t } from '@/i18n/translate'
@@ -27,6 +28,7 @@ export function MobileSessionDrawer({ isOpen, progress, onClose, isDragging = fa
   const location = useLocation()
   const { open: openSettings } = useSettingsDialog()
   const utilityNavigation = useSessionPickerNavigation({ mode: 'replace', onClose })
+  const { open: openUsage } = useUsageDialog()
   const sttAvailability = useSttAvailability()
   const requestVoice = useVoiceRequestStore((state) => state.request)
   const [selectedServerId, selectServer] = useSidebarServerSelection()
@@ -150,13 +152,22 @@ export function MobileSessionDrawer({ isOpen, progress, onClose, isDragging = fa
               <button
                 type="button"
                 onClick={startCall}
-                aria-label="Call"
-                title="Start voice conversation"
+                aria-label={t('Call')}
+                title={t('Start voice conversation')}
                 className="flex h-11 w-11 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               >
                 <Phone className="h-5 w-5" aria-hidden="true" />
               </button>
             )}
+            <button
+              type="button"
+              onClick={openUsage}
+              aria-label={t('Usage analytics')}
+              title={t('Usage analytics')}
+              className="flex h-11 w-11 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <ChartColumn className="h-5 w-5" aria-hidden="true" />
+            </button>
             <button
               type="button"
               onClick={openSettings}

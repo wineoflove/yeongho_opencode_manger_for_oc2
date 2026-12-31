@@ -78,6 +78,7 @@ export function ScheduleRunDrawer({
       side="right"
       widthClass="w-full sm:w-[min(880px,92vw)]"
       ariaLabel={title}
+      enableSpeechOutsideSession
     >
       <SideDrawerHeader
         title={title}

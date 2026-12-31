@@ -24,5 +24,6 @@ export const messagesEnforced: readonly string[] = [
   "src/components/message/transcriptStyles.ts",
   "src/components/model/ModelCombobox.tsx",
   "src/components/model/ModelQuickSelect.tsx",
-  'src/components/message/FloatingTTSButton.tsx',
+  'src/components/message/SpeechToggleButton.tsx',
+  'src/components/message/TextToSpeechMiniBar.tsx',
 ];

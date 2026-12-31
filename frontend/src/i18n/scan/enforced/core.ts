@@ -69,7 +69,6 @@ export const coreEnforced: readonly string[] = [
   'src/components/ui/tabs.tsx',
   'src/components/ui/textarea.tsx',
   'src/components/ui/tooltip.tsx',
-  'src/components/ui/tts-button.tsx',
   'src/components/ui/unsaved-changes-dialog.tsx',
   'src/components/ui/virtualized-text-view.tsx',
   'src/config/index.ts',

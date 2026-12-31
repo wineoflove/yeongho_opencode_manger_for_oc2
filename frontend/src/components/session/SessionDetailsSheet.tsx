@@ -30,6 +30,7 @@ export interface SessionDetailsSheetProps {
   mediaSlot?: ReactNode
   toolsSlot?: ReactNode
   onOpenModelPicker?: () => void
+  onOpenUsage?: () => void
   onDeleted?: () => void
 }
 
@@ -71,6 +72,7 @@ export function SessionDetailsSheet({
   mediaSlot,
   toolsSlot,
   onOpenModelPicker,
+  onOpenUsage,
   onDeleted,
 }: SessionDetailsSheetProps) {
   const isMobile = useMobile()
@@ -95,6 +97,11 @@ export function SessionDetailsSheet({
   const handleOpenModelPicker = () => {
     onOpenChange(false)
     onOpenModelPicker?.()
+  }
+
+  const handleOpenUsage = () => {
+    onOpenChange(false)
+    onOpenUsage?.()
   }
 
   const handleDelete = async () => {
@@ -136,6 +143,7 @@ export function SessionDetailsSheet({
           remote={remote}
           isChild={isChild}
           onOpenModelPicker={handleOpenModelPicker}
+          onOpenUsage={handleOpenUsage}
         />
       )}
       {summary}

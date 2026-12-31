@@ -61,6 +61,7 @@ import { createMultiRunRoutes } from './routes/multi-runs'
 import { createChangeWalkthroughRoutes } from './routes/change-walkthroughs'
 import { getChangeWalkthroughByWalkthroughSession } from './db/change-walkthroughs'
 import { createLogRoutes } from './routes/logs'
+import { createUsageRoutes } from './routes/usage'
 import { createPreviewRoutes, createPreviewAvailability, type PreviewAvailability } from './routes/preview'
 import { createGlobalSecretRoutes } from './routes/secrets'
 import { createPreviewGatewayApp, PreviewSessionStore, type PreviewGateway } from './services/preview/gateway'
@@ -88,6 +89,7 @@ import { ChangeWalkthroughService } from './services/change-walkthroughs'
 import { opencodeServerManager } from './services/opencode-single-server'
 import { createOpenCodeClient } from './services/opencode/client'
 import { OpenCodeServerRegistry } from './services/opencode-server-registry'
+import { UsageService } from './services/usage/service'
 import { getOpenCodeUpstreamBaseUrl } from './services/opencode/upstream'
 import { NotificationService } from './services/notification'
 import { ScheduleRunner, ScheduleService } from './services/schedules'
@@ -489,6 +491,7 @@ export function createBackendApp(dependencies: BackendAppDependencies = {}): Bac
   protectedApi.route('/change-walkthroughs', createChangeWalkthroughRoutes(changeWalkthroughService))
   protectedApi.route('/schedules', createScheduleRoutes(scheduleService, new ScheduleOverviewReader(database, modelPriceCache)))
   protectedApi.route('/logs', createLogRoutes())
+  protectedApi.route('/usage', createUsageRoutes(new UsageService(opencodeServerRegistry)))
   protectedApi.route('/preview', createPreviewRoutes({ store: previewSessionStore, isEnabled: previewAvailability.isEnabled }))
 
   app.route('/api', protectedApi)

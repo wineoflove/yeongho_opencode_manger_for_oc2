@@ -28,10 +28,10 @@ import { StepFileChanges } from './StepFileChanges'
 import { UserMessageActionButtons } from './UserMessageActionButtons'
 import { EditableUserMessage, ClickableUserMessage } from './EditableUserMessage'
 import { useSettings } from '@/hooks/useSettings'
+import { useCancelInboxItem, useSteerInboxItem } from '@/hooks/useOpenCode'
 import { CopyButton } from '@/components/ui/copy-button'
 import { readJsonArray, readJsonString } from '@/components/jsonValue'
 import { InlineImage } from '@/components/ui/inline-image'
-import { TTSButton } from '@/components/ui/tts-button'
 import { backgroundShellID, collectBackgroundParts, type ShellNoticeOutcome } from '@/lib/backgroundWork'
 import { readShowArtifactCall } from '@/lib/artifactTool'
 import { DEFAULT_TRANSCRIPT_VERBOSITY } from '@opencode-manager/shared/schemas'
@@ -402,8 +402,21 @@ function CompactionBanner({ message }: { message: SessionMessageCompaction }) {
   );
 }
 
-function QueuedPromptRow({ item, sessionID }: { item: SessionInboxUser; sessionID: string }) {
-  const { setDelivery, cancel, isPending } = usePendingInboxActions(sessionID);
+function QueuedPromptRow({
+  item,
+  sessionID,
+  isSessionBusy,
+  readOnly,
+}: {
+  item: SessionInboxUser
+  sessionID: string
+  isSessionBusy: boolean
+  readOnly: boolean
+}) {
+  const steerInboxItem = useSteerInboxItem()
+  const cancelInboxItem = useCancelInboxItem()
+  const { setDelivery, isPending: isDeliveryPending } = usePendingInboxActions(sessionID)
+  const isPending = steerInboxItem.isPending || cancelInboxItem.isPending || isDeliveryPending
   const isQueued = item.delivery === "queue";
   const actionClass =
     "rounded-md px-2 py-0.5 text-xs transition-colors disabled:opacity-50";
@@ -440,42 +453,42 @@ function QueuedPromptRow({ item, sessionID }: { item: SessionInboxUser; sessionI
           >
             {isQueued ? t("QUEUED") : t("STEERING")}
           </span>
-          <span className="ml-auto flex items-center gap-1.5">
-            {isQueued ? (
-              <>
+          {!readOnly && (
+            <span className="ml-auto flex items-center gap-1.5">
+              {isQueued ? (
                 <button
                   type="button"
                   disabled={isPending}
-                  onClick={() => setDelivery(item.id, "steer")}
-                  title={t("Apply to the running task now")}
+                  onClick={() => steerInboxItem.mutate({ sessionID, inboxID: item.id })}
+                  title={isSessionBusy ? t("Apply to the running task now") : t("Send now")}
                   className={cn(
                     actionClass,
                     "flex items-center gap-1 border border-info/60 bg-info/10 font-semibold text-info hover:bg-info/20",
                   )}
                 >
                   <Zap className="h-3 w-3" />
-                  {t("Steer now")}
+                  {isSessionBusy ? t("Steer now") : t("Send now")}
                 </button>
+              ) : (
                 <button
                   type="button"
                   disabled={isPending}
-                  onClick={() => cancel(item.id)}
-                  className={cn(actionClass, "hover:bg-accent hover:text-foreground")}
+                  onClick={() => setDelivery(item.id, "queue")}
+                  className={cn(actionClass, "text-muted-foreground hover:bg-accent hover:text-foreground")}
                 >
-                  {t("Cancel")}
+                  {t("Back to queue")}
                 </button>
-              </>
-            ) : (
+              )}
               <button
                 type="button"
                 disabled={isPending}
-                onClick={() => setDelivery(item.id, "queue")}
-                className={cn(actionClass, "text-muted-foreground hover:bg-accent hover:text-foreground")}
+                onClick={() => cancelInboxItem.mutate({ sessionID, inboxID: item.id })}
+                className={cn(actionClass, "hover:bg-accent hover:text-foreground")}
               >
-                {t("Back to queue")}
+                {t("Cancel")}
               </button>
-            )}
-          </span>
+            </span>
+          )}
         </div>
       </div>
     </div>
@@ -694,6 +707,7 @@ const MessageRow = memo(function MessageRow({
           className="space-y-2"
           data-quote-source={message.id}
           data-quote-time={message.time.completed ?? message.time.created}
+          data-speech-role="assistant"
         >
           {items.map((item) => (
             <div key={`${message.id}-${item.key}`}>
@@ -804,9 +818,6 @@ const MessageRow = memo(function MessageRow({
               content={messageTextContent}
               title={t("Copy message")}
             />
-            {messageTextContent && (
-              <TTSButton messageId={message.id} content={messageTextContent} />
-            )}
           </span>
         </div>
         )}
@@ -1027,11 +1038,19 @@ export const MessageThread = memo(function MessageThread({
           readOnly={readOnly}
         />
       ))}
-      {pending.map((item) =>
-        item.type === "user" ? (
-          <QueuedPromptRow key={item.id} item={item} sessionID={sessionID} />
-        ) : null,
-      )}
+      {pending.map((item) => (
+        item.type === 'user'
+          ? (
+              <QueuedPromptRow
+                key={item.id}
+                item={item}
+                sessionID={sessionID}
+                isSessionBusy={isSessionBusy}
+                readOnly={readOnly}
+              />
+            )
+          : null
+      ))}
     </div>
   );
 });

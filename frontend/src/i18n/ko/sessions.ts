@@ -1,4 +1,5 @@
 export const sessions = {
+  "Session usage, cost {cost}": "세션 사용량, 비용 {cost}",
   "Workspace tools": "작업 공간 도구",
   "Repo Settings": "저장소 설정",
   "Repository settings": "저장소 설정",

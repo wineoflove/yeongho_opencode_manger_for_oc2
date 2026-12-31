@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useId, useRef } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
+import { SpeechToggleButton } from '@/components/message/SpeechToggleButton'
+import { useSpeechSurface, useSpeechSurfaceStore } from '@/stores/speechSurfaceStore'
 import { useLocation } from 'react-router-dom'
 import { FileBrowser } from '@/components/file-browser/FileBrowser'
 import { SourceControlContent } from '@/components/source-control'
@@ -21,6 +23,7 @@ import { RepoActionsContent } from '@/components/repo/RepoActionsDialog'
 import { RepoSkillsContent } from '@/components/repo/RepoSkillsDialog'
 import { RepoSecretsContent } from '@/components/secrets/RepoSecretsDialog'
 import { RepoSchedulesContent } from '@/components/schedules/RepoSchedulesContent'
+import { SessionUsageContent } from '@/components/usage/SessionUsageContent'
 import type { SkillFileInfo } from '@opencode-manager/shared'
 import type { ModelRef } from '@opencode-manager/shared/opencode'
 import { buildToolItems, toolKeyOf, type NavItem } from '@/components/navigation/moreDrawerItems'
@@ -129,7 +132,7 @@ function PanelResizeHandle({ width, minWidth, maxWidth, onWidthChange }: PanelRe
   )
 }
 
-const REMOTE_TOOL_KEYS: ReadonlySet<string> = new Set(['sessions', 'files', 'mcp', 'skills', 'source-control', 'terminal'])
+const REMOTE_TOOL_KEYS: ReadonlySet<string> = new Set(['sessions', 'files', 'mcp', 'skills', 'source-control', 'terminal', 'session-usage'])
 
 function useFloatingPanelDismiss(
   floating: boolean,
@@ -282,6 +285,17 @@ export function ToolSidePanel({
   const { docked } = useToolPanelLayout()
   const setToolRailMounted = useUIState((state) => state.setToolRailMounted)
   const floating = activeTool !== null && !docked
+  const speechSurfaceId = `tool-side-panel-${useId()}`
+  const inSession = useSpeechSurfaceStore((state) => state.inSessionCount > 0)
+
+  useSpeechSurface({
+    id: speechSurfaceId,
+    getElement: () => panelRef.current,
+    mode: 'overlay',
+    priority: docked ? 10 : 70,
+    modal: !docked,
+    enabled: activeTool !== null && activeTool !== 'terminal' && inSession,
+  })
 
   useEffect(() => {
     setToolRailMounted(true)
@@ -372,6 +386,7 @@ export function ToolSidePanel({
         ? null
         : <SourceControlContent repoId={repoId} isOpen currentBranch={currentBranch} compact />
     }
+    if (tool === 'usage') return sessionId ? <SessionUsageContent sessionId={sessionId} /> : null
     if (repoId === undefined) return null
     switch (tool) {
       case 'actions':
@@ -425,6 +440,15 @@ export function ToolSidePanel({
                 <ChangesWalkthroughRegenerate />
               </>
             ) : null}
+            {activeTool !== 'terminal' && (
+              <SpeechToggleButton
+                surfaceId={speechSurfaceId}
+                getContainer={() => panelRef.current}
+                mode="overlay"
+                className="rounded-sm p-1"
+                iconClassName="h-4 w-4"
+              />
+            )}
             <button
               type="button"
               onClick={closePanel}

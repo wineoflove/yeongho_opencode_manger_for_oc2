@@ -78,7 +78,7 @@ export function SideQuestionDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl">
-        <div className="flex items-center gap-2 pr-6">
+        <div className="flex items-center gap-2 pr-14">
           <DialogTitle className="flex-1">{t('Side question')}</DialogTitle>
           {answer && !pending && <CopyButton content={answer} title={t('Copy answer')} />}
         </div>

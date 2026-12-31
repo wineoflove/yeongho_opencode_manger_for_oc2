@@ -309,6 +309,7 @@ export function TerminalPanel({ target, directory, isOpen, onClose }: TerminalPa
   return (
     <Dialog open={isOpen} onOpenChange={(open) => { if (!open) onClose() }}>
       <DialogContent
+        disableSpeech
         mobileFullscreen
         keyboardAware={isMobile}
         hideCloseButton={isMobile}

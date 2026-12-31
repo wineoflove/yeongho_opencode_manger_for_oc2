@@ -156,12 +156,34 @@ describe('PromptInput composer layout', () => {
       expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')?.body).toMatchObject({ text: `${firstLine}\nsecond line` })
     })
 
-    it('queues from the row button while a response streams', async () => {
-      await renderPromptInput({ isStreamingResponse: true })
+    it('steers from the row button by default while the session is active', async () => {
+      const { fetchFake } = await renderPromptInput({ isSessionActive: true })
 
       fireEvent.change(await screen.findByPlaceholderText('Send a message...'), { target: { value: 'follow-up' } })
 
-      expect(screen.getByTitle('Queue message')).toBeInTheDocument()
+      expect(screen.getByTitle('Send')).toBeInTheDocument()
+      fireEvent.click(screen.getByTitle('Send'))
+
+      await waitFor(() => expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')).toBeDefined())
+      expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')?.body).toMatchObject({
+        text: 'follow-up',
+        delivery: 'steer',
+      })
+    })
+
+    it('queues from the delivery options menu on desktop', async () => {
+      const user = userEvent.setup()
+      const { fetchFake } = await renderPromptInput({ isSessionActive: true })
+
+      fireEvent.change(await screen.findByPlaceholderText('Send a message...'), { target: { value: 'later' } })
+      await user.click(screen.getByRole('button', { name: 'Choose how to deliver' }))
+      await user.click(await screen.findByRole('menuitem', { name: /^Queue/ }))
+
+      await waitFor(() => expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')).toBeDefined())
+      expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')?.body).toMatchObject({
+        text: 'later',
+        delivery: 'queue',
+      })
     })
 
     it('shows View for a pending permission even while the prompt is empty', async () => {
@@ -379,14 +401,14 @@ describe('PromptInput composer layout', () => {
       expect(micButton()).not.toBeNull()
     })
 
-    it('keeps Stop next to the split Queue button while the prompt has text during a turn', async () => {
-      await renderPromptInput({ isSessionActive: true, isStreamingResponse: true })
+    it('keeps Stop next to the split Send button while the prompt has text during a turn', async () => {
+      await renderPromptInput({ isSessionActive: true })
 
       fireEvent.change(await screen.findByPlaceholderText('Send a message...'), { target: { value: 'follow-up' } })
 
-      const queue = screen.getByTitle('Queue message')
+      const send = screen.getByTitle('Send')
       const options = screen.getByRole('button', { name: 'Choose how to deliver' })
-      expect(queue.nextElementSibling).toBe(options)
+      expect(send.nextElementSibling).toBe(options)
       expect(options.nextElementSibling).toBe(screen.getByTitle('Stop'))
     })
   })
@@ -466,7 +488,7 @@ describe('PromptInput composer layout', () => {
 
   describe('phone delivery', () => {
     it('preserves the explicit desktop steer shortcut', async () => {
-      const { fetchFake } = await renderPromptInput({ isStreamingResponse: true })
+      const { fetchFake } = await renderPromptInput({ isSessionActive: true })
 
       fireEvent.change(promptTextarea(), { target: { value: 'steer this task' } })
       fireEvent.keyDown(promptTextarea(), { key: 'Enter', ctrlKey: true, shiftKey: true })
@@ -477,8 +499,8 @@ describe('PromptInput composer layout', () => {
       }))
     })
 
-    it('steers by default while a response streams', async () => {
-      const { fetchFake } = await renderPromptInput({ mobile: true, isStreamingResponse: true })
+    it('steers by default while the session is active', async () => {
+      const { fetchFake } = await renderPromptInput({ mobile: true, isSessionActive: true })
 
       fireEvent.change(await screen.findByPlaceholderText('Send a message...'), { target: { value: 'follow-up' } })
       expect(screen.getByRole('button', { name: 'Delivery options' })).toBeInTheDocument()
@@ -494,7 +516,7 @@ describe('PromptInput composer layout', () => {
     })
 
     it('queues when Queue for later is chosen', async () => {
-      const { fetchFake } = await renderPromptInput({ mobile: true, isStreamingResponse: true })
+      const { fetchFake } = await renderPromptInput({ mobile: true, isSessionActive: true })
 
       fireEvent.change(await screen.findByPlaceholderText('Send a message...'), { target: { value: 'later' } })
       fireEvent.click(screen.getByRole('button', { name: 'Delivery options' }))
@@ -509,7 +531,7 @@ describe('PromptInput composer layout', () => {
     })
 
     it('opens the delivery menu on a long press', async () => {
-      await renderPromptInput({ mobile: true, isStreamingResponse: true })
+      await renderPromptInput({ mobile: true, isSessionActive: true })
 
       fireEvent.change(await screen.findByPlaceholderText('Send a message...'), { target: { value: 'hold' } })
       const send = screen.getByTitle('Send')
@@ -523,8 +545,26 @@ describe('PromptInput composer layout', () => {
       fireEvent.pointerUp(send)
     })
 
+    it.each([true, false])('runs bash mode via shell endpoint and hides delivery options while session is active (mobile: %s)', async (mobile) => {
+      const { fetchFake } = await renderPromptInput({ isSessionActive: true, mobile })
+
+      fireEvent.change(await screen.findByPlaceholderText('Send a message...'), { target: { value: '!' } })
+      fireEvent.change(promptTextarea(), { target: { value: '!ls -la' } })
+
+      expect(screen.queryByRole('button', { name: 'Delivery options' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Choose how to deliver' })).toBeNull()
+
+      fireEvent.click(screen.getByTitle('Send'))
+
+      await waitFor(() => expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/shell')).toBeDefined())
+      expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/shell')?.body).toEqual({
+        command: 'ls -la',
+      })
+      expect(fetchFake.findRequests('POST', '/api/opencode/api/session/test-session/prompt')).toHaveLength(0)
+    })
+
     it('shows Stop only while the input is empty during a turn', async () => {
-      await renderPromptInput({ mobile: true, isSessionActive: true, isStreamingResponse: true })
+      await renderPromptInput({ mobile: true, isSessionActive: true })
 
       await screen.findByPlaceholderText('Send a message...')
       expect(screen.getByTitle('Stop')).toBeInTheDocument()
@@ -634,7 +674,7 @@ describe('PromptInput native goal admission', () => {
   })
 
   it.each(['active', 'paused', 'unavailable'] as const)('rechecks the armed goal on submit when native status becomes %s', async (status) => {
-    const rendered = await renderPromptInput({ isStreamingResponse: true })
+    const rendered = await renderPromptInput({ isSessionActive: true })
     await setNativeGoalResponse(rendered, () => ({ json: { output: null } }))
     await armGoalMode()
     await setNativeGoalResponse(rendered, () => status === 'unavailable'
@@ -642,7 +682,7 @@ describe('PromptInput native goal admission', () => {
       : { json: { output: nativeGoal(status) } }, false)
 
     fireEvent.change(promptTextarea(), { target: { value: 'Do not start this objective' } })
-    fireEvent.click(screen.getByTitle('Queue message'))
+    fireEvent.click(screen.getByTitle('Send'))
 
     expect(await screen.findByText(status === 'unavailable' ? 'Goal command failed' : 'A goal is already active for this session')).toBeInTheDocument()
     expect(rendered.fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/command')).toBeUndefined()
@@ -658,7 +698,7 @@ describe('PromptInput native goal admission', () => {
     expect(promptTextarea()).toHaveValue('Do not start this objective')
     expect(rendered.fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')).toBeUndefined()
     fireEvent.change(promptTextarea(), { target: { value: 'Send a regular message' } })
-    fireEvent.click(screen.getByTitle('Queue message'))
+    fireEvent.keyDown(promptTextarea(), { key: 'Enter', ctrlKey: true })
     await waitFor(() => expect(rendered.fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')?.body)
       .toMatchObject({ text: 'Send a regular message', delivery: 'queue' }))
     expect(rendered.fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/command')).toBeUndefined()

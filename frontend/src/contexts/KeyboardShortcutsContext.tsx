@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, type ReactNode } from 'react'
 import { useSettings } from '@/hooks/useSettings'
 import { isMobileViewport } from '@/hooks/useMobile'
 import { findShortcutAction, formatShortcutEvent, hasCommandModifier, resolveShortcutBindings } from '@/lib/keyboardShortcuts'
 import { isPromptInput, isTextEntryElement } from '@/lib/domTargets'
 import { hasOpenOverlay } from '@/lib/overlayFocus'
+import { showToast } from '@/lib/toast'
 import { t } from '@/i18n/translate'
 import {
   KeyboardShortcutsRegistryContext,
@@ -52,8 +53,7 @@ function findHandler(registry: ShortcutRegistry, action: string): (() => void) |
 
 export function KeyboardShortcutsProvider({ children }: { children: ReactNode }) {
   const { preferences } = useSettings()
-  const [leaderActive, setLeaderActive] = useState(false)
-  const leaderActiveRef = useRef(false)
+  const leaderToastRef = useRef<string | number | null>(null)
   const leaderTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const preferencesRef = useRef(preferences)
   preferencesRef.current = preferences
@@ -64,14 +64,13 @@ export function KeyboardShortcutsProvider({ children }: { children: ReactNode })
       clearTimeout(leaderTimeoutRef.current)
       leaderTimeoutRef.current = null
     }
-    leaderActiveRef.current = active
-    setLeaderActive(active)
+    if (leaderToastRef.current !== null) {
+      showToast.dismiss(leaderToastRef.current)
+      leaderToastRef.current = null
+    }
     if (!active) return
-    leaderTimeoutRef.current = setTimeout(() => {
-      leaderTimeoutRef.current = null
-      leaderActiveRef.current = false
-      setLeaderActive(false)
-    }, LEADER_TIMEOUT)
+    leaderToastRef.current = showToast.loading(t('Waiting for shortcut key...'))
+    leaderTimeoutRef.current = setTimeout(() => setLeader(false), LEADER_TIMEOUT)
   }, [])
 
   const runAction = useCallback((action: string | undefined, e: KeyboardEvent, shortcut: string): boolean => {
@@ -97,7 +96,7 @@ export function KeyboardShortcutsProvider({ children }: { children: ReactNode })
 
       const bindings = resolveShortcutBindings(preferencesRef.current)
 
-      if (leaderActiveRef.current) {
+      if (leaderToastRef.current !== null) {
         setLeader(false)
         return runAction(findShortcutAction(bindings, shortcut, false), e, shortcut)
       }
@@ -137,11 +136,6 @@ export function KeyboardShortcutsProvider({ children }: { children: ReactNode })
   return (
     <KeyboardShortcutsRegistryContext.Provider value={registryRef.current}>
       {children}
-      {leaderActive && (
-        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-primary/90 text-primary-foreground border border-primary shadow-lg backdrop-blur-md animate-pulse">
-          <span className="text-sm font-medium">{t('Waiting for shortcut key...')}</span>
-        </div>
-      )}
     </KeyboardShortcutsRegistryContext.Provider>
   )
 }

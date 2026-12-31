@@ -9,6 +9,7 @@ import { useOpenNavItem } from '@/hooks/useOpenNavItem'
 import { useSessionPickerRouteScope } from '@/hooks/useSessionPickerRouteScope'
 import { useSessionPickerNavigation } from '@/hooks/useSessionPickerNavigation'
 import { useToolPanelToggle } from '@/hooks/useToolPanel'
+import { useUsageDialog } from '@/hooks/useUsageDialog'
 import { useUIState } from '@/stores/uiStateStore'
 import { buildNavModel, type NavItem, type NavPrimaryCta } from '@/components/navigation/moreDrawerItems'
 import { SessionPickerDialog } from '@/components/session/SessionPickerDialog'
@@ -22,7 +23,7 @@ import {
 import { List } from 'lucide-react'
 import { t } from '@/i18n/translate'
 
-const FOOTER_ITEM_KEYS = new Set(['home', 'settings', 'logout'])
+const FOOTER_ITEM_KEYS = new Set(['home', 'usage-analytics', 'settings', 'logout'])
 
 function DesktopSessionsPicker({ onDismiss }: { onDismiss: () => void }) {
   const { currentRepo, activeSessionID, remote } = useSessionPickerRouteScope(true)
@@ -53,6 +54,7 @@ export function DesktopSidebar() {
   const { isAuthenticated, isLoading, logout } = useAuth()
   const isToolRailMounted = useUIState((state) => state.isToolRailMounted)
   const togglePanelTool = useToolPanelToggle()
+  const { open: openUsage } = useUsageDialog()
 
   const isDesktop = useDesktop()
 
@@ -79,6 +81,8 @@ export function DesktopSidebar() {
     } else if (item.key === 'sessions') {
       if (isToolRailMounted) togglePanelTool('sessions')
       else setSessionsOpen(true)
+    } else if (item.key === 'usage-analytics') {
+      openUsage()
     }
   }
 

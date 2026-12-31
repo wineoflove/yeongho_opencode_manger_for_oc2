@@ -4,6 +4,8 @@ import { X, ChevronDown, ChevronUp, Check, Loader2, MessageCircleQuestion } from
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { DictationButton } from '@/components/message/DictationButton'
+import { SpeechToggleButton } from '@/components/message/SpeechToggleButton'
+import { useSpeechSurface, useSpeechSurfaceStore } from '@/stores/speechSurfaceStore'
 import { ExternalFieldCard } from '@/components/ui/external-field-card'
 import { readJsonNumber, readJsonString } from '@/components/jsonValue'
 import type { FormAnswer, FormField, FormInfo } from '@opencode-manager/shared/opencode'
@@ -93,8 +95,20 @@ export function FormPrompt({
   const [isSubmitting, setIsSubmitting] = useState(false)
   const draftClearedRef = useRef(false)
   const mobileHeaderRef = useRef<HTMLDivElement>(null)
+  const formRootRef = useRef<HTMLDivElement>(null)
   const formControlId = useId()
   const isMobile = useMobile()
+  const speechSurfaceId = `form-prompt-${useId()}`
+  const inSession = useSpeechSurfaceStore((state) => state.inSessionCount > 0)
+
+  useSpeechSurface({
+    id: speechSurfaceId,
+    getElement: () => formRootRef.current,
+    mode: 'overlay',
+    priority: 15,
+    modal: false,
+    enabled: !isDialog && !isMinimized && !suspended && inSession,
+  })
 
   const handleMinimize = useCallback(() => {
     if (!isDock) setIsMinimized(true)
@@ -398,7 +412,7 @@ export function FormPrompt({
 
   if (isDock) {
     return (
-      <div className="flex flex-col overflow-hidden rounded-xl border border-primary/40 bg-card">
+      <div ref={formRootRef} className="flex flex-col overflow-hidden rounded-xl border border-primary/40 bg-card">
         <div ref={mobileHeaderRef} className="shrink-0 touch-pan-y border-b border-primary/25 bg-primary/10">
           <button
             type="button"
@@ -421,6 +435,13 @@ export function FormPrompt({
               <p className="truncate text-sm font-semibold text-foreground">{form.title || t('Form')}</p>
               <p className="text-xs text-muted-foreground" aria-live="polite">{t('{current} of {total}', { current: activePage + 1, total: totalPages })}</p>
             </div>
+            <SpeechToggleButton
+              surfaceId={speechSurfaceId}
+              getContainer={() => formRootRef.current}
+              mode="overlay"
+              className="h-11 w-11 shrink-0 rounded-full"
+              iconClassName="h-5 w-5"
+            />
             <button
               type="button"
               onClick={handleMinimize}
@@ -479,6 +500,7 @@ export function FormPrompt({
 
   return (
     <div
+      ref={formRootRef}
       className="flex flex-1 min-h-0 flex-col overflow-hidden rounded-t-[22px] border-t border-primary/40 bg-background bg-gradient-to-b from-primary/15 to-card mb-1 md:flex-initial md:rounded-xl md:border-2 md:border-primary/40 md:bg-gradient-to-br md:from-primary/10 md:to-primary/20 md:shadow-lg md:shadow-primary/20"
       style={isMobile ? swipeStyles : undefined}
     >
@@ -503,6 +525,13 @@ export function FormPrompt({
           <span className="min-w-0 flex-1 truncate text-center text-[13px] font-semibold uppercase tracking-wide text-primary">
             {form.title || t('Form')}
           </span>
+          <SpeechToggleButton
+            surfaceId={speechSurfaceId}
+            getContainer={() => formRootRef.current}
+            mode="overlay"
+            className="h-11 w-11 shrink-0 rounded-full"
+            iconClassName="h-5 w-5"
+          />
           <button
             type="button"
             onClick={() => (isMinimized ? setIsMinimized(false) : handleMinimize())}
@@ -527,6 +556,13 @@ export function FormPrompt({
           )}
           {form.title || t('Form')}
         </button>
+        <SpeechToggleButton
+          surfaceId={speechSurfaceId}
+          getContainer={() => formRootRef.current}
+          mode="overlay"
+          className="rounded-sm p-1.5 md:p-2"
+          iconClassName="w-3.5 h-3.5 md:w-4 md:h-4"
+        />
         <button
           onClick={handleCancel}
           disabled={isSubmitting}

@@ -33,22 +33,22 @@ describe('PromptInput agent mention submission', () => {
     expect(fetchFake.findRequests('POST', '/api/opencode/api/session/test-session/agent')).toHaveLength(0)
   })
 
-  it('queues an @agent mention as an attachment while a response streams', async () => {
-    const { fetchFake } = await renderPromptInput({ agents: [reviewerAgent], isStreamingResponse: true })
+  it('steers an @agent mention as an attachment while the session is active', async () => {
+    const { fetchFake } = await renderPromptInput({ agents: [reviewerAgent], isSessionActive: true })
 
     fireEvent.change(promptTextarea(), { target: { value: 'ask @reviewer' } })
-    fireEvent.click(screen.getByTitle('Queue message'))
+    fireEvent.click(screen.getByTitle('Send'))
 
     await waitFor(() => expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')).toBeDefined())
     expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')?.body).toMatchObject({
       text: 'ask @reviewer',
       agents: [{ name: 'reviewer', mention: { start: 4, end: 13, text: '@reviewer' } }],
-      delivery: 'queue',
+      delivery: 'steer',
     })
   })
 
   it('steers a message with Cmd+Shift+Enter while a reply is running', async () => {
-    const { fetchFake } = await renderPromptInput({ isStreamingResponse: true })
+    const { fetchFake } = await renderPromptInput({ isSessionActive: true })
     const input = promptTextarea()
     fireEvent.change(input, { target: { value: 'use dates in file names' } })
     fireEvent.keyDown(input, { key: 'Enter', metaKey: true, shiftKey: true })
@@ -59,7 +59,7 @@ describe('PromptInput agent mention submission', () => {
 
   it.each([['Steer', 'steer'], ['Queue', 'queue']])('delivers via the desktop %s menu item', async (label, delivery) => {
     const user = userEvent.setup()
-    const { fetchFake } = await renderPromptInput({ isStreamingResponse: true })
+    const { fetchFake } = await renderPromptInput({ isSessionActive: true })
     fireEvent.change(promptTextarea(), { target: { value: 'next request' } })
     await user.click(screen.getByRole('button', { name: 'Choose how to deliver' }))
     await user.click(await screen.findByRole('menuitem', { name: new RegExp(`^${label}`) }))
@@ -69,14 +69,14 @@ describe('PromptInput agent mention submission', () => {
   })
 
   it('keeps Cmd+Enter as queue and offers no delivery menu while idle', async () => {
-    const { fetchFake, rerenderWith } = await renderPromptInput({ isStreamingResponse: true })
+    const { fetchFake, rerenderWith } = await renderPromptInput({ isSessionActive: true })
     const input = promptTextarea()
     fireEvent.change(input, { target: { value: 'later' } })
     expect(screen.getByRole('button', { name: 'Choose how to deliver' })).toBeInTheDocument()
     fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
     await waitFor(() => expect(fetchFake.lastRequest('POST', '/api/opencode/api/session/test-session/prompt')?.body)
       .toMatchObject({ text: 'later', delivery: 'queue' }))
-    await rerenderWith({ isStreamingResponse: false })
+    await rerenderWith({ isSessionActive: false })
     fireEvent.change(promptTextarea(), { target: { value: 'now' } })
     expect(screen.getByTitle('Send')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Choose how to deliver' })).not.toBeInTheDocument()

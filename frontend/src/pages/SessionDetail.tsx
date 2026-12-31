@@ -4,7 +4,6 @@ import { useQuery } from "@tanstack/react-query";
 import { repoQueryOptions } from "@/lib/repoQuery";
 import { MessageThread } from "@/components/message/MessageThread";
 import { PromptInput, type PromptInputHandle } from "@/components/message/PromptInput";
-import { FloatingTTSButton } from '@/components/message/FloatingTTSButton'
 import { X, CornerUpLeft, GitBranch, ArrowDown, Server, Images, CopyPlus, FileText } from "lucide-react";
 import { Header } from "@/components/ui/header";
 import { Badge } from "@/components/ui/badge";
@@ -36,8 +35,7 @@ import { useMobile } from "@/hooks/useMobile";
 import { useMobileDrawer } from "@/hooks/useMobileDrawer";
 import { useToolPanelLayout } from "@/hooks/useToolPanelLayout";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
-import { useTTS } from "@/hooks/useTTS";
-import { getAssistantText, getLatestPlayableAssistantMessage, useAutoPlayLastResponse } from "@/hooks/useAutoPlayLastResponse";
+import { getAssistantText, useAutoPlayLastResponse } from "@/hooks/useAutoPlayLastResponse";
 import { useEffect, useRef, useCallback, useMemo } from "react";
 import { MessageSkeleton } from "@/components/message/MessageSkeleton";
 import { exportSession, downloadMarkdown } from "@/lib/exportSession";
@@ -92,6 +90,7 @@ import { extractSessionArtifacts } from "@/lib/sessionArtifacts";
 import { buildReferencePrompt, describeWorkingDirectory } from "@/lib/referenceSession";
 import { SessionWorkspaceTools } from "@/components/session/details/SessionWorkspaceTools";
 import { SessionMediaSheet } from "@/components/session/media/SessionMediaSheet";
+import { SessionUsageSheet } from "@/components/usage/SessionUsageSheet";
 import { applyRevertBoundary } from "@/lib/sessionRevert";
 import { MultiRunSheet } from "@/components/repo/MultiRunSheet";
 import { RemoteMultiRun } from "@/components/repo/RemoteMultiRunButton";
@@ -100,6 +99,8 @@ import { ServerSchedulesDialog } from "@/components/schedules/ServerSchedulesDia
 import { BackgroundWorkBar } from "@/components/session/BackgroundWorkBar";
 import { ComposerPillRows } from "@/components/session/ComposerPillRows";
 import { TextToSpeechMiniBar } from "@/components/message/TextToSpeechMiniBar";
+import { SpeechToggleButton } from "@/components/message/SpeechToggleButton";
+import { hasModalSurface, useSessionSpeechScope, useSpeechSurface, useSpeechSurfaceStore } from "@/stores/speechSurfaceStore";
 import { SessionGoalBar } from "@/components/session/SessionGoalBar";
 import { useDialogParam } from "@/hooks/useDialogParam";
 import { useTerminalDialogParam } from "@/hooks/useOpenTerminal";
@@ -176,6 +177,7 @@ export function SessionDetail() {
   const [referenceDialogOpen, setReferenceDialogOpen] = useDialogParam('referenceSession');
   const [creatingReference, setCreatingReference] = useState(false);
   const [mediaOpen, setMediaOpen] = useDialogParam('media');
+  const [usageOpen, setUsageOpen] = useDialogParam('usage');
   const [multiRunsOpen, setMultiRunsOpen] = useDialogParam('multiRuns');
   const [secretsOpen, setSecretsOpen] = useDialogParam('secrets');
   const [serverSchedulesOpen, setServerSchedulesOpen] = useDialogParam('serverSchedules');
@@ -192,6 +194,7 @@ export function SessionDetail() {
   const [forkPickerLoading, setForkPickerLoading] = useState(false);
 
   const isMobile = useMobile();
+  useSessionSpeechScope(true);
   const { openDrawer } = useMobileDrawer();
   const { docked, showRail } = useToolPanelLayout();
   const sidePanel = useToolPanel(showRail);
@@ -441,7 +444,17 @@ export function SessionDetail() {
   const beginCompaction = useSessionStatus((state) => state.beginCompaction);
   const endCompaction = useSessionStatus((state) => state.endCompaction);
   const isEditingMessage = useUIState((state) => state.isEditingMessage);
-  const { isEnabled: ttsEnabled } = useTTS();
+  const hasModalOverlay = useSpeechSurfaceStore((state) => hasModalSurface(state.surfaces));
+  useSpeechSurface({
+    id: 'session-main',
+    getElement: () => messageContainerRef.current,
+    getScrollContainer: () => messageContainerRef.current,
+    mode: 'session-messages',
+    priority: 20,
+    modal: false,
+    bottomInset: promptOverlayHeight + inputBottomOffset,
+    enabled: Boolean(sessionDirectory),
+  });
   const { syncForSession: syncPermissionsForSession } = usePermissions();
   const { getForSession: getFormForSession, reply: replyToForm, cancel: cancelForm, syncForSession: syncFormsForSession, forgetPendingActionsForSession } = useForms();
   const currentForm = sessionId ? getFormForSession(sessionId) : null;
@@ -456,15 +469,12 @@ export function SessionDetail() {
 
   const lastAssistantMessage = messages.filter(m => m.type === 'assistant').at(-1);
   const lastAssistantText = getAssistantText(lastAssistantMessage);
-  const latestPlayableAssistant = useMemo(() => getLatestPlayableAssistantMessage(messages), [messages]);
   
   const isSessionActive = useMemo(() => {
     if (transcriptStatus !== 'idle') return true
     if (lastAssistantMessage && lastAssistantMessage.time.completed === undefined) return true
     return false
   }, [lastAssistantMessage, transcriptStatus])
-  const hasIncompleteMessages = lastAssistantMessage ? lastAssistantMessage.time.completed === undefined : false;
-  const isStreamingResponse = hasIncompleteMessages && isSessionActive;
   const workspaceBasePath = repo?.localPath;
 
   useAutoPlayLastResponse({
@@ -543,7 +553,7 @@ export function SessionDetail() {
     refetchOnMount: 'always',
     refetchOnReconnect: true,
     refetchOnWindowFocus: true,
-    refetchInterval: !isConnected && (isSessionActive || hasIncompleteMessages) ? PENDING_ACTION_SYNC_INTERVAL_MS : false,
+    refetchInterval: !isConnected && isSessionActive ? PENDING_ACTION_SYNC_INTERVAL_MS : false,
     retry: false,
   })
 
@@ -929,7 +939,6 @@ export function SessionDetail() {
 
   const handleSpeakVisibleMessages = useSpeakVisibleMessages(
     messageContainerRef,
-    messages,
     promptOverlayHeight + inputBottomOffset,
   );
 
@@ -959,23 +968,6 @@ export function SessionDetail() {
   const handleUndoMessage = useCallback((restoredPrompt: string) => {
     promptInputRef.current?.setPromptValue(restoredPrompt)
   }, []);
-
-  const composerTrailingAction = ttsEnabled && !isMobile && !isVoiceConversationActive
-    ? !hasPromptContent && !isSessionActive && latestPlayableAssistant
-      ? (
-        <FloatingTTSButton
-          messageId={latestPlayableAssistant.messageId}
-          content={latestPlayableAssistant.text}
-          isScrolledUp={showScrollButton}
-          onSpeakVisible={handleSpeakVisibleMessages}
-        />
-      )
-      : null
-    : undefined;
-
-  
-
-  
 
   if (!sessionId) {
     return <Navigate to="/" replace />;
@@ -1132,6 +1124,14 @@ export function SessionDetail() {
                 <CopyPlus className="h-4 w-4" />
               </Button>
             )}
+            <SpeechToggleButton
+              surfaceId="session-main"
+              getContainer={() => messageContainerRef.current}
+              getScrollContainer={() => messageContainerRef.current}
+              mode="session-messages"
+              bottomInset={promptOverlayHeight + inputBottomOffset}
+              className="h-8 w-8"
+            />
             <div className="flex items-center gap-1">
               {!isAssistantSession && !isRemoteServer && (
                 <ProjectActionsMenu repoId={repoId} directory={sessionDirectory} />
@@ -1161,14 +1161,25 @@ export function SessionDetail() {
               onOpenDetails={() => setSessionDetailsOpen(true)}
               onBackToParent={handleParentSessionClick}
               trailingAction={
-                <SessionMoreMenu
-                  actions={sessionActions}
-                  sessionID={sessionId}
-                  directory={sessionDirectory}
-                  revertMessageID={revertMessageID}
-                  isChild={Boolean(session?.parentID)}
-                  onDeleted={() => navigate('/')}
-                />
+                <div className="flex items-center">
+                  <SpeechToggleButton
+                    surfaceId="session-main"
+                    getContainer={() => messageContainerRef.current}
+                    getScrollContainer={() => messageContainerRef.current}
+                    mode="session-messages"
+                    bottomInset={promptOverlayHeight + inputBottomOffset}
+                    className="h-11 w-11 rounded-full"
+                    iconClassName="h-5 w-5"
+                  />
+                  <SessionMoreMenu
+                    actions={sessionActions}
+                    sessionID={sessionId}
+                    directory={sessionDirectory}
+                    revertMessageID={revertMessageID}
+                    isChild={Boolean(session?.parentID)}
+                    onDeleted={() => navigate('/')}
+                  />
+                </div>
               }
             />
           </div>
@@ -1237,7 +1248,6 @@ export function SessionDetail() {
                     connected={streamConnected}
                     onChildSessionClick={handleChildSessionClick}
                     multiRunTarget={multiRunTarget}
-                    ttsSlot={<TextToSpeechMiniBar />}
                   />
                 </div>
               )}
@@ -1314,6 +1324,7 @@ export function SessionDetail() {
                   />
                 </div>
               )}
+              {!hasModalOverlay && <TextToSpeechMiniBar />}
               <div className={cn(isFormOpen && "bg-background")}>
                 <div className="px-[3%] md:px-0">
                   <SessionSendErrorBanner sessionId={sessionId} isConnected={streamConnected} isReconnecting={streamReconnecting} />
@@ -1339,11 +1350,9 @@ export function SessionDetail() {
                     onVoiceConversationActiveChange={setIsVoiceConversationActive}
                     onSuggestionsOpenChange={setHasComposerSuggestions}
                     isSessionActive={isSessionActive}
-                    isStreamingResponse={isStreamingResponse}
                     onScrollToBottom={jumpToLatest}
                     commandActions={commandActions}
                     onPromptChange={setHasPromptContent}
-                    trailingAction={composerTrailingAction}
                   />
                 </SessionTranscriptContext.Provider>
               </div>
@@ -1416,6 +1425,7 @@ export function SessionDetail() {
         }
         toolsSlot={<SessionWorkspaceTools onClose={() => setSessionDetailsOpen(false)} />}
         onOpenModelPicker={handleOpenModelDialog}
+        onOpenUsage={() => setUsageOpen(true)}
         onDeleted={() => navigate('/')}
       />
 
@@ -1427,6 +1437,14 @@ export function SessionDetail() {
           directory={sessionDirectory ?? ''}
           revertMessageID={revertMessageID}
           onOpenPath={isRemoteServer && !sessionDirectory ? undefined : handleFileClick}
+        />
+      )}
+
+      {isMobile && sessionId && usageOpen && (
+        <SessionUsageSheet
+          open
+          onClose={() => setUsageOpen(false)}
+          sessionId={sessionId}
         />
       )}
 
