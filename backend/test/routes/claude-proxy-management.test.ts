@@ -10,6 +10,7 @@ const inventory = {
       auth_index: id,
       provider: "codex",
       name: "a & b.json",
+      source: "file",
       disabled: false,
       unavailable: false,
       success: 3,
@@ -26,12 +27,12 @@ describe("proxy account mutations at the HTTP boundary", () => {
       const { request, wire } = proxyFixture();
       wire
         .mockResolvedValueOnce(Response.json(inventory))
-        .mockResolvedValueOnce(Response.json({ status: "ok" }));
+        .mockResolvedValueOnce(Response.json({ status: "ok", disabled: !enabled }));
       const response = await request(`accounts/${id}`, { enabled }, "PATCH");
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ status: "ok" });
       expect(wire).toHaveBeenLastCalledWith(
-        new URL("http://127.0.0.1:1/v0/management/auth-files/status"),
+        new URL("http://127.0.0.1:1/v8/management/credentials/status"),
         expect.objectContaining({
           method: "PATCH",
           body: JSON.stringify({
@@ -53,8 +54,34 @@ describe("proxy account mutations at the HTTP boundary", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ status: "ok" });
     expect(wire).toHaveBeenLastCalledWith(
-      new URL("http://127.0.0.1:1/v0/management/auth-files?name=a+%26+b.json"),
+      new URL("http://127.0.0.1:1/v8/management/credentials?name=a+%26+b.json"),
       expect.objectContaining({ method: "DELETE" }),
+    );
+  });
+
+  it.each([
+    { status: "ok" },
+    { status: "ok", disabled: false },
+    { status: "ok", disabled: "true" },
+  ])("requires the status response to confirm the requested disabled state", async (payload) => {
+    const { request, wire } = proxyFixture();
+    wire.mockResolvedValueOnce(Response.json(inventory))
+      .mockResolvedValueOnce(Response.json(payload));
+    const response = await request(`accounts/${id}`, { enabled: false }, "PATCH");
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ code: "INVALID_RESPONSE" });
+    expect(wire).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the exact index when changing status of accounts with matching names", async () => {
+    const { request, wire } = proxyFixture();
+    wire.mockResolvedValueOnce(Response.json({
+      ...inventory, files: [...inventory.files, { ...inventory.files[0], auth_index: "fedcba9876543210" }],
+    })).mockResolvedValueOnce(Response.json({ status: "ok", disabled: true }));
+    expect((await request(`accounts/${id}`, { enabled: false }, "PATCH")).status).toBe(200);
+    expect(wire).toHaveBeenLastCalledWith(
+      new URL("http://127.0.0.1:1/v8/management/credentials/status"),
+      expect.objectContaining({ body: JSON.stringify({ name: "a & b.json", auth_index: id, disabled: true }) }),
     );
   });
 
@@ -81,6 +108,76 @@ describe("proxy account mutations at the HTTP boundary", () => {
       expect(wire).toHaveBeenCalledTimes(1);
     },
   );
+
+  it.each(["PATCH", "DELETE"])("rejects stale, partial and duplicate inventories before %s", async (method) => {
+    for (const data of [
+      { ...inventory, files: [] },
+      { ...inventory, has_more: true },
+      { ...inventory, files: [...inventory.files, ...inventory.files] },
+      { ...inventory, files: [...inventory.files, { ...inventory.files[0], provider: "gemini" }] },
+    ]) {
+      const { request, wire } = proxyFixture();
+      wire.mockResolvedValueOnce(Response.json(data));
+      const response = await request(`accounts/${id}`, { enabled: true }, method);
+      expect(response.status).not.toBe(200);
+      expect(wire).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each([
+    ["memory", "ACCOUNT_NOT_FOUND"],
+    [undefined, "ACCOUNT_NOT_FOUND"],
+  ])("never deletes a file for a non-file credential: %s", async (source, code) => {
+    const { request, wire } = proxyFixture();
+    wire.mockResolvedValueOnce(Response.json({
+      ...inventory, files: inventory.files.map((file) => ({ ...file, source })),
+    }));
+    const response = await request(`accounts/${id}`, {}, "DELETE");
+    expect(await response.json()).toEqual({ code });
+    expect(wire).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["../other.json", "nested/account.json", "nested\\account.json", ".", "..", " a.json", "a.json ", "a\0.json"])(
+    "rejects unsafe or normalized deletion names: %s",
+    async (name) => {
+      const { request, wire } = proxyFixture();
+      wire.mockResolvedValueOnce(Response.json({
+        ...inventory, files: inventory.files.map((file) => ({ ...file, name })),
+      }));
+      const response = await request(`accounts/${id}`, {}, "DELETE");
+      expect(await response.json()).toEqual({ code: "INVALID_RESPONSE" });
+      expect(wire).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["claude", "gemini"])("rejects deletion aliases colliding with another %s credential", async (provider) => {
+    for (const selector of [{ name: "a & b.json" }, { id: "a & b.json", name: "other.json" }]) {
+      const { request, wire } = proxyFixture();
+      wire.mockResolvedValueOnce(Response.json({
+        ...inventory,
+        files: [...inventory.files, {
+          ...inventory.files[0], ...selector, provider, auth_index: "fedcba9876543210",
+        }],
+      }));
+      const response = await request(`accounts/${id}`, {}, "DELETE");
+      expect(await response.json()).toEqual({ code: "INVALID_RESPONSE" });
+      expect(wire).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each(["PATCH", "DELETE"])("does not retry or leak an upstream %s failure", async (method) => {
+    for (const status of [400, 401, 403, 404, 409, 500]) {
+      const { request, wire } = proxyFixture();
+      wire.mockResolvedValueOnce(Response.json(inventory))
+        .mockResolvedValueOnce(Response.json({ error: "private account path and token" }, { status }));
+      const response = await request(`accounts/${id}`, { enabled: false }, method);
+      expect(response.status).toBe(502);
+      expect(await response.json()).toEqual({
+        code: status === 401 || status === 403 ? "ACCESS_DENIED" : "UNAVAILABLE",
+      });
+      expect(wire).toHaveBeenCalledTimes(2);
+    }
+  });
 
   it.each([
     ["logins", { provider: "gemini" }, "POST"],

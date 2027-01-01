@@ -12,6 +12,9 @@ export const proxyCompleteSchema = proxyLoginSchema
   .strict();
 export const proxyEnabledSchema = z.object({ enabled: z.boolean() }).strict();
 export const proxyOkSchema = z.object({ status: z.literal("ok") });
+export const proxyCredentialStatusSchema = proxyOkSchema.extend({
+  disabled: z.boolean(),
+});
 export const proxyAuthUrlSchema = proxyOkSchema.extend({
   url: z.string().url(),
   state: z.string().min(1),
@@ -55,7 +58,7 @@ export const credentialListSchema = z.object({
 });
 
 export const proxyProviderSettings = {
-  claude: { upstream: "anthropic", host: "claude.ai", callback: "/callback" },
+  claude: { upstream: "claude", host: "claude.ai", callback: "/callback" },
   openai: {
     upstream: "codex",
     host: "auth.openai.com",

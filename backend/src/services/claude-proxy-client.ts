@@ -6,6 +6,7 @@ import {
   proxyAuthUrlSchema,
   proxyReloginUrlSchema,
   proxyOkSchema,
+  proxyCredentialStatusSchema,
   proxyProviderSettings,
   type ProxyProvider,
 } from "./claude-proxy-contract";
@@ -128,9 +129,9 @@ export class ClaudeProxyClient {
     const files = data.files.filter(
       (entry) => entry.provider === "claude" || entry.provider === "codex",
     );
-    if (new Set(files.map((entry) => entry.auth_index)).size !== files.length)
+    if (new Set(data.files.map((entry) => entry.auth_index)).size !== data.files.length)
       throw new ClaudeProxyError("INVALID_RESPONSE");
-    return { observedAt: data.observed_at, files };
+    return { observedAt: data.observed_at, files, allFiles: data.files };
   }
 
   async listAccounts(): Promise<ClaudeProxyAccounts> {
@@ -186,7 +187,7 @@ export class ClaudeProxyClient {
       ? undefined
       : await this.startTargetedLogin(provider, accountId);
     const data = targeted?.data ??
-      await this.request(`/v0/management/${config.upstream}-auth-url`, proxyAuthUrlSchema);
+      await this.request(`/v8/management/oauth/auth-url?${new URLSearchParams({ provider: config.upstream })}`, proxyAuthUrlSchema);
     const url = new URL(data.url);
     if (
       url.protocol !== "https:" ||
@@ -222,7 +223,7 @@ export class ClaudeProxyClient {
     if (!authId) throw new ClaudeProxyError("RELOGIN_UNSUPPORTED");
     const data = await this.request("/v8/management/oauth/auth-url", proxyReloginUrlSchema, {
       method: "POST",
-      body: JSON.stringify({ provider: provider === "claude" ? "claude" : "codex", auth_index: accountId }),
+      body: JSON.stringify({ provider: proxyProviderSettings[provider].upstream, auth_index: accountId }),
     });
     if (data.target_auth_id !== authId) throw new ClaudeProxyError("INVALID_RESPONSE");
     return { target: { accountId, authId }, data };
@@ -242,7 +243,7 @@ export class ClaudeProxyClient {
       if (target.submitted) throw new ClaudeProxyError("LOGIN_EXPIRED");
       this.relogins.set(input.state, { ...target, submitted: true });
     }
-    await this.request(target ? "/v8/management/oauth/callback" : "/v0/management/oauth-callback", proxyOkSchema, {
+    await this.request("/v8/management/oauth/callback", proxyOkSchema, {
       method: "POST",
       body: JSON.stringify({
         provider: proxyProviderSettings[input.provider].upstream,
@@ -256,12 +257,11 @@ export class ClaudeProxyClient {
   private async waitForLogin(state: string, target?: Relogin) {
     const deadline = Date.now() + (this.settings.pollTimeoutMs ?? 30000);
     const query = new URLSearchParams({ state });
-    const path = target ? "/v8/management/oauth/status" : "/v0/management/get-auth-status";
     while (Date.now() < deadline) {
       let data: z.infer<typeof proxyAuthStatusSchema>;
       try {
         data = await this.request(
-          `${path}?${query}`,
+          `/v8/management/oauth/status?${query}`,
           proxyAuthStatusSchema,
           {
             timeoutMs: Math.max(1, Math.min(5000, deadline - Date.now())),
@@ -278,13 +278,11 @@ export class ClaudeProxyClient {
       }
       switch (data.status) {
         case "ok":
-          if (target) {
-            if (data.auth_id !== target.authId || data.saved !== true)
-              throw new ClaudeProxyError("RELOGIN_NOT_CONFIRMED");
-            if (data.adopted !== true) break;
-            if (data.requires_sign_in !== false)
-              throw new ClaudeProxyError("RELOGIN_NOT_CONFIRMED");
-          }
+          if (!data.auth_id?.trim() || data.saved !== true || (target && data.auth_id !== target.authId))
+            throw new ClaudeProxyError(target ? "RELOGIN_NOT_CONFIRMED" : "LOGIN_FAILED");
+          if (data.adopted !== true) break;
+          if (data.requires_sign_in !== false)
+            throw new ClaudeProxyError(target ? "RELOGIN_NOT_CONFIRMED" : "LOGIN_FAILED");
           return;
         case "error":
           if (target && data.error === "Authenticated account does not match target credential")
@@ -305,16 +303,30 @@ export class ClaudeProxyClient {
     throw new ClaudeProxyError("LOGIN_PENDING");
   }
 
-  private async resolveAccount(id: string) {
+  private async resolveAccount(id: string, forDeletion = false) {
     const data = await this.credentials();
     const account = data.files.find((entry) => entry.auth_index === id);
     if (!account) throw new ClaudeProxyError("ACCOUNT_NOT_FOUND");
+    if (forDeletion) {
+      if (account.source !== "file")
+        throw new ClaudeProxyError("ACCOUNT_NOT_FOUND");
+      if (
+        account.name !== account.name.trim() ||
+        [".", ".."].includes(account.name) ||
+        /[/\\\0]/.test(account.name) ||
+        data.allFiles.some((entry) =>
+          entry !== account &&
+          (entry.name.trim() === account.name || entry.id?.trim() === account.name)
+        )
+      )
+        throw new ClaudeProxyError("INVALID_RESPONSE");
+    }
     return account;
   }
 
   async setAccountEnabled(id: string, enabled: boolean) {
     const account = await this.resolveAccount(id);
-    await this.request("/v0/management/auth-files/status", proxyOkSchema, {
+    const result = await this.request("/v8/management/credentials/status", proxyCredentialStatusSchema, {
       method: "PATCH",
       body: JSON.stringify({
         name: account.name,
@@ -322,12 +334,13 @@ export class ClaudeProxyClient {
         disabled: !enabled,
       }),
     });
+    if (result.disabled !== !enabled) throw new ClaudeProxyError("INVALID_RESPONSE");
   }
 
   async deleteAccount(id: string) {
-    const account = await this.resolveAccount(id);
+    const account = await this.resolveAccount(id, true);
     const query = new URLSearchParams({ name: account.name });
-    await this.request(`/v0/management/auth-files?${query}`, proxyOkSchema, {
+    await this.request(`/v8/management/credentials?${query}`, proxyOkSchema, {
       method: "DELETE",
     });
   }

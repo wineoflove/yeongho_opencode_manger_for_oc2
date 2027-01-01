@@ -61,7 +61,7 @@ describe("account-targeted OAuth at the HTTP boundary", () => {
     expect(await response.json()).toEqual({ status: "ok" });
     expect(wire).toHaveBeenNthCalledWith(3, new URL("http://127.0.0.1:1/v8/management/oauth/callback"), expect.objectContaining({
       method: "POST",
-      body: JSON.stringify({ provider: provider === "claude" ? "anthropic" : "codex", state: "targeted-state", code: "abc" }),
+      body: JSON.stringify({ provider: upstream, state: "targeted-state", code: "abc" }),
     }));
     expect(wire).toHaveBeenCalledTimes(6);
     expect(wire).toHaveBeenLastCalledWith(new URL("http://127.0.0.1:1/v8/management/oauth/status?state=targeted-state"), expect.anything());
@@ -70,7 +70,7 @@ describe("account-targeted OAuth at the HTTP boundary", () => {
   });
 
   it.each([
-    [{ ...account, account_type: "api-key" }, authId, "RELOGIN_UNSUPPORTED", 1],
+    [{ ...account, account_type: "api_key" }, authId, "RELOGIN_UNSUPPORTED", 1],
     [{ ...account, source: "memory" }, authId, "RELOGIN_UNSUPPORTED", 1],
     [{ ...account, provider: "codex" }, authId, "ACCOUNT_NOT_FOUND", 1],
     [{ ...account, auth_index: otherAccountId }, authId, "ACCOUNT_NOT_FOUND", 1],
@@ -120,6 +120,22 @@ describe("account-targeted OAuth at the HTTP boundary", () => {
     expect(await response.json()).toEqual({ code });
     expect(wire).toHaveBeenCalledTimes(4);
   });
+
+  it("keeps a saved targeted credential pending until runtime adoption", async () => {
+    vi.useFakeTimers();
+    const { request, wire } = reloginFixture();
+    expect((await request("logins", reloginStart)).status).toBe(200);
+    wire.mockResolvedValueOnce(Response.json({ status: "ok" }))
+      .mockImplementation(async () => Response.json({
+        status: "ok", auth_id: authId, saved: true, adopted: false,
+        adoption_error: "private runtime detail",
+      }));
+    const pending = request("logins/complete", reloginComplete);
+    await vi.advanceTimersByTimeAsync(11);
+    const response = await pending;
+    expect(response.status).toBe(504);
+    expect(await response.json()).toEqual({ code: "LOGIN_PENDING" });
+  });
 });
 
 describe("proxy OAuth at the HTTP boundary", () => {
@@ -147,9 +163,10 @@ describe("proxy OAuth at the HTTP boundary", () => {
       });
       expect(wire).toHaveBeenCalledWith(
         new URL(
-          `http://127.0.0.1:1/v0/management/${provider === "claude" ? "anthropic" : "codex"}-auth-url`,
+          `http://127.0.0.1:1/v8/management/oauth/auth-url?provider=${provider === "claude" ? "claude" : "codex"}`,
         ),
         expect.objectContaining({
+          method: "GET",
           redirect: "error",
           headers: expect.objectContaining({
             authorization: "Bearer test-key",
@@ -174,43 +191,82 @@ describe("proxy OAuth at the HTTP boundary", () => {
   });
 
   it.each(["claude", "openai"] as const)(
-    "completes %s login and polls until saved",
+    "completes %s login and polls until saved and adopted",
     async (provider) => {
       vi.useFakeTimers();
       const { request, wire } = proxyFixture();
       wire
         .mockResolvedValueOnce(Response.json({ status: "ok" }))
         .mockResolvedValueOnce(Response.json({ status: "wait" }))
-        .mockResolvedValueOnce(Response.json({ status: "ok" }));
+        .mockResolvedValueOnce(Response.json({ status: "ok", auth_id: "new-account.json", saved: true, adopted: false }))
+        .mockResolvedValueOnce(Response.json({ status: "ok", auth_id: "new-account.json", saved: true, adopted: true, requires_sign_in: false }));
       const path = provider === "claude" ? "/callback" : "/auth/callback";
       const pending = request("logins/complete", {
         provider,
         state: "s",
         redirectUrl: `http://localhost:1455${path}?state=s&code=abc${provider === "claude" ? "%23fragment" : ""}`,
       });
-      await vi.advanceTimersByTimeAsync(2);
+      await vi.advanceTimersByTimeAsync(3);
       const response = await pending;
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ status: "ok" });
       expect(wire).toHaveBeenNthCalledWith(
         1,
-        new URL("http://127.0.0.1:1/v0/management/oauth-callback"),
+        new URL("http://127.0.0.1:1/v8/management/oauth/callback"),
         expect.objectContaining({
           method: "POST",
           body: JSON.stringify({
-            provider: provider === "claude" ? "anthropic" : "codex",
+            provider: provider === "claude" ? "claude" : "codex",
             state: "s",
             code: "abc",
           }),
         }),
       );
       expect(wire).toHaveBeenNthCalledWith(
-        3,
-        new URL("http://127.0.0.1:1/v0/management/get-auth-status?state=s"),
+        4,
+        new URL("http://127.0.0.1:1/v8/management/oauth/status?state=s"),
         expect.anything(),
       );
+      expect(wire).toHaveBeenCalledTimes(4);
     },
   );
+
+  it.each([
+    { status: "ok" },
+    { status: "ok", auth_id: "", saved: true, adopted: true, requires_sign_in: false },
+    { status: "ok", auth_id: "new-account.json", saved: false, adopted: true, requires_sign_in: false },
+    { status: "ok", auth_id: "new-account.json", saved: true, adopted: true, requires_sign_in: true },
+    { status: "ok", auth_id: "new-account.json", saved: true, adopted: true },
+  ])("rejects unconfirmed v8 new-login success without exposing credential details", async (outcome) => {
+    const { request, wire } = proxyFixture();
+    wire.mockResolvedValueOnce(Response.json({ status: "ok" }))
+      .mockResolvedValueOnce(Response.json({ ...outcome, adoption_error: "private detail" }));
+    const response = await request("logins/complete", {
+      provider: "openai", state: "s",
+      redirectUrl: "http://127.0.0.1/auth/callback?state=s&code=a",
+    });
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ code: "LOGIN_FAILED" });
+    expect(wire).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not report saved but unadopted new credentials as available", async () => {
+    vi.useFakeTimers();
+    const { request, wire } = proxyFixture();
+    wire.mockResolvedValueOnce(Response.json({ status: "ok" }))
+      .mockImplementation(async () => Response.json({
+        status: "ok", auth_id: "new-account.json", saved: true, adopted: false,
+        adoption_error: "private runtime detail",
+      }));
+    const pending = request("logins/complete", {
+      provider: "openai", state: "s",
+      redirectUrl: "http://127.0.0.1/auth/callback?state=s&code=a",
+    });
+    await vi.advanceTimersByTimeAsync(11);
+    const response = await pending;
+    expect(response.status).toBe(504);
+    expect(await response.json()).toEqual({ code: "LOGIN_PENDING" });
+  });
 
   it.each([
     ["https://localhost/callback?state=s&code=a", "INVALID_REDIRECT"],
