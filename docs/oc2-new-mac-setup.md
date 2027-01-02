@@ -1,6 +1,6 @@
 # OC2 새 Mac 설치 가이드
 
-맥미니에서 운영 중인 OC2 환경을 다른 Mac(Apple Silicon)에 같은 구성으로 설치하는 절차입니다. 현재 설치 기준은 2026-12-31 맥미니에서 함께 동작을 확인한 OCM 1.3.0 (`5506e837`), OC2 2.7.0-ocm-pool.46, CLIProxy 8.1.41, Headroom 0.46.0, Bun 1.5.0입니다. **이미 설치한 Mac을 이 기준으로 올리려면 [12.0](#120-이미-설치한-mac을-현재-기준으로-올리기)을 따릅니다. Bun만 먼저 올리지 마세요.** 설치한 뒤의 개발 도구·MCP·스킬 업데이트는 [OC2 Mac 도구 업데이트 가이드](oc2-mac-tool-updates.md)를 따릅니다.
+맥미니에서 운영 중인 OC2 환경을 다른 Mac(Apple Silicon)에 같은 구성으로 설치하는 절차입니다. 현재 설치 기준은 2027-01-02 맥미니에서 함께 동작을 확인한 OCM 1.3.0 (`c18b88da`), OC2 2.7.0-ocm-pool.46, CLIProxy 8.2.0, Headroom 0.47.0, Bun 1.5.0입니다. **이미 설치한 Mac을 이 기준으로 올리려면 [12.0](#120-이미-설치한-mac을-현재-기준으로-올리기)을 따릅니다. Bun만 먼저 올리지 마세요.** 설치한 뒤의 개발 도구·MCP·스킬 업데이트는 [OC2 Mac 도구 업데이트 가이드](oc2-mac-tool-updates.md)를 따릅니다.
 
 **Mac Studio에서 Goal을 사용할 때:** 처음 설치하는 경우에는 [4.4-A](#44-a-신규-설치)에서 설정을 가져온 뒤 [9.3](#93-내장-goal-확인)에서 확인합니다. 이미 설치한 경우에는 OCM 버전이 `1.2.0`으로 같아도 [12.1](#121-ocm-manager)의 전환 절차를 확인하세요. 버전 번호만으로는 기존 Manager 목표와 내장 Goal을 구분할 수 없습니다.
 
@@ -755,7 +755,7 @@ console.log(await prepareClaudeProxyPackage({
 ls -la $S/cliproxy/package $S/cliproxy/package/keys
 ```
 
-맥미니의 현재 설정에 맞춰 사용량 통계를 켭니다. Manager의 계정별 사용량 표시에 쓰입니다.
+새 패키지를 처음 생성한 직후에만 사용량 통계와 외부 HTTP 전송 압축을 켭니다. 기동 후 YAML로 바뀐 기존 파일에는 이 JSON 전용 절차를 실행하지 마세요. Manager의 계정별 사용량 표시에 쓰입니다.
 
 ```bash
 CFG=$S/cliproxy/package/config.yaml python3 - <<'EOF'
@@ -763,11 +763,17 @@ import json, os
 p = os.environ["CFG"]
 c = json.load(open(p))
 c["observability"]["usage"] = {"usage-statistics-enabled": True, "redis-usage-queue-retention-seconds": 300}
+for provider in ("codex", "claude"):
+    c["upstream"].setdefault(provider, {})["upstream-request-compression"] = True
 json.dump(c, open(p, "w"), indent=2)
 EOF
 ```
 
 나머지 설정은 맥미니와 같습니다. `0.0.0.0:$CLIPROXY_PORT`에서 대기하고, `management.allow-remote: false`와 `disable-control-panel: true`로 원격 관리를 막습니다. 라우팅은 `round-robin`, `session-affinity: false`, `request-retry: 0`, `max-retry-credentials: 1`이고 Claude `server-side-fallback`은 꺼져 있습니다.
+
+CLIProxy의 외부 HTTP 요청에만 Codex zstd와 Claude gzip을 적용합니다. 표준 Codex OAuth 및 공식 Anthropic 호스트에서 압축 조건에 맞는 요청만 해당합니다. WebSocket과 토큰 수에는 영향이 없습니다. OCM의 Claude 수신 경로는 압축된 본문을 받지 않으므로 OC2에서 `settings.encoding`을 일괄 지정하지 마세요.
+
+신규 설치 번들에서 `gpt-6.3-astra`, `gpt-6.2-sol`, `claude-opus-5-6`, `claude-fable-5-2`의 `limit.input`은 800,000입니다. OC2 기본 여유 15%에서 자동 요약 기준은 680,000토큰입니다. 계정별 실제 허용량을 보장하지 않습니다. 기존 설정이 있으면 이 네 모델의 `limit`만 대조하고 다른 설정이나 인증 경로는 보존하세요.
 
 ### 5.3 launchd 등록·확인
 
@@ -1049,7 +1055,7 @@ tail -50 $S/run/backend.log
 
 ### 8.4 추론 경로 확인
 
-Claude 계정이 활성화된 상태에서 CLIProxy `8.1.41`의 모델 목록에 Opus 5.6과 Sonnet 5.6이 모두 표시되는지 확인합니다. 아래 명령은 두 모델이 모두 있으면 `true`를 출력합니다. 목록에 표시돼도 OC2의 기본 모델이 바뀌거나 해당 계정의 추론 권한이 확인되는 것은 아닙니다.
+Claude 계정이 활성화된 상태에서 CLIProxy `8.2.0`의 모델 목록에 Opus 5.6과 Sonnet 5.6이 모두 표시되는지 확인합니다. 아래 명령은 두 모델이 모두 있으면 `true`를 출력합니다. 목록에 표시돼도 OC2의 기본 모델이 바뀌거나 해당 계정의 추론 권한이 확인되는 것은 아닙니다.
 
 ```bash
 printf 'Authorization: Bearer %s\n' "$(cat "$S/cliproxy/package/keys/upstream.key")" |
@@ -1600,6 +1606,8 @@ Goal 버튼, `/goal`, `ulw`는 모두 OpenCode 내장 목표를 사용합니다.
 
 ### 12.3 CLIProxy
 
+기존 설치는 `config.yaml`의 `upstream.codex`와 `upstream.claude` 아래 `upstream-request-compression: true`를 각각 확인합니다. 다른 하위 설정을 덮어쓰지 마세요.\n\n**8.2.0부터 `/v0/management`가 제거됩니다.** OCM 버전이 이미 1.3.0이어도 먼저 `c18b88da` 또는 그 변경이 포함된 백엔드를 빌드·적용하세요. 이전 빌드는 계정 목록이 보이더라도 신규 로그인과 계정 변경·삭제가 실패할 수 있습니다. 새 빌드는 `/v8/management/oauth/*`와 `/v8/management/credentials`를 사용합니다. 전환 전후 계정 수와 활성화 상태, 모델 목록을 대조하고 확인을 위해 실제 계정을 삭제하지 마세요.
+
 ```bash
 V=8.x.y
 cd $S/downloads/cliproxy
@@ -1615,12 +1623,20 @@ launchctl kickstart gui/$(id -u)/com.aion.ocm.claude-proxy
 
 ### 12.4 Headroom
 
+0.47.0에서도 6절의 실행 옵션을 유지합니다. `gateway-stateless`와 `provider-zdr`는 요청 중 Kompress를 비활성화하고 상태 보존 정책을 바꾸므로 기본으로 추가하지 않습니다. OpenClaw와 공유 중이면 양쪽 모두 작업이 없을 때 전환하세요.
+
 운영 venv를 직접 업그레이드하지 않습니다. 새 venv를 별도 경로에 만들고 검증한 뒤 plist의 `ProgramArguments.0`과 `ORT_DYLIB_PATH`만 바꿉니다.
 
 ```bash
-NEW=$S/run/headroom-<버전>/.venv
+NEW=$S/run/headroom-$HEADROOM_VERSION/.venv
+[ ! -e "$NEW" ] || exit 1
 uv venv --python 3.12 $NEW
-uv pip install --python $NEW/bin/python 'headroom-ai[proxy]==<버전>'
+# 현재 기준을 재현할 때는 새 번들에서 검증한 의존성 목록만 가져옵니다.
+(cd $S/port/deploy/new-mac && shasum -a 256 -c SHA256SUMS) || exit 1
+tar -xOzf $S/port/deploy/new-mac/oc2-macmini-bundle.tgz meta/headroom-requirements.txt > $NEW/requirements.txt || exit 1
+grep -Fx "headroom-ai==$HEADROOM_VERSION" $NEW/requirements.txt || exit 1
+uv pip install --python $NEW/bin/python -r $NEW/requirements.txt || exit 1
+uv pip check --python $NEW/bin/python || exit 1
 $NEW/bin/python -m headroom.cli proxy --help >/dev/null
 ```
 
